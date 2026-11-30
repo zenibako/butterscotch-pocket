@@ -91,7 +91,7 @@ static Outcome run(const char *path, int pipe, bool native, bool lowres) {
         require(vm->nativeCode != NULL && vm->nativeCode[code] != NULL);
     }
     Profiler_setEnabled(&vm->profiler, true);
-    RValue result = VM_executeCode(vm, code, self, NULL, -1, EVENT_DRAW, DRAW_NORMAL, NULL, 0);
+    RValue result = VM_executeCode(vm, code, self, NULL, -1, EVENT_DRAW, DRAW_NORMAL, 0);
     RValue_free(&result);
     out.ops = shget(vm->profiler->entries, (char *)events[pipe]).ops;
     for (int i = 0; i < FIELD_COUNT; i++) {

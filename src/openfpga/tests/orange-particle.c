@@ -52,7 +52,7 @@ static Outcome run(DataWin *dw, int code, int obj, int test, bool native) {
     Profiler_setEnabled(&vm->profiler, true);
     int steps = test == EXPIRE ? 1 : 3;
     for (int n = 0; n < steps; n++) {
-        RValue result = VM_executeCode(vm, code, self, NULL, obj, EVENT_STEP, 0, NULL, 0);
+        RValue result = VM_executeCode(vm, code, self, NULL, obj, EVENT_STEP, 0, 0);
         RValue_free(&result);
     }
     Outcome out = {0};

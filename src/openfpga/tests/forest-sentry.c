@@ -163,7 +163,7 @@ static Outcome run(int scenario,bool native,bool decline) {
         else assert(!vm->nativeCode[code](vm));
         assert(calls==0 && entries==0 && initial==state(vm));
     } else for(int step=0;step<3;++step) {
-        RValue result=VM_executeCode(vm,code,self,NULL,185,EVENT_STEP,0,NULL,0); RValue_free(&result);
+        RValue result=VM_executeCode(vm,code,self,NULL,185,EVENT_STEP,0, 0); RValue_free(&result);
     }
     observe=false;
     assert(vm->currentCallFrame==&caller && caller.self==self && vm->globalScopeInstance==global);

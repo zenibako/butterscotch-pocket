@@ -63,7 +63,7 @@ static RValue argument(VMContext *ctx, RValue *args, int32_t count) {
 
 static RValue eventProbe(VMContext *ctx, RValue *args, int32_t count) {
     Fixture *f = (Fixture *)ctx->runner;
-    assert(f->inEvent && args == NULL && count == 0);
+    assert(f->inEvent && count == 0);
     assert(ctx->currentCallFrame->self == f->eventSelf);
     assert(ctx->currentCallFrame->eventType == EVENT_CREATE);
     assert(ctx->currentCallFrame->eventObjectIndex == 0 && ctx->currentCallFrame->eventSubtype == 0);
@@ -73,14 +73,15 @@ static RValue eventProbe(VMContext *ctx, RValue *args, int32_t count) {
 
 static RValue checkArguments(VMContext *ctx, RValue *args, int32_t count) {
     Fixture *f = (Fixture *)ctx->runner;
-    assert(count == f->count && (args == NULL) == (count == 0));
+    assert(count == f->count && (count == 0 || args != NULL));
     for (int i = 0; i < count; ++i) equalValue(args[i], f->originals[i]);
     assert(ctx->currentCallFrame->self == f->self);
     CallFrame *savedFrame = ctx->currentCallFrame;
     RValue *savedArgs = savedFrame->scriptArgs;
     int savedCount = ctx->currentCallFrame->scriptArgsCount;
     int savedTop = ctx->stack.top;
-    assert(savedTop == 1 && RValue_toInt32(ctx->stack.slots[0]) == 1234);
+    /* Since upstream #688 a call's arguments stay on the VM stack until it returns. */
+    assert(savedTop >= 1 && RValue_toInt32(ctx->stack.slots[0]) == 1234);
     f->inEvent = true;
     Runner_executeEvent(&f->runner, f->eventSelf, EVENT_CREATE, 0);
     f->inEvent = false;
@@ -98,7 +99,7 @@ static RValue checkArguments(VMContext *ctx, RValue *args, int32_t count) {
 
 static RValue scriptProbe(VMContext *ctx, RValue *args, int32_t count) {
     Fixture *f = (Fixture *)ctx->runner;
-    assert(args == NULL && count == 0 && ctx->currentCallFrame->parent != NULL && ctx->currentCallFrame->parent->parent == NULL);
+    assert(count == 0 && ctx->currentCallFrame->parent != NULL && ctx->currentCallFrame->parent->parent == NULL);
     RValue checked = checkArguments(ctx, ctx->currentCallFrame->scriptArgs, ctx->currentCallFrame->scriptArgsCount);
     RValue_free(&checked);
     if (f->count == 0) return RValue_makeInt32(71);
@@ -120,11 +121,12 @@ static void nativeFrame(VMContext *ctx, RValue *args, int32_t count) {
     assert(frame->eventObjectIndex == -14 && frame->eventType == -12 && frame->eventSubtype == -13);
     assert(frame->localVarsCount == 1 && frame->localVars != NULL);
     assert(frame->localVars[0].type == RVALUE_UNDEFINED);
-    assert(frame->scriptArgsCount == count && (frame->scriptArgs == NULL) == (count == 0));
-    if (count && f->nativeMode < 3) assert(frame->scriptArgs != args);
+    assert(frame->scriptArgsCount == count && (count == 0 || frame->scriptArgs != NULL));
+    /* The frame owns independent copies on the VM stack; native scripts get that same storage. */
+    if (count && f->nativeMode < 3) assert(frame->scriptArgs == args);
     for (int i = 0; i < count; ++i) {
         equalValue(frame->scriptArgs[i], f->originals[i]);
-        if (f->nativeMode < 3 && args[i].type == RVALUE_STRING) assert(frame->scriptArgs[i].string != args[i].string);
+        if (frame->scriptArgs[i].type == RVALUE_STRING) assert(frame->scriptArgs[i].string != f->originals[i].string);
     }
     ++f->nativeCalls;
 }
@@ -161,7 +163,7 @@ static bool nativeCode(VMContext *ctx) {
 #if IS_WAD17_OR_HIGHER_ENABLED
 static RValue method(VMContext *ctx, RValue *args, int32_t count) {
     Fixture *f = (Fixture *)ctx->runner;
-    assert(args == NULL && count == 0);
+    assert(count == 0);
     if (f->target == SCRIPT_TARGET)
         return RValue_makeMethod(GMLMethod_create(CHILD, INSTANCE_SELF));
     if (f->target == BUILTIN_TARGET)
@@ -223,7 +225,7 @@ static void run(Fixture *f, bool dynamic) {
     unsigned before = f->checks, events = f->events, natives = f->nativeCalls;
     f->nativeScripts[CHILD] = f->nativeMode == 1 || f->nativeMode == 2 ? nativeScript : NULL;
     f->nativeCodes[CHILD] = f->nativeMode >= 3 ? nativeCode : NULL;
-    RValue result = VM_executeCode(&f->vm, ROOT, f->self, f->eventSelf, -14, -12, -13, NULL, 0);
+    RValue result = VM_executeCode(&f->vm, ROOT, f->self, f->eventSelf, -14, -12, -13, 0);
     if (f->target == UNKNOWN_TARGET) {
         assert(result.type == RVALUE_UNDEFINED && f->checks == before && f->events == events);
     } else {

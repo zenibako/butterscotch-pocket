@@ -394,7 +394,7 @@ static void Runner_executeCallLaterCallback(VMContext* ctx, RValue callback) {
     RValue result = RValue_makeUndefined();
     if (0 <= codeId && (uint32_t) codeId < ctx->dataWin->code.count) {
         result = VM_executeCode(ctx, codeId, targetInstance, nullptr,
-                                eventObject, eventType, eventSubtype, nullptr, 0);
+                                eventObject, eventType, eventSubtype, 0);
     } else if (builtin != nullptr) {
         // Builtins resolve self and event variables through a frame too, even
         // though the callback has no CODE entry to name in diagnostics.
@@ -467,7 +467,6 @@ static void Runner_executeResolvedEvent(Runner* runner, Instance* instance, Inst
         ownerObjectIndex,
         eventType,
         eventSubtype,
-        nullptr,
         0
     );
 
@@ -1557,7 +1556,6 @@ void Runner_draw(Runner* runner) {
                     CODE_NOT_RELATED_TO_EVENTS,
                     EVENT_DRAW,
                     DRAW_NORMAL,
-                    nullptr,
                     0
                 );
             }
@@ -1769,7 +1767,6 @@ void Runner_draw(Runner* runner) {
                     CODE_NOT_RELATED_TO_EVENTS,
                     EVENT_DRAW,
                     DRAW_NORMAL,
-                    nullptr,
                     0
                 );
             }
@@ -2627,7 +2624,6 @@ static void initRoom(Runner* runner, int32_t roomIndex) {
                 roomObj->objectDefinition,
                 EVENT_PRECREATE,
                 0,
-                nullptr,
                 0
             );
             if (inst->destroyed) continue;
@@ -2641,7 +2637,6 @@ static void initRoom(Runner* runner, int32_t roomIndex) {
                 roomObj->objectDefinition,
                 EVENT_CREATE, // TODO: Is this really EVENT_CREATE?
                 0,
-                nullptr,
                 0
             );
         }
@@ -2659,7 +2654,6 @@ static void initRoom(Runner* runner, int32_t roomIndex) {
             dummy->objectIndex,
             EVENT_ROOM_CREATION,
             0,
-            nullptr,
             0
         );
         RValue_free(&result);
@@ -3912,12 +3906,12 @@ void Runner_initFirstRoom(Runner* runner) {
                 CODE_NOT_RELATED_TO_EVENTS,
                 CODE_NOT_RELATED_TO_EVENTS,
                 CODE_NOT_RELATED_TO_EVENTS,
-                nullptr,
                 0
             );
             RValue_free(&result);
         }
     }
+    logInfo("done with init scripts!\n");
 
     // Run extension init scripts
     repeat(dataWin->extn.count, e) {
@@ -3941,7 +3935,6 @@ void Runner_initFirstRoom(Runner* runner) {
                     CODE_NOT_RELATED_TO_EVENTS,
                     CODE_NOT_RELATED_TO_EVENTS,
                     CODE_NOT_RELATED_TO_EVENTS,
-                    nullptr,
                     0
                 );
                 RValue_free(&result);
@@ -4047,7 +4040,6 @@ static void executeCollisionEvent(Runner* runner, Instance* self, Instance* othe
         ownerObjectIndex,
         EVENT_COLLISION,
         targetObjectIndex,
-        nullptr,
         0
     );
 }
@@ -5137,7 +5129,6 @@ static void tickTimelines(Runner* runner) {
                         inst->objectIndex,
                         CODE_NOT_RELATED_TO_EVENTS,
                         CODE_NOT_RELATED_TO_EVENTS,
-                        nullptr,
                         0
                     );
                 }
@@ -5163,7 +5154,6 @@ static void tickTimelines(Runner* runner) {
                         inst->objectIndex,
                         CODE_NOT_RELATED_TO_EVENTS,
                         CODE_NOT_RELATED_TO_EVENTS,
-                        nullptr,
                         0
                     );
                 }
