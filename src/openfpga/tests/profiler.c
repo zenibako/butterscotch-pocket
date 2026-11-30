@@ -33,7 +33,7 @@ static void stats(Profiler* p, const char* name, uint64_t ops, uint64_t calls) {
 }
 
 static void run(VMContext* ctx) {
-    RValue result = VM_executeCode(ctx, 0, NULL, NULL, CODE_NOT_RELATED_TO_EVENTS, CODE_NOT_RELATED_TO_EVENTS, CODE_NOT_RELATED_TO_EVENTS, NULL, 0);
+    RValue result = VM_executeCode(ctx, 0, NULL, NULL, CODE_NOT_RELATED_TO_EVENTS, CODE_NOT_RELATED_TO_EVENTS, CODE_NOT_RELATED_TO_EVENTS, 0);
     if (ctx->nativeCode != NULL && nativeDone) {
         assert(result.type == RVALUE_UNDEFINED);
     } else {

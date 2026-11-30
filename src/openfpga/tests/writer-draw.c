@@ -160,7 +160,7 @@ static Outcome run(const char *text, int pos, int scenario, bool native) {
         Random initial = Random_create(7); assert(!memcmp(&r.random,&initial,sizeof(initial)));
         for (int i = 0; i < 12; ++i) assert(self->alarm[i] == 7+i);
     } else {
-        RValue result = VM_executeCode(vm,findCodeIndexByName(vm,writerName),self,NULL,CODE_NOT_RELATED_TO_EVENTS,CODE_NOT_RELATED_TO_EVENTS,CODE_NOT_RELATED_TO_EVENTS,NULL,0); RValue_free(&result);
+        RValue result = VM_executeCode(vm,findCodeIndexByName(vm,writerName),self,NULL,CODE_NOT_RELATED_TO_EVENTS,CODE_NOT_RELATED_TO_EVENTS,CODE_NOT_RELATED_TO_EVENTS, 0); RValue_free(&result);
     }
     observe = false;
     Outcome out = {.commands=trace, .calls=calls, .entries=writerEntries, .random=r.random, .mask=self->activeAlarmMask, .owner=vm->currentArrayOwner};

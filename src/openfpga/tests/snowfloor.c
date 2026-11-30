@@ -101,7 +101,7 @@ static Outcome run(DataWin *dw, int scenario, bool native, bool profiled) {
         RValue moving = RValue_makeReal(near ? 1 : 0);
         Instance_setSelfVar(player, varId(dw, "moving", INSTANCE_SELF), moving);
     }
-    RValue created = VM_executeCode(vm, createCode, self, NULL, snowObject, EVENT_CREATE, 0, NULL, 0);
+    RValue created = VM_executeCode(vm, createCode, self, NULL, snowObject, EVENT_CREATE, 0, 0);
     RValue_free(&created);
     if (scenario == SHARED_ARRAY) {
         /* Another variable owns snowx's array: a write must copy it first,
@@ -127,7 +127,7 @@ static Outcome run(DataWin *dw, int scenario, bool native, bool profiled) {
     if (profiled) Profiler_setEnabled(&vm->profiler, true);
     Random before = r.random;
     for (int n = 0; n < DRAWS; n++) {
-        RValue result = VM_executeCode(vm, drawCode, self, NULL, snowObject, EVENT_DRAW, 0, NULL, 0);
+        RValue result = VM_executeCode(vm, drawCode, self, NULL, snowObject, EVENT_DRAW, 0, 0);
         RValue_free(&result);
     }
 

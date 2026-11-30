@@ -17,7 +17,7 @@ static unsigned calls;
 static GMLMethod* returnedMethod;
 
 static RValue probe(VMContext* ctx, RValue* args, int32_t count) {
-    assert(args == NULL && count == 0);
+    assert(count == 0); /* args may point at the VM stack (upstream #688) */
     CallFrame* frame = ctx->currentCallFrame;
     assert(frame != NULL && frame->self == expectedSelf && frame->initialSelf == expectedSelf);
     assert(frame->other == NULL && frame->initialOther == NULL);
