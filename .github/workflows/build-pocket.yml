@@ -12,9 +12,7 @@ on:
   workflow_call:
 
 env:
-  # The openfpgaOS SDK commit the port is built against. The build only reads it.
-  SDK_REPOSITORY: openfpgaOS/openfpgaSDK
-  SDK_REF: a408ddc12aed0dfaa4aa22c06af82f829db77126
+  SDK_ROOT: ${{ github.workspace }}/openfpgaSDK
   # Compile with the runner's own cross compiler: the SDK's container mounts
   # only the SDK, and the port lives outside it.
   USE_SDK_CONTAINER: "0"
@@ -39,12 +37,11 @@ jobs:
         with:
           path: butterscotch
 
-      # Next to the repository, which is where src/openfpga/Makefile looks for it.
-      - uses: actions/checkout@v7
-        with:
-          repository: ${{ env.SDK_REPOSITORY }}
-          ref: ${{ env.SDK_REF }}
-          path: openfpgaSDK
+      - name: Verify and unpack the pinned Pocket SDK
+        run: |
+          python3 butterscotch/src/openfpga/release/pipeline.py validate
+          mkdir -p "$SDK_ROOT"
+          tar -xzf butterscotch/src/openfpga/release/sdk.tar.gz -C "$SDK_ROOT"
 
       - name: Install build tools
         id: tools
@@ -76,8 +73,8 @@ jobs:
         uses: actions/cache@v6
         with:
           path: ${{ env.CCACHE_DIR }}
-          key: pocket-ccache-v1-${{ runner.os }}-${{ runner.arch }}-${{ env.SDK_REF }}-${{ steps.toolchains.outputs.hash }}-${{ github.sha }}
-          restore-keys: pocket-ccache-v1-${{ runner.os }}-${{ runner.arch }}-${{ env.SDK_REF }}-${{ steps.toolchains.outputs.hash }}-
+          key: pocket-ccache-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('butterscotch/src/openfpga/release/sdk.tar.gz') }}-${{ steps.toolchains.outputs.hash }}-${{ github.sha }}
+          restore-keys: pocket-ccache-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('butterscotch/src/openfpga/release/sdk.tar.gz') }}-${{ steps.toolchains.outputs.hash }}-
 
       - name: Reset compiler cache statistics
         run: ccache --zero-stats
@@ -85,8 +82,8 @@ jobs:
       - name: Build the RISC-V programs
         working-directory: butterscotch/src/openfpga
         run: |
-          make CC="ccache riscv64-unknown-elf-gcc" elf
-          make GAME=deltarune CC="ccache riscv64-unknown-elf-gcc" elf
+          make SAVESTATES=1 CC="ccache riscv64-unknown-elf-gcc" elf
+          make GAME=deltarune SAVESTATES=1 CC="ccache riscv64-unknown-elf-gcc" elf
 
       - name: Check the interpreter loop is in block RAM
         working-directory: butterscotch/src/openfpga
@@ -139,7 +136,7 @@ jobs:
       - name: Check save-state regressions with sanitizers
         working-directory: butterscotch/src/openfpga
         env:
-          SDK_ROOT: ${{ github.workspace }}/openfpgaSDK
+
           UBSAN_OPTIONS: halt_on_error=1
         run: make snapshot-tests
 

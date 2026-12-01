@@ -110,6 +110,9 @@ static const char *g_inputScript = NULL;
 static bool g_uncapped = false;
 static bool g_hiresAvailable = true;
 static bool g_hiresTallAvailable = true; /* cleared when the OS refuses 640x576 */
+#ifndef OF_PC
+static bool g_tallSlotDeclared = false;
+#endif
 /* Performance Mode: true is speed, false accuracy (see the list of what speed
  * gives up further down). Speed is what the player starts in. Accuracy is the
  * target: wherever an optimisation brings accuracy up to speed's frame rate,
@@ -551,6 +554,7 @@ static void declareScalerSlots(void) {
         {320, 288}, {640, OF_HIRES_TALL_H}, {256, 240}, {640, 480},
     };
     int rc = of_video_set_scaler_slots(slots, OF_VIDEO_SCALER_SLOTS);
+    g_tallSlotDeclared = rc == 0;
     if (rc != 0) {
         if (g_hiresTallAvailable)
             logWarn("Video: scaler slots are fixed (%d), battles stay at 4:3.\n", rc);
@@ -561,7 +565,13 @@ static void declareScalerSlots(void) {
 
 static void blankDisplayBuffers(void) {
 #ifndef OF_PC
-    const uint32_t bytes = (uint32_t) OF_HIRES_W * (g_hiresTallAvailable ? OF_HIRES_TALL_H : OF_HIRES_H) * sizeof(uint16_t);
+    /* Do not assume a tall allocation before registration, or clear past
+     * the runtime's reported per-buffer capacity when a mode is refused. */
+    of_video_caps_t caps;
+    of_video_get_caps(&caps);
+    uint32_t bytes = (uint32_t) OF_HIRES_W * (g_tallSlotDeclared && g_hiresTallAvailable ? OF_HIRES_TALL_H : OF_HIRES_H) * sizeof(uint16_t);
+    if (bytes > caps.max_frame_bytes) bytes = caps.max_frame_bytes;
+    if (bytes == 0) return;
     for (int i = 0; i < 3; i++) {
         uint8_t *buffer = of_video_buffer_addr(i);
         if (buffer == NULL) continue;
