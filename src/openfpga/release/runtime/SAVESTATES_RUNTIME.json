@@ -4,10 +4,10 @@
     "save-slot-fsync"
   ],
   "required_revision": "52abf78bde0446bc4af8e23631f41ff950e5a535",
-  "source_commit": "19d9d50ceec15771b16386456c4a3a22c355f0a5",
+  "source_commit": "cf7f2aed27f37b9ce2463b407d35eb3ffd78c16a",
   "sha256": {
-    "os.bin": "da2cd963a38ee52460688c975433f55a0a5f84759db5237a583fda6c955c96f3",
-    "os20.rbf_r": "94d3f547d741a6929835e86dc73aa2ff46e069cddfaadb103206df49de5282c4",
+    "os.bin": "016bcd22002327b1d864c7df0d1313f6a9e34cc874696729fa1f65f33fd97fb6",
+    "os20.rbf_r": "9af3feb7a353c86348e3375bf84ed45e0f5a97f603f554cbe68ae7f58c50ed8b",
     "loader.bin": "fc1f8d37eb0fb322006b4428f0b59d2801c9b74978bd3f24103f5f9bbfca3c99"
   }
 }

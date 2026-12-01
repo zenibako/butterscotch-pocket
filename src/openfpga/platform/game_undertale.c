@@ -95,6 +95,7 @@ static bool floweyStepVarsResolved;
 static bool pipeVarsResolved;
 static bool backdropVarsResolved;
 static bool snowVarsResolved;
+static bool gradientVarsResolved;
 #ifndef ENABLE_VM_TRACING
 static bool flipeyeSkippedReady;
 static bool mouthSkippedReady;
@@ -123,6 +124,7 @@ static void forgetNativeVm(void) {
     pipeVarsResolved = false;
     backdropVarsResolved = false;
     snowVarsResolved = false;
+    gradientVarsResolved = false;
 #ifndef ENABLE_VM_TRACING
     flipeyeSkippedReady = false;
     mouthSkippedReady = false;
@@ -222,6 +224,51 @@ static const OfNativeScript g_nativeScripts[] = {
 
 #include "game_undertale_snowfloor.h"
 
+/* Asgore's backdrop (obj_purplegradienter's Draw) is ten translucent purple
+ * bands stacked up from room_height, the bottom of the 4:3 view; the lowest
+ * one, alpha 0.8 * amt, ends on row room_height. In a tall battle the frame
+ * shows 48 more rows below that, which the game leaves black, so on those
+ * frames the lowest band is carried on down to the frame's bottom first.
+ * Then the event's own bytecode runs as always (false): every other frame,
+ * and everything the event itself does, are unchanged. */
+bool ofPlatformTallFrame(void);
+static int32_t g_gradientAmtVar;
+static BuiltinFunc g_gradientSetAlpha, g_gradientSetColor, g_gradientRect;
+
+static bool purpleGradientDraw(VMContext *ctx) {
+    if (!ofPlatformTallFrame()) return false;
+    Runner *runner = ctx->runner;
+    Instance *self = ctx->currentCallFrame->self;
+    if (runner == NULL || self == NULL || self->objectIndex == STRUCT_OBJECT_INDEX || runner->currentRoom == NULL) return false;
+    if (!gradientVarsResolved) {
+        g_gradientAmtVar = -1;
+        for (uint32_t v = 0; v < ctx->dataWin->vari.variableCount; v++) {
+            const Variable *variable = &ctx->dataWin->vari.variables[v];
+            if (variable->instanceType == INSTANCE_SELF && variable->varID >= 0 && variable->name != NULL &&
+                strcmp(variable->name, "amt") == 0) {
+                g_gradientAmtVar = variable->varID;
+                break;
+            }
+        }
+        g_gradientSetAlpha = VM_findBuiltin(ctx, "draw_set_alpha");
+        g_gradientSetColor = VM_findBuiltin(ctx, "draw_set_color");
+        g_gradientRect = VM_findBuiltin(ctx, "draw_rectangle");
+        gradientVarsResolved = true;
+    }
+    if (g_gradientAmtVar < 0 || g_gradientSetAlpha == NULL || g_gradientSetColor == NULL || g_gradientRect == NULL) return false;
+    RValue amt = Instance_getSelfVar(self, g_gradientAmtVar);
+    if (amt.type != RVALUE_REAL && amt.type != RVALUE_INT32 && amt.type != RVALUE_INT64) return false;
+    GMLReal height = (GMLReal) runner->currentRoom->height, width = (GMLReal) runner->currentRoom->width;
+    RValue alpha = RValue_makeReal((GMLReal) 0.8 * RValue_toReal(amt));
+    RValue color = RValue_makeInt32(8388736);
+    RValue rect[5] = { RValue_makeReal((GMLReal) -10), RValue_makeReal(height + 1), RValue_makeReal(width + 10),
+                       RValue_makeReal(height + 48), RValue_makeInt32(0) };
+    RValue r = g_gradientSetAlpha(ctx, &alpha, 1); RValue_free(&r);
+    r = g_gradientSetColor(ctx, &color, 1); RValue_free(&r);
+    r = g_gradientRect(ctx, rect, 5); RValue_free(&r);
+    return false;
+}
+
 static const OfNativeCode g_natives[] = {
     { "gml_Object_obj_gigavine_Step_0", 540, 0x4097e114074c9429ull, floweyVineStep },
     { "gml_Object_obj_eyeshot_a_Step_0", 108, 0x18f12b40727b60b2ull, floweyEyeShotStep },
@@ -236,6 +283,7 @@ static const OfNativeCode g_natives[] = {
     { "gml_Object_obj_bgpipe_Draw_0", 964, 0x12bf9b0542ba714cull, floweyBackdropPipes },
     { "gml_Object_obj_vines_flowey_Draw_0", 704, 0xec70756e7a99f41aull, floweyBackdropVines },
     { "gml_Object_obj_snowfloor_Draw_0", 2204, 0x659c1fd61851691eull, snowfloorDraw },
+    { "gml_Object_obj_purplegradienter_Draw_0", 492, 0x3a46160fc3dd0a81ull, purpleGradientDraw },
 };
 
 /* Save states (of_state_requests.c) are taken anywhere the runner can store
@@ -349,6 +397,28 @@ static bool speedHalfBattle(Runner *runner) {
     int id = (int) RValue_toReal(group);
     for (unsigned i = 0; i < sizeof(g_speedHalfBattles) / sizeof(g_speedHalfBattles[0]); ++i)
         if (g_speedHalfBattles[i] == id) return true;
+    return false;
+}
+
+/* Battles drawn at 640x576 at 10:9 full screen (tallBattle): the ones that
+ * draw something worth seeing above their 4:3 view, from a survey of all 53
+ * battle groups (global.battlegroup values): damage numbers 4:3 clips (22
+ * Toriel, 31, 36, 59), Undyne's grid (47), smoke and things arriving from
+ * above (5, 50, 51, 77, 79, 81, 87, 88, 89, 92, 101, 135, 256). The rows
+ * below the menu remain visible, including attacks passing under the buttons. */
+static const int16_t g_tallBattles[] = {
+    5, 22, 31, 36, 47, 50, 51, 59, 77, 79, 81, 87, 88, 89, 92, 101, 135, 256
+};
+
+static bool tallBattle(Runner *runner) {
+    if (runner->currentRoom == NULL || runner->currentRoom->name == NULL ||
+        strcmp(runner->currentRoom->name, "room_battle") != 0 || runner->dataWin == NULL) return false;
+    VMContext *ctx = runner->vmContext;
+    if (ctx == NULL || ctx->globalScopeInstance == NULL) return false;
+    resolveSpeedVars(runner);
+    int id = (int) RValue_toReal(Instance_getSelfVar(ctx->globalScopeInstance, g_speedGroupVar));
+    for (unsigned i = 0; i < sizeof(g_tallBattles) / sizeof(g_tallBattles[0]); ++i)
+        if (g_tallBattles[i] == id) return true;
     return false;
 }
 
@@ -669,6 +739,8 @@ const OfGame ofGame = {
     .battleUiActive = battleUiActive,
     .speedFullResBattles = true,
     .speedHalfBattle = speedHalfBattle,
+    .tallBattle = tallBattle,
+    .tallBattleMaskBottom = false,
     .speedSkipRun = speedSkipRun,
     .battlePrefetch = battlePrefetch,
     .strings = g_strings,

@@ -34,7 +34,7 @@ latest downloads are not external build inputs.
 |---|---|
 | Runner / Pocket platform / tools | Current clean `zenibako/butterscotch-pocket` checkout; actual full commit recorded in provenance |
 | SDK base | `openfpgaOS/openfpgaSDK` at `a408ddc12aed0dfaa4aa22c06af82f829db77126` |
-| Matched runtime and API source | `zenibako/openfpgaCore` at `19d9d50ceec15771b16386456c4a3a22c355f0a5` |
+| Matched runtime and API source | `zenibako/openfpgaCore` at `cf7f2aed27f37b9ce2463b407d35eb3ffd78c16a`, published as `pocket-runtime-ca45759` |
 | Core compiler | GCC 13.2.0, Ubuntu 24.04 package `gcc-riscv64-unknown-elf=13.2.0-11ubuntu1+12` |
 
 The checked-in `release/sdk.tar.gz` is the SDK snapshot used by this pipeline,
@@ -45,17 +45,20 @@ or runtime provenance mismatch. Historical SDK trees remain in the preserved rel
 repository; they are not active build inputs in this fork.
 
 This is the experimental os20 save-state runtime at 100 MHz from
-[pocket-runtime-19d9d50](https://github.com/zenibako/openfpgaCore/releases/tag/pocket-runtime-19d9d50)
-(openfpgaOS API 0.9.1, seed 19), with -0.597 ns worst setup slack in the slow
-85°C corner. It misses that timing target. os20 has a dual-issue CPU with a
+[pocket-runtime-ca45759](https://github.com/zenibako/openfpgaCore/releases/tag/pocket-runtime-ca45759)
+(seed 13), with -0.802 ns worst setup slack and +0.059 ns hold slack.
+The release tag points at the PR #20 merge; the published artifacts were built
+from `cf7f2ae`, which is the source revision in the release manifest. This
+runtime supports app-declared scaler slots. It misses its setup timing target.
+The earlier `19d9d50` os20 build had a dual-issue CPU with a
 64 KB data cache; on the Pocket it ran both benchmarks 6 to 7% faster than
 the same release's os25. It drops only GPU span features Butterscotch does not
 use. Its FPU uses reduced-accuracy fused multiply-add, so float results can
 in principle differ from os25 in the last bits; replays of Undertale and
 Deltarune battle frames on the 19d9d50 os20 and os25 CPU netlists gave
-identical game state, pixels and audio (2026-11-20, simulated). The release's
-`SAVESTATES_RUNTIME.json` names os25; this repository's copy is regenerated
-by `tools/runtime-provenance.py` for `os20.rbf_r` from the same release. Its mixer divides the final mix by
+identical game state, pixels and audio (2026-11-20, simulated). The new release's
+`SAVESTATES_RUNTIME.json` already names `os20.rbf_r` and binds it to the matching
+firmware and loader. The earlier runtime's mixer divides the final mix by
 4 rather than 16, so audio is 12 dB louder than with the earlier `902a8adc`
 runtime; Butterscotch keeps that level. Do not describe it as a timing-clean FPGA build or swap
 in another runtime merely because it is newer. Local/private and public ELFs
@@ -103,7 +106,7 @@ compiler and Python. Use a clean checkout of this repository:
 
 ```sh
 git clone https://github.com/zenibako/openfpgaCore.git src/openfpga/out/runtime-source
-git -C src/openfpga/out/runtime-source checkout --detach 19d9d50ceec15771b16386456c4a3a22c355f0a5
+git -C src/openfpga/out/runtime-source checkout --detach cf7f2aed27f37b9ce2463b407d35eb3ffd78c16a
 python3 src/openfpga/release/pipeline.py validate
 python3 -m unittest discover -s src/openfpga/release -p 'test_*.py'
 

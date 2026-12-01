@@ -99,6 +99,15 @@ typedef struct {
      * the battle starts. Without it, only when asked (ofPlatformSetSpeedFullBattles). */
     bool speedFullResBattles;
     bool (*speedHalfBattle)(Runner *runner);
+    /* At 10:9 full screen, the battles drawn at 640x576 instead of 640x480: the
+     * core's full-size 10:9 slot (openfpgaOS slot 5), so the game's view grows
+     * 48 px up and down at full sharpness, showing what a battle draws past its
+     * 4:3 view (Undyne's grid). Asked once, as the battle starts, and only
+     * where the battle is drawn at full size. NULL: none. */
+    bool (*tallBattle)(Runner *runner);
+    /* Those battles show only the rows above the 4:3 view: the ones below it
+     * are kept black (what a battle draws under its menu stays hidden). */
+    bool tallBattleMaskBottom;
     /* How many updates in a row Speed may leave undrawn when it is behind: 2 where
      * the game is in steady action that keeps its pace better that way (Flowey's
      * fight once its intro is over), otherwise 1. NULL: always 1. */
