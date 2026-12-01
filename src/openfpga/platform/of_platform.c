@@ -98,7 +98,9 @@ static uint16_t *g_nextFb = NULL;
 static int g_nextW = 0;
 static int g_nextH = 0;
 /* Whether the frame being drawn is the tall 640x576 one (ofGame.tallBattle). */
-bool ofPlatformTallFrame(void) { return g_nextFb != NULL && g_nextH == OF_HIRES_TALL_H; }
+bool ofPlatformTallFrame(void) {
+    return g_runner != NULL && SWRenderer_mainFramebufferIsSize(g_runner->renderer, OF_HIRES_W, OF_HIRES_TALL_H);
+}
 static bool g_showingFramebuffer = false;
 static bool g_loadingVideo = false; /* the loading screen set the video mode up */
 static bool g_loadingShown = false; /* and has put a frame on screen */
