@@ -136,7 +136,6 @@ jobs:
       - name: Check save-state regressions with sanitizers
         working-directory: butterscotch/src/openfpga
         env:
-
           UBSAN_OPTIONS: halt_on_error=1
         run: make snapshot-tests
 

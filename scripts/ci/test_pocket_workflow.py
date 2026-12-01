@@ -186,7 +186,11 @@ class PocketWorkflowTests(unittest.TestCase):
         self.assertIn("uses: actions/cache@v6", cache)
         self.assertIn("path: ${{ env.CCACHE_DIR }}", cache)
         self.assertNotIn("out/.obj", cache)
-        prefix = "pocket-ccache-v1-${{ runner.os }}-${{ runner.arch }}-${{ env.SDK_REF }}-${{ steps.toolchains.outputs.hash }}-"
+        prefix = (
+            "pocket-ccache-v1-${{ runner.os }}-${{ runner.arch }}-"
+            "${{ hashFiles('butterscotch/src/openfpga/release/sdk.tar.gz') }}-"
+            "${{ steps.toolchains.outputs.hash }}-"
+        )
         self.assertIn("key: " + prefix + "${{ github.sha }}", cache)
         self.assertIn("restore-keys: " + prefix, cache)
         self.assertEqual(self.env["CCACHE_COMPILERCHECK"], "content")
