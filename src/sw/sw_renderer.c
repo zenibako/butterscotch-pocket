@@ -4904,6 +4904,13 @@ void SWRenderer_setContrastEnabled(Renderer* renderer, bool enabled)
     ((SWRenderer*) renderer)->contrastEnabled = enabled;
 }
 
+bool SWRenderer_mainFramebufferIsSize(Renderer* renderer, int width, int height)
+{
+    if (renderer == NULL || renderer->vtable != &swrVtable) return false;
+    SWRenderer* swr = (SWRenderer*) renderer;
+    return swr->mainWidth == width && swr->mainHeight == height;
+}
+
 Renderer* SWRenderer_create(void)
 {
     SWRenderer* swr = (SWRenderer*) safeCalloc(1, sizeof(SWRenderer));

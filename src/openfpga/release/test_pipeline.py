@@ -125,6 +125,18 @@ class PackageTests(ReleaseFixture):
         self.assertEqual(framework["dock"], {"supported": True, "analog_output": False})
         self.assertEqual(framework["version_required"], "2.2")
 
+    def test_packaged_scaler_slots_match_runtime(self):
+        video_path = Path(pipeline.CORE_JSON).with_name("video.json")
+        shutil.copyfile(Path(__file__).resolve().parents[1] / "dist" / video_path, self.dist / video_path)
+        with zipfile.ZipFile(self.package()) as archive:
+            modes = json.loads(archive.read(video_path.as_posix()))["video"]["scaler_modes"]
+        self.assertEqual([(m["width"], m["height"]) for m in modes], [
+            (320, 240), (320, 200), (320, 224), (320, 256),
+            (320, 288), (640, 576), (256, 240), (640, 480),
+        ])
+        self.assertEqual((modes[5]["aspect_w"], modes[5]["aspect_h"]), (10, 9))
+        self.assertEqual((modes[7]["aspect_w"], modes[7]["aspect_h"]), (4, 3))
+
     def test_info_fits_pocket_display_and_explains_sleep_limits(self):
         """Keep packaged help within Pocket display limits and state experimental support."""
         archive = self.package()

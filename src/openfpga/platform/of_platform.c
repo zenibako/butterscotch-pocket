@@ -76,6 +76,10 @@ int platformHeapCanReserve(size_t bytes)
 /* Full screen's frame: the Pocket's screen is 10:9, and the core's video.json
  * has a 320x288 10:9 scaler slot for it. */
 #define OF_TALL_H 288
+/* The full-size 10:9 frame some battles use (ofGame.tallBattle), on a core
+ * with the 640x576 slot. The Pocket's raster runs at about 53 Hz while it is
+ * shown: 576 lines do not fit the 60 Hz frame. */
+#define OF_HIRES_TALL_H 576
 /* Aspect Ratio: 10:9 full screen is what the player starts in. The desktop
  * build starts at 4:3 instead, as it starts in Accuracy, so frame comparisons
  * keep their reference size; BS_FULL_SCREEN=1 gives it 10:9. Benchmarks also
@@ -93,13 +97,22 @@ static Runner *g_runner = NULL;
 static uint16_t *g_nextFb = NULL;
 static int g_nextW = 0;
 static int g_nextH = 0;
+/* Whether the frame being drawn is the tall 640x576 one (ofGame.tallBattle). */
+bool ofPlatformTallFrame(void) {
+    return g_runner != NULL && SWRenderer_mainFramebufferIsSize(g_runner->renderer, OF_HIRES_W, OF_HIRES_TALL_H);
+}
 static bool g_showingFramebuffer = false;
 static bool g_loadingVideo = false; /* the loading screen set the video mode up */
 static bool g_loadingShown = false; /* and has put a frame on screen */
 static void blankDisplayBuffers(void);
+static void declareScalerSlots(void);
 static const char *g_inputScript = NULL;
 static bool g_uncapped = false;
 static bool g_hiresAvailable = true;
+static bool g_hiresTallAvailable = true; /* cleared when the OS refuses 640x576 */
+#ifndef OF_PC
+static bool g_tallSlotDeclared = false;
+#endif
 /* Performance Mode: true is speed, false accuracy (see the list of what speed
  * gives up further down). Speed is what the player starts in. Accuracy is the
  * target: wherever an optimisation brings accuracy up to speed's frame rate,
@@ -413,6 +426,7 @@ bool platformInit(int32_t reqW, int32_t reqH, const char *title, bool headless, 
      * log lines (and any early failure) are visible on the device. */
     blankDisplayBuffers();
     of_video_init();
+    declareScalerSlots();
     of_video_set_color_mode(OF_VIDEO_MODE_RGB555);
     of_video_set_display_mode(OF_DISPLAY_TERMINAL);
     return true;
@@ -456,7 +470,7 @@ static int32_t visibleWidth(Runner *runner) {
 static int g_speedFullBattles = -1; /* 1 all battles full size, 0 all half, -2 the game's choice; -1 not decided yet */
 /* The size Speed chose as the current battle started (see platformGetWindowSize).
  * A restored Memory forgets it, so a battle restored into is sized afresh. */
-static bool g_wasBattle, g_battleHalf;
+static bool g_wasBattle, g_battleHalf, g_battleTall;
 const char *ofPlatformSpeedBattlesNote(void) {
     if (!g_smoothLowres) return "";
     if (g_speedFullBattles == 1) return ", battles at 640x480";
@@ -492,6 +506,7 @@ bool platformGetWindowSize(int32_t *outW, int32_t *outH) {
     if (battle && !g_wasBattle) {
         if (g_speedFullBattles >= 0 || ofGame.speedHalfBattle == NULL) g_battleHalf = g_speedFullBattles != 1;
         else g_battleHalf = ofGame.speedHalfBattle(g_runner);
+        g_battleTall = ofGame.tallBattle != NULL && ofGame.tallBattle(g_runner);
     }
     g_wasBattle = battle;
     bool lowres = g_smoothLowres && !(ofGame.speedFullResBattles && battle && !g_battleHalf);
@@ -513,7 +528,8 @@ bool platformGetWindowSize(int32_t *outW, int32_t *outH) {
      * drawn at plain 320x240 (the Pocket then shows its usual 4:3 bars, as
      * tall as the bands would be). Asked after the step, so a room change
      * this frame counts. */
-    *outH = hires ? OF_HIRES_H : g_fullScreen && !fullScreenRoomIsShort() ? OF_TALL_H : OF_SCREEN_H;
+    *outH = hires ? (g_fullScreen && battle && g_battleTall && g_hiresTallAvailable ? OF_HIRES_TALL_H : OF_HIRES_H)
+                  : g_fullScreen && !fullScreenRoomIsShort() ? OF_TALL_H : OF_SCREEN_H;
     return true;
 }
 
@@ -526,9 +542,36 @@ bool platformGetWindowSize(int32_t *outW, int32_t *outH) {
  * at 640x480 a 320x240 frame read four times too wide, which looks like
  * static. Clearing them beforehand leaves only black to show. Also the
  * renderer's: it draws in place into these buffers. */
+/* The core's scaler slots (its video.json), with slot 5 at 640x576 10:9 for
+ * the tall battles (ofGame.tallBattle). of_video_init() puts the runtime's
+ * default table back, so this runs after each of_video_init(). A runtime or
+ * bitstream with a fixed table refuses it: those battles then stay at
+ * 640x480. */
+static void declareScalerSlots(void) {
+#ifndef OF_PC
+    static const of_video_scaler_slot_t slots[OF_VIDEO_SCALER_SLOTS] = {
+        {320, 240}, {320, 200}, {320, 224}, {320, 256},
+        {320, 288}, {640, OF_HIRES_TALL_H}, {256, 240}, {640, 480},
+    };
+    int rc = of_video_set_scaler_slots(slots, OF_VIDEO_SCALER_SLOTS);
+    g_tallSlotDeclared = rc == 0;
+    if (rc != 0) {
+        if (g_hiresTallAvailable)
+            logWarn("Video: scaler slots are fixed (%d), battles stay at 4:3.\n", rc);
+        g_hiresTallAvailable = false;
+    }
+#endif
+}
+
 static void blankDisplayBuffers(void) {
 #ifndef OF_PC
-    const uint32_t bytes = (uint32_t) OF_HIRES_W * OF_HIRES_H * sizeof(uint16_t);
+    /* Do not assume a tall allocation before registration, or clear past
+     * the runtime's reported per-buffer capacity when a mode is refused. */
+    of_video_caps_t caps;
+    of_video_get_caps(&caps);
+    uint32_t bytes = (uint32_t) OF_HIRES_W * (g_tallSlotDeclared && g_hiresTallAvailable ? OF_HIRES_TALL_H : OF_HIRES_H) * sizeof(uint16_t);
+    if (bytes > caps.max_frame_bytes) bytes = caps.max_frame_bytes;
+    if (bytes == 0) return;
     for (int i = 0; i < 3; i++) {
         uint8_t *buffer = of_video_buffer_addr(i);
         if (buffer == NULL) continue;
@@ -546,6 +589,12 @@ static void matchVideoMode(int width, int height) {
     blankDisplayBuffers();
     of_video_mode_t want = { (uint16_t) width, (uint16_t) height, 0, OF_VIDEO_MODE_RGB555, 0 };
     if (of_video_set_mode(&want) < 0) {
+        if (height == OF_HIRES_TALL_H) {
+            /* A core without the 640x576 slot: those battles stay at 640x480. */
+            logWarn("Video: %dx%d is not available, battles stay at 4:3.\n", width, height);
+            g_hiresTallAvailable = false;
+            return;
+        }
         if (width > OF_SCREEN_W) {
             logWarn("Video: %dx%d is not available, staying at %dx%d.\n", width, height, OF_SCREEN_W, OF_SCREEN_H);
             g_hiresAvailable = false;
@@ -630,7 +679,8 @@ static bool fullScreenRoomIsShort(void) {
 uint16_t *platformAcquireFramebuffer(int width, int height) {
     /* A 320x288 frame: fades over the 4:3 view are drawn over the whole
      * frame (swrFillExtendRows). */
-    swrFillExtendRows = height == OF_TALL_H ? (OF_TALL_H - OF_SCREEN_H) / 2 : 0;
+    swrFillExtendRows = height == OF_TALL_H ? (OF_TALL_H - OF_SCREEN_H) / 2
+                      : height == OF_HIRES_TALL_H ? (OF_HIRES_TALL_H - OF_HIRES_H) / 2 : 0;
     matchVideoMode(width, height);
     if (width != g_modeW || height != g_modeH) return NULL;
     if (g_modeStride != width * (int) sizeof(uint16_t)) return NULL;
@@ -880,6 +930,14 @@ void platformSwapBuffers(void) {
 #endif
     /* Words drawn over the picture are not the renderer's: it then clears
      * the whole of this buffer next time it gets it. */
+    /* A tall battle's rows below the 4:3 view (ofGame.tallBattleMaskBottom)
+     * are blacked here, after the game's drawing and before the overlays.
+     * The renderer is not told: it may think it left something there, but
+     * the rows are blacked again every frame. */
+    if (g_nextH == OF_HIRES_TALL_H && ofGame.tallBattleMaskBottom) {
+        int rows = (OF_HIRES_TALL_H - OF_HIRES_H) / 2;
+        memset(g_nextFb + (size_t) (g_nextH - rows) * g_nextW, 0, (size_t) rows * g_nextW * sizeof(uint16_t));
+    }
     bool overlaid = ofPerfFrame(g_nextFb, g_nextW, g_nextH);
     ofFocusPresent(g_runner,false);
     /* The selected Performance Mode:
@@ -1037,6 +1095,7 @@ uint16_t *ofPlatformLoadingSurface(bool *fresh) {
     if (!g_loadingVideo) {
         blankDisplayBuffers();
         of_video_init();
+        declareScalerSlots();
         of_video_set_color_mode(OF_VIDEO_MODE_RGB555);
         g_loadingVideo = true;
     }

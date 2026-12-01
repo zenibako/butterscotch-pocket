@@ -61,6 +61,8 @@ void ofReadLogNote(int kind, uint32_t size, uint64_t refusedNanos, uint64_t wait
 void ofReadLogSetVerbose(bool verbose);
 /* The scripted update number (of_platform.c), for log lines. */
 int ofPlatformScriptFrame(void);
+/* True while the renderer is drawing a 640x576 battle frame. */
+bool ofPlatformTallFrame(void);
 void platformTextureLoadTime(uint64_t nanos);
 /* Port-internal: a file stored in the audio pack (of_audio_system.c). */
 bool ofAudioReadPackFile(const char *path, uint8_t **outData, uint32_t *outSize);

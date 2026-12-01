@@ -260,7 +260,9 @@ static void glInit(Renderer* renderer, DataWin* dataWin) {
 
     // fog params don't change in setFog so we just do them here
     glFogi(GL_FOG_MODE, GL_LINEAR);
+#ifdef GL_FOG_HINT
     glHint(GL_FOG_HINT, GL_NICEST);
+#endif
 
     logInfo("GL: Renderer initialized (%u texture pages)\n", gl->textureCount);
 }
