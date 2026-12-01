@@ -669,6 +669,8 @@ if(PLATFORM STREQUAL "cli" OR PLATFORM STREQUAL "vita" OR PLATFORM STREQUAL "swi
     endif()
 
     if (PLATFORM STREQUAL "vita")
+        # Reserve room after the first LOAD segment for vita-elf-create's SCE metadata.
+        target_link_options(butterscotch PRIVATE "-Wl,--defsym=__sce_headroom=0x2000")
         vita_create_self(eboot.bin butterscotch UNSAFE)
         vita_create_vpk(Butterscotch.vpk ${VITA_TITLEID} eboot.bin
             VERSION ${VITA_VERSION}
