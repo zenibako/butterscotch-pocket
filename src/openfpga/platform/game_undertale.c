@@ -3,6 +3,7 @@
  */
 
 #include "of_game.h"
+#include "of_hooks.h"
 #include "of_buttons.h"
 #include "sw_renderer.h"
 
@@ -231,7 +232,6 @@ static const OfNativeScript g_nativeScripts[] = {
  * frames the lowest band is carried on down to the frame's bottom first.
  * Then the event's own bytecode runs as always (false): every other frame,
  * and everything the event itself does, are unchanged. */
-bool ofPlatformTallFrame(void);
 static int32_t g_gradientAmtVar;
 static BuiltinFunc g_gradientSetAlpha, g_gradientSetColor, g_gradientRect;
 
