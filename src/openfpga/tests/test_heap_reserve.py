@@ -111,7 +111,7 @@ int main(void) {
 #define TEXTURE_CACHE_RESERVE_BYTES 4194304u
 typedef struct { int unused; } SWRenderer;
 static int answer, probes, releases, failures, evictions, queries;
-#if defined(OF_NATIVE_SAVESTATES) && !defined(OF_PC)
+#if (defined(OF_NATIVE_SAVESTATES) || defined(PLATFORM_HEAP_QUERY)) && !defined(OF_PC)
 static int platformHeapCanReserve(size_t bytes) {
     assert(bytes == 4194304u); ++queries; return answer;
 }
@@ -131,12 +131,8 @@ static bool evictLeastRecentlyUsed(SWRenderer *swr, bool current) {
 int main(void) {
     SWRenderer swr = {0};
     answer = 1; keepHeapReserve(&swr);
-#ifdef OF_NATIVE_SAVESTATES
-#ifndef OF_PC
+#if (defined(OF_NATIVE_SAVESTATES) || defined(PLATFORM_HEAP_QUERY)) && !defined(OF_PC)
     assert(probes == 0 && queries == 1 && evictions == 0);
-#else
-    assert(probes == 1 && queries == 0);
-#endif
 #else
     assert(probes == 1 && queries == 0);
 #endif
@@ -149,7 +145,9 @@ int main(void) {
     return 0;
 }
 '''
-        for defines in (['-DOF_NATIVE_SAVESTATES'], ['-DOF_NATIVE_SAVESTATES', '-DOF_PC'], []):
+        # The Pocket Makefile defines PLATFORM_HEAP_QUERY in every device build, save states or not.
+        for defines in (['-DOF_NATIVE_SAVESTATES'], ['-DOF_NATIVE_SAVESTATES', '-DOF_PC'], [],
+                        ['-DPLATFORM_HEAP_QUERY'], ['-DPLATFORM_HEAP_QUERY', '-DOF_PC']):
             with self.subTest(defines=defines):
                 run_c(harness, defines)
 
@@ -186,6 +184,8 @@ int main(void) {
     def test_platform_headroom_and_one_original_probe(self):
         source = (ROOT / 'src/openfpga/platform/of_platform.c').read_text()
         self.assertTrue('int platformHeapCanReserve(' in source, 'platform hook is missing')
+        self.assertIn('#if (defined(OF_NATIVE_SAVESTATES) || defined(PLATFORM_HEAP_QUERY)) && !defined(OF_PC)\n'
+                      '#include "of_heap.h"', source, 'the hook must be built in every device build')
         run_c(r'''
 #include <assert.h>
 #include <stdint.h>

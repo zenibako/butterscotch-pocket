@@ -39,7 +39,7 @@
 #include <string.h>
 #include <unistd.h>
 
-#if defined(OF_NATIVE_SAVESTATES) && !defined(OF_PC)
+#if (defined(OF_NATIVE_SAVESTATES) || defined(PLATFORM_HEAP_QUERY)) && !defined(OF_PC)
 #include "of_heap.h"
 
 int platformHeapCanReserve(size_t bytes)

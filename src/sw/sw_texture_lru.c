@@ -26,8 +26,11 @@ static unsigned finishTextureLoad(uint64_t start)
     return (unsigned) (elapsed / 1000000u);
 }
 
-#if defined(OF_NATIVE_SAVESTATES) && !defined(OF_PC)
-/* Only native save-state builds link this port hook. */
+#if (defined(OF_NATIVE_SAVESTATES) || defined(PLATFORM_HEAP_QUERY)) && !defined(OF_PC)
+/* The port's heap query: positive proves the reserve could be allocated now,
+ * without allocating it. Zero leaves it to the malloc probe. A probe this big
+ * is a fresh mapping the OS zeroes and unmaps again: about 130 ms on the
+ * Pocket for the 4 MB reserve, after every texture load. */
 extern int platformHeapCanReserve(size_t bytes);
 #endif
 
@@ -259,7 +262,7 @@ static SWTexture* loadFromDataWin(SWRenderer* swr, uint32_t pageId)
 static void keepHeapReserve(SWRenderer* swr)
 {
     for (;;) {
-#if defined(OF_NATIVE_SAVESTATES) && !defined(OF_PC)
+#if (defined(OF_NATIVE_SAVESTATES) || defined(PLATFORM_HEAP_QUERY)) && !defined(OF_PC)
         if (platformHeapCanReserve(TEXTURE_CACHE_RESERVE_BYTES) > 0) return;
 #endif
         void* probe = malloc(TEXTURE_CACHE_RESERVE_BYTES);
@@ -536,9 +539,14 @@ static SwrPrefetch prefetchCheck(SWRenderer* swr, int32_t tpagIndex, const Textu
 #if defined(OF_NATIVE_SAVESTATES) && !defined(OF_PC)
     if (platformHeapCanReserve(TEXTURE_CACHE_RESERVE_BYTES + bytes) <= 0) return SWR_PREFETCH_FULL;
 #else
-    void* probe = malloc(TEXTURE_CACHE_RESERVE_BYTES + bytes);
-    if (probe == NULL) return SWR_PREFETCH_FULL;
-    free(probe);
+#if defined(PLATFORM_HEAP_QUERY) && !defined(OF_PC)
+    if (platformHeapCanReserve(TEXTURE_CACHE_RESERVE_BYTES + bytes) <= 0)
+#endif
+    {
+        void* probe = malloc(TEXTURE_CACHE_RESERVE_BYTES + bytes);
+        if (probe == NULL) return SWR_PREFETCH_FULL;
+        free(probe);
+    }
 #endif
 #endif
     *outTpag = tpag;

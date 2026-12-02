@@ -2892,6 +2892,9 @@ static bool swrRunFits(int width, int height)
 #if defined(OF_NATIVE_SAVESTATES) && !defined(OF_PC)
     return platformHeapCanReserve(bytes) > 0;
 #else
+#if defined(PLATFORM_HEAP_QUERY) && !defined(OF_PC)
+    if (platformHeapCanReserve(bytes) > 0) return true; // proved without allocating (see sw_texture_lru.c)
+#endif
     void* probe = malloc(bytes);
     if (probe == NULL) return false;
     free(probe);
