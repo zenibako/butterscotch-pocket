@@ -132,6 +132,12 @@ TEXTURE_CACHE_MB ?= 40
 TEXTURE_RESERVE_MB ?= 4
 BS_DEFS += -DTEXTURE_CACHE_BYTES='($(TEXTURE_CACHE_MB)u*1024u*1024u)' \
            -DTEXTURE_CACHE_RESERVE_BYTES='($(TEXTURE_RESERVE_MB)u*1024u*1024u)'
+# Whether that reserve is still free is asked of the OS first
+# (platformHeapCanReserve, of_heap_can_reserve), in every device build: the
+# malloc probe it replaces is a fresh 4 MB mapping that the OS zeroes, about
+# 130 ms on the Pocket after each texture load. Save-state builds always
+# asked; the probe stays as the fallback where the OS cannot answer.
+BS_DEFS += -DPLATFORM_HEAP_QUERY
 
 ifeq ($(TRACE),1)
 BS_DEFS += -DOF_TRACE_FRAMES
