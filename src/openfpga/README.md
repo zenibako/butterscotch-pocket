@@ -127,6 +127,9 @@ make flowey-pipes-fixture     # checks full-resolution Speed fallback with suppl
 make snowfloor-fixture        # builds ./undertale_pc_snowfloor_fixture: the snow patch Draw native against
                               # Undertale's bytecode, profiled and unprofiled. Run it from here with
                               # ./undertale_pc_snowfloor_fixture games/undertale/data.win
+make bullet-natives-fixture  # builds ./undertale_pc_bullet_natives_fixture: the helix-fireball Step and
+                              # ultima-trail Draw natives against Undertale's bytecode. Run it from here with
+                              # ./undertale_pc_bullet_natives_fixture games/undertale/data.win
 make asan       # desktop binary with ASan + UBSan: ./undertale_pc_asan
                 # (GAME=deltarune: ./deltarune_pc, ./deltarune_pc_asan)
 make copy       # copy the core to a mounted Pocket SD card

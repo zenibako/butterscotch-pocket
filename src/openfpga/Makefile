@@ -449,6 +449,11 @@ forest-sentry-fixture: $(PC_OBJS)
 orange-particle-fixture: $(PC_OBJS)
 	$(PC_CC) $(ALL_PC_CFLAGS) $(PC_SDL_CFLAGS) tests/orange-particle.c $(filter-out $(PC_OBJ_DIR)/main.o,$(PC_OBJS)) $(PC_SDL_LIBS) $(PC_EXTRA_CFLAGS) -lm -o $(PC_BIN)_orange_particle_fixture
 
+# Real-asset oracle for the Undertale helix-fireball Step and ultima-trail Draw natives. Pass data.win to the fixture.
+.PHONY: bullet-natives-fixture
+bullet-natives-fixture: $(PC_OBJS)
+	$(PC_CC) $(ALL_PC_CFLAGS) $(PC_SDL_CFLAGS) tests/bullet-natives.c $(filter-out $(PC_OBJ_DIR)/main.o,$(PC_OBJS)) $(PC_SDL_LIBS) $(PC_EXTRA_CFLAGS) -lm -o $(PC_BIN)_bullet_natives_fixture
+
 # Real-asset oracle for the Undertale snow patch Draw native (room 57). Pass data.win to the fixture.
 .PHONY: snowfloor-fixture
 snowfloor-fixture: $(PC_OBJS)
