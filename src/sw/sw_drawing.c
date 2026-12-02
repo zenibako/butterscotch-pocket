@@ -822,6 +822,110 @@ FORCE_INLINE void swrCalculateAlphaBlending(
 
 #endif
 
+#ifdef SW_HAS_PREMUL_BLEND
+// A held overlay put down through the main buffer's dirty-tile map, as
+// swrFillKnownTiles puts a rectangle down: a one-colour sprite stretched over
+// an area is a fill. A tile nothing has marked since the clear holds the
+// clear's colour, so the overlay turns all of it into one colour, worked out
+// once with the blend the pixels would have had; that is written without
+// reading the tile, or not at all when it is the colour already there (a
+// black dim over a black screen), and such tiles stay unmarked for the next
+// clear. Marked tiles are blended pixel by pixel as before. Returns false,
+// having drawn nothing, when the map cannot be relied on or has nothing to give.
+static NOINLINE bool swrOverlayKnownTiles(SWRenderer* swr, uintpixel_t fill, uint32_t srcRedBlue, uint32_t srcGreen, uint32_t dstalpha)
+{
+    SWDirtyBuffer* d = swr->dirty;
+    int x0 = swr->overlayX, x1 = x0 + swr->overlayW, y0 = swr->overlayY, y1 = y0 + swr->overlayH;
+    if (d == NULL || swr->dirtyMark != d || !d->known || swr->clearHeld || swr->baseMode != 0 ||
+        swr->overlayFb != swr->mainFb || d->fb != swr->mainFb || swr->overlayPitch != d->width ||
+        d->width != swr->mainWidth || d->height != swr->mainHeight ||
+        x0 < 0 || y0 < 0 || x1 > d->width || y1 > d->height || x0 >= x1 || y0 >= y1)
+        return false;
+    uint32_t span = swrDirtyMask(x0, x1);
+    {
+        bool anyKnown = false;
+        for (int r = y0 >> SWR_DIRTY_TILE_H_SHIFT; r <= (y1 - 1) >> SWR_DIRTY_TILE_H_SHIFT && !anyKnown; r++)
+            anyKnown = ((d->rows[r] | d->baseRows[r]) & span) != span;
+        if (!anyKnown) return false;
+    }
+    uintpixel_t known = d->color;
+    uintpixel_t onKnown = dstalpha == 0 ? fill : swrBlendPremultiplied(known, srcRedBlue, srcGreen, dstalpha);
+    bool changes = onKnown != known;
+    static int check = -1;
+    if (check < 0) check = getenv("BS_CHECK_CLEAR") != NULL;
+    for (int y = y0; y < y1; y++) {
+        uintpixel_t* line = &swr->overlayFb[y * swr->overlayPitch];
+        uint32_t marked = d->rows[y >> SWR_DIRTY_TILE_H_SHIFT] | d->baseRows[y >> SWR_DIRTY_TILE_H_SHIFT];
+        // Runs of whole tiles that are all marked or all known.
+        for (int x = x0; x < x1; ) {
+            int tile = x >> SWR_DIRTY_TILE_W_SHIFT;
+            bool isMarked = (marked >> tile) & 1u;
+            int runEnd = (tile + 1) << SWR_DIRTY_TILE_W_SHIFT;
+            while (runEnd < x1 && (bool) ((marked >> (runEnd >> SWR_DIRTY_TILE_W_SHIFT)) & 1u) == isMarked)
+                runEnd += 1 << SWR_DIRTY_TILE_W_SHIFT;
+            if (runEnd > x1) runEnd = x1;
+            if (isMarked) {
+                // Marked as the overlay has always marked what it covers: a tile kept from the buffer's first
+                // draw (baseRows) is not that draw's alone once it has been blended over.
+                swrDirtyRowIn(swr, swr->overlayFb, y, x, runEnd);
+                if (dstalpha == 0) {
+                    swrFillPixels(line + x, (size_t) (runEnd - x), fill);
+                } else if (!changes && sizeof(uintpixel_t) == 2) {
+                    // The clear's colour stays as it is, and a marked tile is mostly that still:
+                    // those pixels are passed over two to a load and never written.
+                    uint32_t pair = (uint32_t) known | ((uint32_t) known << 16);
+                    uintpixel_t lastDst = known, lastOut = known;
+                    for (int i = x; i < runEnd; ) {
+                        // (Only from an address a 32-bit load can use: elsewhere the pair would be read a byte at a time.)
+                        if (i + 1 < runEnd && ((uintptr_t) (line + i) & 3u) == 0) {
+                            // (A plain load: a freestanding build makes memcpy a call.)
+                            typedef uint32_t __attribute__((may_alias)) SWPixelPair;
+                            if (*(const SWPixelPair*) (line + i) == pair) { i += 2; continue; }
+                        }
+                        uintpixel_t dst = line[i];
+                        if (dst != known) {
+                            if (dst != lastDst) {
+                                lastDst = dst;
+                                lastOut = swrBlendPremultiplied(dst, srcRedBlue, srcGreen, dstalpha);
+                            }
+                            line[i] = lastOut;
+                        }
+                        i++;
+                    }
+                } else {
+                    // Flat-coloured art has long runs of one colour: blend each run once.
+                    uintpixel_t lastDst = line[x];
+                    uintpixel_t lastOut = swrBlendPremultiplied(lastDst, srcRedBlue, srcGreen, dstalpha);
+                    for (int i = x; i < runEnd; i++) {
+                        uintpixel_t dst = line[i];
+                        if (dst != lastDst) {
+                            lastDst = dst;
+                            lastOut = swrBlendPremultiplied(dst, srcRedBlue, srcGreen, dstalpha);
+                        }
+                        line[i] = lastOut;
+                    }
+                }
+            } else {
+                if (check) {
+                    for (int i = x; i < runEnd; i++) {
+                        if (line[i] != known) {
+                            logError("swr: unmarked write at %d,%d under an overlay: %04x, cleared to %04x\n", i, y,
+                                     (unsigned) line[i], (unsigned) known);
+                            abort();
+                        }
+                    }
+                }
+                if (changes) swrFillPixels(line + x, (size_t) (runEnd - x), onKnown);
+            }
+            x = runEnd;
+        }
+        // Tiles that still hold the clear's colour stay unmarked.
+        if (changes) swrDirtyRowIn(swr, swr->overlayFb, y, x0, x1);
+    }
+    return true;
+}
+#endif
+
 // Stacked overlays. A game can draw the same solid sprite over the same area
 // many times in a row: Undertale adds one full-screen fade object per frame
 // for as long as the player stands in a doorway, a dozen or more deep. Each
@@ -856,6 +960,7 @@ static void swrOverlayFlushHeld(SWRenderer* swr)
         fill = (uintpixel_t) (0x8000 | ((red >> 8) << 10) | ((green >> 8) << 5) | (blue >> 8));
     }
     
+    if (swrOverlayKnownTiles(swr, fill, srcRedBlue, srcGreen, dstalpha)) return;
     swrDirtyRectIn(swr, swr->overlayFb, swr->overlayX, swr->overlayY, swr->overlayX + swr->overlayW, swr->overlayY + swr->overlayH);
     for (int y = 0; y < swr->overlayH; y++)
     {
