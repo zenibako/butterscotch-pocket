@@ -666,12 +666,25 @@ static int battlePrefetch(Runner *runner, int32_t *entries, int max, int *battle
 
 /* The battle tour over other battles (--bench-battles-list): each visit as the
  * tour makes its own (g_tourScript, g_tourJumps), 600 frames from the Ruins
- * room, so that a list of the tour's battles replays the tour exactly. */
-enum { TOUR_LIST_MAX = OF_BENCH_MAX_SECTIONS - 1, TOUR_VISIT = 600, TOUR_FIRST_VISIT = 1000 };
-static char g_listScript[4096];
-static OfJump g_listJumps[TOUR_LIST_MAX * 6];
-static OfBenchSection g_listSections[TOUR_LIST_MAX + 1];
+ * room, so that a list of the tour's battles replays the tour exactly.
+ *
+ * An entry may name a window of its visit, "47:562-664": the battle is then
+ * kept going until the window's end (Z every 40 frames with a direction
+ * between, as before the 500th frame; HP topped up every 50), won there, and
+ * left 100 frames later. Such a visit reports two sections: "s47", the visit
+ * up to the window (with what followed the visit before it), and "b47", the
+ * window alone, which has to be in room_battle. That reaches turns the 600
+ * frames end before: Undyne's first green-soul attack (47:562-664; the stock
+ * visit wins at 500), Asriel's background once it has faded in
+ * (255:1000-1300), Asgore's fire helix (101:585-744). A list without windows
+ * is unchanged. */
+enum { TOUR_LIST_MAX = OF_BENCH_MAX_SECTIONS - 1, TOUR_VISIT = 600, TOUR_FIRST_VISIT = 1000,
+       TOUR_WINDOW_MAX = 4000, TOUR_LIST_JUMPS = TOUR_LIST_MAX * 6 + 3 * (TOUR_WINDOW_MAX / 50 + 4) };
+static char g_listScript[16384];
+static OfJump g_listJumps[TOUR_LIST_JUMPS];
+static OfBenchSection g_listSections[OF_BENCH_MAX_SECTIONS];
 static char g_listNames[TOUR_LIST_MAX][32], g_listTags[TOUR_LIST_MAX][8], g_listSets[TOUR_LIST_MAX][80];
+static char g_listSetupNames[TOUR_LIST_MAX][32], g_listSetupTags[TOUR_LIST_MAX][8];
 
 static bool tourForList(const char *list, const char **script, const OfJump **jumps, int *jumpCount,
                         const OfBenchSection **sections, int *sectionCount) {
@@ -683,42 +696,80 @@ static bool tourForList(const char *list, const char **script, const OfJump **ju
         {280, "Z"}, {288, "R*20"}, {320, "Z"}, {328, "U*20"}, {360, "Z"}, {368, "D*20"}, {400, "Z"}, {408, "L*20"},
         {440, "Z"}, {448, "R*20"}, {480, "Z"}, {488, "U*20"}, {530, "Z"}, {545, "Z"}, {560, "Z"},
     };
-    int ids[TOUR_LIST_MAX], count = 0;
+    static const char *const moves[] = { "U*20", "D*20", "L*20", "R*20" };
+    int ids[TOUR_LIST_MAX], from[TOUR_LIST_MAX], to[TOUR_LIST_MAX], count = 0, sectionsNeeded = 1;
     for (const char *p = list; *p != '\0';) {
         char *end;
         long id = strtol(p, &end, 10);
         if (end == p || id < 1 || id > 9999 || count == TOUR_LIST_MAX) return false;
-        ids[count++] = (int) id;
+        ids[count] = (int) id;
+        from[count] = to[count] = 0;
         p = end;
+        if (*p == ':') {
+            long first = strtol(p + 1, &end, 10);
+            if (end == p + 1 || *end != '-') return false;
+            p = end + 1;
+            long last = strtol(p, &end, 10);
+            if (end == p || first < 200 || last <= first || last > TOUR_WINDOW_MAX) return false;
+            from[count] = (int) first;
+            to[count] = (int) last;
+            p = end;
+        }
+        sectionsNeeded += to[count] > 0 ? 2 : 1;
+        count++;
         if (*p == ',') p++;
         else if (*p != '\0') return false;
     }
     if (count == 0) return false;
+    /* What follows the last window (the win and the way out) is a section of its own. */
+    if (to[count - 1] > 0) sectionsNeeded++;
+    if (sectionsNeeded > OF_BENCH_MAX_SECTIONS) return false;
     size_t used = (size_t) snprintf(g_listScript, sizeof(g_listScript), "%s", prefix);
-    int nj = 0;
-    g_listSections[0] = (OfBenchSection) { "boot to the first room", TOUR_FIRST_VISIT, "boot", NULL, NULL, NULL };
+    int nj = 0, ns = 0, base = TOUR_FIRST_VISIT;
+    g_listSections[ns++] = (OfBenchSection) { "boot to the first room", TOUR_FIRST_VISIT, "boot", NULL, NULL, NULL };
     for (int v = 0; v < count; v++) {
-        int base = TOUR_FIRST_VISIT + v * TOUR_VISIT;
-        for (size_t k = 0; k < sizeof(visit) / sizeof(visit[0]); k++) {
-            used += (size_t) snprintf(g_listScript + used, sizeof(g_listScript) - used, ",%d:%s", base + visit[k].at, visit[k].key);
-            if (used >= sizeof(g_listScript)) return false;
-        }
         snprintf(g_listSets[v], sizeof(g_listSets[v]), "battlegroup=%d,border=0,mercy=0,hp=99,maxhp=99,encounter=0", ids[v]);
-        g_listJumps[nj++] = (OfJump) { base, 12, "encounter=0", NULL }; /* the Ruins room */
-        g_listJumps[nj++] = (OfJump) { base + 100, -1, g_listSets[v], "obj_battleblcon" };
-        g_listJumps[nj++] = (OfJump) { base + 250, -1, "hp=99", NULL };
-        g_listJumps[nj++] = (OfJump) { base + 350, -1, "hp=99", NULL };
-        g_listJumps[nj++] = (OfJump) { base + 450, -1, "hp=99", NULL };
-        g_listJumps[nj++] = (OfJump) { base + 500, -1, "monster[0]=0,monster[1]=0,monster[2]=0,hp=99", NULL }; /* won */
         snprintf(g_listNames[v], sizeof(g_listNames[v]), "battlegroup %d", ids[v]);
         snprintf(g_listTags[v], sizeof(g_listTags[v]), "b%d", ids[v]);
-        g_listSections[v + 1] = (OfBenchSection) { g_listNames[v], base + TOUR_VISIT - 1, g_listTags[v], NULL, NULL, NULL };
+        g_listJumps[nj++] = (OfJump) { base, 12, "encounter=0", NULL }; /* the Ruins room */
+        g_listJumps[nj++] = (OfJump) { base + 100, -1, g_listSets[v], "obj_battleblcon" };
+        if (to[v] == 0) {
+            for (size_t k = 0; k < sizeof(visit) / sizeof(visit[0]); k++) {
+                used += (size_t) snprintf(g_listScript + used, sizeof(g_listScript) - used, ",%d:%s", base + visit[k].at, visit[k].key);
+                if (used >= sizeof(g_listScript)) return false;
+            }
+            g_listJumps[nj++] = (OfJump) { base + 250, -1, "hp=99", NULL };
+            g_listJumps[nj++] = (OfJump) { base + 350, -1, "hp=99", NULL };
+            g_listJumps[nj++] = (OfJump) { base + 450, -1, "hp=99", NULL };
+            g_listJumps[nj++] = (OfJump) { base + 500, -1, "monster[0]=0,monster[1]=0,monster[2]=0,hp=99", NULL }; /* won */
+            g_listSections[ns++] = (OfBenchSection) { g_listNames[v], base + TOUR_VISIT - 1, g_listTags[v], NULL, NULL, NULL };
+            base += TOUR_VISIT;
+            continue;
+        }
+        used += (size_t) snprintf(g_listScript + used, sizeof(g_listScript) - used, ",%d:L*20,%d:R*20", base + 30, base + 60);
+        for (int at = 160, k = 0; at < to[v]; at += 40, k++) {
+            used += (size_t) snprintf(g_listScript + used, sizeof(g_listScript) - used, ",%d:Z,%d:%s", base + at, base + at + 8, moves[k % 4]);
+            if (used >= sizeof(g_listScript) - 64) return false;
+        }
+        used += (size_t) snprintf(g_listScript + used, sizeof(g_listScript) - used, ",%d:Z,%d:Z,%d:Z", base + to[v] + 30, base + to[v] + 45, base + to[v] + 60);
+        for (int at = 250; at < to[v]; at += 50) {
+            if (nj >= TOUR_LIST_JUMPS - 2) return false;
+            g_listJumps[nj++] = (OfJump) { base + at, -1, "hp=99", NULL };
+        }
+        g_listJumps[nj++] = (OfJump) { base + to[v], -1, "monster[0]=0,monster[1]=0,monster[2]=0,hp=99", NULL }; /* won */
+        snprintf(g_listSetupNames[v], sizeof(g_listSetupNames[v]), "before %d's window", ids[v]);
+        snprintf(g_listSetupTags[v], sizeof(g_listSetupTags[v]), "s%d", ids[v]);
+        g_listSections[ns++] = (OfBenchSection) { g_listSetupNames[v], base + from[v] - 1, g_listSetupTags[v], NULL, NULL, NULL };
+        g_listSections[ns++] = (OfBenchSection) { g_listNames[v], base + to[v] - 1, g_listTags[v], "room_battle", NULL, NULL };
+        base += to[v] + 100;
     }
+    if (to[count - 1] > 0)
+        g_listSections[ns++] = (OfBenchSection) { "after the last window", base - 1, "tail", NULL, NULL, NULL };
     *script = g_listScript;
     *jumps = g_listJumps;
     *jumpCount = nj;
     *sections = g_listSections;
-    *sectionCount = count + 1;
+    *sectionCount = ns;
     return true;
 }
 
