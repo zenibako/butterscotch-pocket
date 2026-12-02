@@ -37,6 +37,10 @@ typedef struct {
 } SWHintedGlyphAsset;
 void SWRenderer_setHintedGlyphAssets(Renderer* renderer, const SWHintedGlyphAsset* assets, size_t count);
 void SWRenderer_setContrastEnabled(Renderer* renderer, bool enabled);
+// Sprites whose translucent part draws are gathered and put down from a table (layer batches, sw_drawing.c).
+void SWRenderer_setLayerBatchSprites(Renderer* renderer, const char* const* sprites, size_t spriteCount);
+// Bytes the layer batch keeps now; optionally the frames drawn from it, and those drawn the ordinary way.
+size_t SWRenderer_layerBatchBytes(Renderer* renderer, uint32_t* used, uint32_t* drawn);
 void SWRenderer_setFloweySpeedAssets(Renderer* renderer);
 void SWRenderer_setFloweySpeedRoom(Renderer* renderer, bool active);
 void SWRenderer_drawFloweyStalkEyePipes(Renderer* renderer);

@@ -175,6 +175,10 @@ typedef struct
     bool contrastEnabled;
     SWHintedGlyphBinding* hintedGlyphs;
     size_t hintedGlyphCount;
+    // Texture items whose translucent part draws are gathered and put down as one (see swrLayerBatchAdd).
+    uint8_t* layerBatchItems;
+    uint32_t layerBatchItemCount;
+    struct SWLayerBatch* layerBatch;
     uint8_t* contrastItems;
     uint8_t* contrastFonts;
     uint32_t contrastItemCount, contrastFontCount;

@@ -303,6 +303,14 @@ static const char *savestateReason(Runner *r) {
 
 static void battleUiInstall(Runner *runner) {
     SWRenderer_setFloweySpeedAssets(runner->renderer);
+    /* Asriel's backdrops (battlegroups 255 and 256) are built each frame from translucent pieces of this one
+     * picture; the renderer gathers them (layer batches). Off with the native stand-ins, to compare frames. */
+    static const char *const layered[] = { "spr_asrielbg" };
+    bool gather = true;
+#ifdef OF_PC
+    gather = getenv("BS_NO_NATIVE") == NULL;
+#endif
+    SWRenderer_setLayerBatchSprites(runner->renderer, layered, gather ? sizeof(layered) / sizeof(layered[0]) : 0);
     static const char *const sprites[] = {
         "spr_fightbt", "spr_fightbt_ja", "spr_fightbt_hollow", "spr_fightbt_hollow_ja",
         "spr_itembt", "spr_itembt_ja", "spr_itembt_hollow", "spr_itembt_hollow_ja",

@@ -1399,6 +1399,888 @@ bool swrMirrorHoldFill(Renderer* renderer, float x1, float y1, float x2, float y
 }
 #endif
 
+#if defined(SW_HAS_PREMUL_BLEND) && PIXEL_SIZE == 16
+// Layer batches. A game can build a backdrop out of many translucent pieces
+// of one picture: Undertale's Asriel fights draw parts of spr_asrielbg 78
+// times a frame (battlegroup 255: 39 strips enlarged 1 to 39 times, each
+// again mirrored) or six times (256), all with the frame's one tint and
+// alpha: up to six screens of read-blend-write. Yet the picture that comes
+// out is simple: a few tens of thousands of runs of some ninety colours, and
+// nine pixels in ten are the colour of the pixel above them, because an
+// enlarged layer shows the same texels for several rows and the picture
+// itself changes slowly.
+//
+// What a pixel ends as depends only on the texels that land on it, in order,
+// on the tint and alpha, and on the colour underneath. Which texels those are
+// is asked of the draw itself: swrDrawSpriteUnpinned, told to plan
+// (swr->pipePlan), clips a draw and says where it would put it and how it
+// would step through the texture, and its translucent rows then read
+// buffer[(sy + (y * ystep >> 14)) * width + sx + (x' * xstep >> 14)] for
+// pixel (x, y) of the clipped rectangle, x' counted from the right when
+// flipped. So each layer shows, on a row of the screen, a row of blocks: one
+// texel each, a few pixels wide.
+//
+// The part draws of a registered texture item (SWRenderer_setLayerBatchSprites)
+// are gathered instead of drawn, until anything else draws. They are then put
+// down a row of the screen at a time. The block edges of all the layers cut a
+// row into cells, each one colour, with the same block of each layer over it
+// on every row. Each layer's blocks are compared with the ones it showed on
+// the row above, the cells under the blocks that differ are worked out again,
+// the rest of the row is the row above, and the row is written out whole: no
+// reads of the frame buffer, one write a pixel, and work only where the
+// picture changes going down.
+//
+// A cell is worked out as its pixels would have been: `under` through the
+// chain of blends, one a layer (swrBlendPremultiplied, or swrBlendHalf where
+// the rows use it). A picture of a dozen colours leaves few colours on the
+// way, so each blend is done once a frame and looked up after that: the
+// colours met are states, and a table says which state a tint leads to from
+// which. A set of draws that is its own mirror image is worked out for one
+// half and written for both.
+//
+// That needs what is underneath to be one known colour, which the dirty-tile
+// map says (see SWDirtyBuffer); pixels in tiles something was already drawn
+// in are worked out one by one from what is there. A set of draws seen for
+// the first time (its rectangles and steps; where in the texture it reads may
+// differ from frame to frame) goes down the ordinary way and is checked,
+// pixel for pixel, against what this would have made of it; one that does
+// not agree is never put down this way. Anything the plans do not describe is
+// drawn as it was asked for.
+//
+// Nothing is kept from frame to frame but the layers' block rows, the cells
+// and the state table (some 75 KB, remade when the draws change, in a pass
+// over the layers' widths: there is nothing to build up over frames).
+// BS_NO_LAYER_BATCH=1 (desktop) turns the gathering off;
+// BS_CHECK_LAYER_BATCH=1 makes every frame both ways and stops on a
+// difference; BS_LAYER_BATCH_NO_MIRROR=1 works both halves out.
+#define SW_LAYER_MAX_CALLS 96
+#define SW_LAYER_UNIT (1 << 14)
+#define SW_LAYER_CHECKED 64   // sets of draws that have passed their check are remembered, this many
+#define SW_LAYER_TINTS 32    // the frame's tints: one per colour of the picture met so far (slot 0 is none)
+#define SW_LAYER_TINT_SLOTS 64
+#define SW_LAYER_STATES 512  // the colours met on the way through the layers this frame
+#define SW_LAYER_STATE_SLOTS 1024
+#define SW_LAYER_SPANS 256
+
+typedef struct {
+    float dx, dy, dw, dh;
+    SWTexture* texture;
+    int sx, sy, sw, sh;
+    uint32_t tintColor;
+    float alpha;
+} SWLayerAsk;
+
+// A draw as swrDrawSpriteUnpinned would make it: its clipped rectangle and how it steps through the texture.
+typedef struct {
+    int dx, dy, dw, dh, sx, sy, xstep, ystep;
+    bool flipX;
+} SWLayerPlan;
+
+// A layer while its rows are worked out.
+typedef struct {
+    int blocks;              // texels it shows across
+    uint16_t* start;         // start[b]: the first x' of block b; start[blocks] is dw
+    uintpixel_t* shown;      // the texels of the row it showed last
+    uint8_t* tinted;         // and which of the frame's tints each is (b->tints); 0 for a texel that is not opaque,
+                             // and all 0 while the layer has no row
+    uint16_t* cellEdge;      // cellEdge[b]: the cell at block b's edge on the side x' counts from; cellEdge[blocks] its far end
+    int origin, sign;        // x' is (x - origin) * sign
+    int row;                 // which row of the texture that was; -1 before the first
+    bool active;             // whether the screen row being worked out is one of its
+    bool twin;               // a mirrored set's flipped layer: its unflipped twin stands for it
+    int partner;             // that twin's index, for an unflipped layer of a mirrored set
+} SWLayerRows;
+
+typedef struct { uintpixel_t pixel, tinted; uint32_t redBlue, green; } SWLayerTint;
+
+typedef struct SWLayerBatch {
+    // The draws gathered: as swrDrawSprite was asked for them, and as it would have passed them on.
+    int count;
+    SWLayerAsk asks[SW_LAYER_MAX_CALLS];
+    SWSpriteCall calls[SW_LAYER_MAX_CALLS];
+    SWLayerPlan plans[SW_LAYER_MAX_CALLS];
+    bool busy; // gathered draws are being made, or planned: nothing is taken
+    // What was made for the set of draws seen last (their plans but for sx and sy).
+    bool ready;
+    int keptCount, width, height;
+    SWLayerPlan kept[SW_LAYER_MAX_CALLS];
+    SWLayerRows rows[SW_LAYER_MAX_CALLS];
+    void* pool;                 // the layers' start[], shown[] and cellEdge[]
+    uint8_t* tintPool;          // and their tinted[]
+    size_t tintBytes;
+    int liveCount;              // the layers that have rows of their own (not clipped away, not twins)
+    uint8_t live[SW_LAYER_MAX_CALLS];
+    int zones;                  // stretches of a row covered by one list of layers
+    uint16_t* zoneX;            // zones + 1 edges
+    uint16_t* zoneFirst;        // zones + 1 offsets into zoneLayers
+    uint8_t* zoneLayers;        // the layers of each zone, in drawing order
+    uint8_t* zoneAt;            // each column's zone
+    uintpixel_t* out;           // the row being worked out
+    // A set of draws that is its own mirror image (each unflipped layer has a flipped twin on the other side
+    // of one axis, and no layer crosses it) is worked out for the unflipped half only: column x and column
+    // mirror - 1 - x end the same. The twins then have no rows of their own (rows[].twin).
+    bool mirrored;
+    int mirror;
+    uintpixel_t* outMirror;     // b->out as the other half shows it: outMirror[mirror - 1 - x] is out[x]
+    uint32_t* dirty;            // its cells that have to be worked out again, a bit each
+    // A row falls into cells: the columns between two neighbouring edges of any layer's blocks. A cell is one
+    // colour, and which block of each layer lies over it never changes.
+    int cells;
+    uint16_t* cellX;            // cells + 1 edges
+    uint16_t* cellAt;           // each column's cell (and, for the column past the last, the cell count)
+    uint32_t* cellFirst;        // cells + 1 offsets into cellRefs
+    uint16_t* cellRefs;         // for each cell, where in tintPool each layer over it keeps its block's tint, in drawing order
+    // The colours a pixel passes through from layer to layer are few. Each is a state, and next[] says which state
+    // a tint leads to from which (plus one; 0 until it has been worked out), so a layer is a look-up.
+    uint16_t* next;             // SW_LAYER_STATES * SW_LAYER_TINTS
+    uintpixel_t stateColor[SW_LAYER_STATES];
+    uint16_t stateSlots[SW_LAYER_STATE_SLOTS];
+    int stateCount;
+    // The stretches of a row the layers have, as of the last row a layer began or ended on.
+    int spanCount;
+    uint16_t spanFrom[SW_LAYER_SPANS], spanTo[SW_LAYER_SPANS];
+    uint8_t spanSide[SW_LAYER_SPANS];
+    int y0, y1;                 // the screen rows any layer has
+    uint32_t tiles[SWR_DIRTY_MAX_ROWS]; // the tiles any layer covers
+    uint32_t tileCount;
+    size_t bytes;
+    // This frame's tint of the texels met so far, and where each texel colour's is.
+    SWLayerTint tints[SW_LAYER_TINTS];
+    int tintCount;
+    bool tintOverflow;          // the picture has more colours than there are tints: the layers' tint numbers are not used
+    struct { uintpixel_t pixel; uint8_t index; } tintSlots[SW_LAYER_TINT_SLOTS];
+    // Sets of draws that passed their check, and ones that failed it.
+    uint32_t checked[SW_LAYER_CHECKED];
+    int checkedCount, checkedNext;
+    uint32_t refused[4];
+    int refusedCount;
+    bool given;                 // too many kinds of sets failed: none are tried any more
+    uint32_t used, drawn;
+} SWLayerBatch;
+
+static void swrLayerBatchDrop(SWLayerBatch* b)
+{
+    free(b->pool); free(b->zoneX); free(b->zoneFirst); free(b->zoneLayers); free(b->zoneAt); free(b->out); free(b->dirty); free(b->outMirror);
+    free(b->tintPool); free(b->cellX); free(b->cellAt); free(b->cellFirst); free(b->cellRefs); free(b->next);
+    b->tintPool = NULL; b->cellX = NULL; b->cellAt = NULL; b->cellFirst = NULL; b->cellRefs = NULL; b->next = NULL;
+    b->pool = NULL; b->zoneX = NULL; b->zoneFirst = NULL; b->zoneLayers = NULL; b->zoneAt = NULL; b->out = NULL; b->dirty = NULL; b->outMirror = NULL;
+    b->ready = false;
+    b->bytes = 0;
+}
+
+void swrLayerBatchFree(SWRenderer* swr)
+{
+    if (swr->layerBatch == NULL) return;
+    swrLayerBatchDrop(swr->layerBatch);
+    free(swr->layerBatch);
+    swr->layerBatch = NULL;
+}
+
+size_t swrLayerBatchBytes(const SWRenderer* swr, uint32_t* used, uint32_t* drawn)
+{
+    const SWLayerBatch* b = swr->layerBatch;
+    if (used != NULL) *used = b != NULL ? b->used : 0;
+    if (drawn != NULL) *drawn = b != NULL ? b->drawn : 0;
+    return b != NULL ? sizeof(*b) + b->bytes : 0;
+}
+
+// The gathered draws, the way they were asked for and in their order.
+static void swrLayerBatchReplay(SWRenderer* swr, SWLayerBatch* b, int count)
+{
+    b->busy = true;
+    for (int i = 0; i < count; i++) {
+        const SWLayerAsk* a = &b->asks[i];
+        swrOverlayFlush(swr); // each draw came in through SWRenderer_drawSpritePart, which settles what is held first
+        swrDrawSprite((Renderer*) swr, a->dx, a->dy, a->dw, a->dh, a->texture, a->sx, a->sy, a->sw, a->sh, a->tintColor, a->alpha);
+    }
+    b->busy = false;
+    b->drawn++;
+}
+
+// Asks swrDrawSpriteUnpinned how it would make each gathered draw. False if any is one whose pixels the
+// translucent rows do not make this way, or that would read outside its texture's memory.
+static bool swrLayerBatchPlan(SWRenderer* swr, SWLayerBatch* b, int count)
+{
+    bool ok = true;
+    b->busy = true;
+    for (int i = 0; i < count && ok; i++) {
+        const SWSpriteCall* c = &b->calls[i];
+        SWPipeLayer plan;
+        memset(&plan, 0, sizeof(plan));
+        swr->pipePlan = &plan;
+        swrDrawSpriteInternal((Renderer*) swr, c->dx, c->dy, c->dw, c->dh, c->texture, c->sx, c->sy, c->sw, c->sh,
+                              c->tintColor, c->alpha, false, SWR_CONTRAST_NONE);
+        swr->pipePlan = NULL;
+        SWLayerPlan* p = &b->plans[i];
+        memset(p, 0, sizeof(*p));
+        if (plan.dw <= 0 || plan.dh <= 0) continue; // clipped away: it draws nothing
+        // Not flipped upside down (the plan does not say), not shrunk, not from a half-size copy.
+        if (c->dh < 0 || plan.coverage != NULL || plan.box || plan.pixels != c->texture->buffer ||
+            plan.xstep <= 0 || plan.ystep <= 0 || plan.xstep > SW_LAYER_UNIT || plan.ystep > SW_LAYER_UNIT ||
+            plan.dx < 0 || plan.dy < 0 || plan.dx + plan.dw > swr->mainWidth || plan.dy + plan.dh > swr->mainHeight) { ok = false; break; }
+        // The rows read buffer[row * width + sx + column] and may run past a row's end into the next, as the
+        // draw does; they must stay inside the texture's memory.
+        int lastCol = plan.sx + (int) (((int32_t) (plan.dw - 1) * plan.xstep) >> 14);
+        int lastRow = plan.sy + (int) (((int32_t) (plan.dh - 1) * plan.ystep) >> 14);
+        long first = (long) plan.sy * c->texture->width + plan.sx, last = (long) lastRow * c->texture->width + lastCol;
+        if (first < 0 || last >= (long) c->texture->width * c->texture->height) { ok = false; break; }
+        p->dx = plan.dx; p->dy = plan.dy; p->dw = plan.dw; p->dh = plan.dh;
+        p->sx = plan.sx; p->sy = plan.sy; p->xstep = plan.xstep; p->ystep = plan.ystep;
+        p->flipX = plan.flipX;
+    }
+    b->busy = false;
+    return ok;
+}
+
+// The set of draws by its rectangles and steps. Where each reads in the texture is left out: a backdrop slides.
+static uint32_t swrLayerBatchHash(const SWRenderer* swr, const SWLayerBatch* b, int count)
+{
+    uint32_t h = 2166136261u;
+#define SW_LAYER_MIX(v) do { h ^= (uint32_t) (v); h *= 16777619u; } while (0)
+    for (int i = 0; i < count; i++) {
+        const SWLayerPlan* p = &b->plans[i];
+        SW_LAYER_MIX(p->dw);
+        if (p->dw == 0) continue; // draws nothing
+        SW_LAYER_MIX(p->dx); SW_LAYER_MIX(p->dy); SW_LAYER_MIX(p->dh);
+        SW_LAYER_MIX(p->xstep); SW_LAYER_MIX(p->ystep); SW_LAYER_MIX(p->flipX);
+    }
+    SW_LAYER_MIX(count); SW_LAYER_MIX(swr->mainWidth); SW_LAYER_MIX(swr->mainHeight); SW_LAYER_MIX(swrFavorSpeed);
+    SW_LAYER_MIX(b->mirrored ? b->mirror : -1);
+#undef SW_LAYER_MIX
+    return h != 0 ? h : 1;
+}
+
+static bool swrLayerBatchSame(const SWRenderer* swr, const SWLayerBatch* b, int count)
+{
+    if (!b->ready || count != b->keptCount || b->width != swr->mainWidth || b->height != swr->mainHeight) return false;
+    for (int i = 0; i < count; i++) {
+        const SWLayerPlan* p = &b->plans[i];
+        const SWLayerPlan* k = &b->kept[i];
+        if (p->dx != k->dx || p->dy != k->dy || p->dw != k->dw || p->dh != k->dh ||
+            p->xstep != k->xstep || p->ystep != k->ystep || p->flipX != k->flipX)
+            return false;
+        // A mirrored set stays one only while each twin reads the texels its layer reads.
+        if (b->mirrored && p->dw != 0 && !b->rows[i].twin &&
+            (b->plans[b->rows[i].partner].sx != p->sx || b->plans[b->rows[i].partner].sy != p->sy ||
+             b->calls[b->rows[i].partner].texture != b->calls[i].texture))
+            return false;
+    }
+    return true;
+}
+
+// Whether the planned draws are their own mirror image: every unflipped one has a flipped twin, alike in all
+// but side, the twins come in their layers' order, one axis serves them all, and nothing crosses it.
+static bool swrLayerBatchMirror(SWLayerBatch* b, int count, int* axis)
+{
+    int mirror = -1, lastTwin = -1, pairs = 0;
+    int plainLeft = 1 << 30, plainRight = 0, flippedLeft = 1 << 30, flippedRight = 0;
+    for (int i = 0; i < count; i++) b->rows[i].twin = false;
+    for (int i = 0; i < count; i++) {
+        const SWLayerPlan* p = &b->plans[i];
+        if (p->dw == 0 || p->flipX) continue;
+        int twin = -1;
+        for (int j = lastTwin + 1; j < count && twin < 0; j++) {
+            const SWLayerPlan* q = &b->plans[j];
+            if (q->dw == 0 || !q->flipX || b->rows[j].twin) continue;
+            if (q->dw == p->dw && q->dy == p->dy && q->dh == p->dh && q->sx == p->sx && q->sy == p->sy &&
+                q->xstep == p->xstep && q->ystep == p->ystep && b->calls[j].texture == b->calls[i].texture)
+                twin = j;
+            else return false; // the next flipped layer has to be this one's
+        }
+        if (twin < 0) return false;
+        int sum = p->dx + p->dw + b->plans[twin].dx;
+        if (mirror >= 0 && sum != mirror) return false;
+        mirror = sum;
+        b->rows[twin].twin = true;
+        b->rows[i].partner = twin;
+        lastTwin = twin;
+        pairs++;
+        if (p->dx < plainLeft) plainLeft = p->dx;
+        if (p->dx + p->dw > plainRight) plainRight = p->dx + p->dw;
+        if (b->plans[twin].dx < flippedLeft) flippedLeft = b->plans[twin].dx;
+        if (b->plans[twin].dx + b->plans[twin].dw > flippedRight) flippedRight = b->plans[twin].dx + b->plans[twin].dw;
+    }
+    for (int i = 0; i < count; i++)
+        if (b->plans[i].dw != 0 && b->plans[i].flipX && !b->rows[i].twin) return false;
+    if (pairs == 0 || !(plainRight <= flippedLeft || flippedRight <= plainLeft)) return false;
+    *axis = mirror;
+    return true;
+}
+
+// Makes ready for the planned draws: where each layer's blocks start, and which layers lie over each stretch
+// of a row. A pass over the layers' widths, done again whenever the set of draws changes (a shaken view).
+static bool swrLayerBatchSetUp(SWRenderer* swr, SWLayerBatch* b, int count)
+{
+    swrLayerBatchDrop(b);
+    int width = swr->mainWidth, height = swr->mainHeight;
+    size_t entries = 0, tintBytes = 0;
+    int edges = 2, live = 0;
+    static int plain = -1;
+    if (plain < 0) plain = getenv("BS_LAYER_BATCH_NO_MIRROR") != NULL;
+    b->mirror = 0;
+    b->mirrored = !plain && swrLayerBatchMirror(b, count, &b->mirror);
+    if (!b->mirrored) for (int i = 0; i < count; i++) b->rows[i].twin = false;
+    for (int i = 0; i < count; i++) {
+        const SWLayerPlan* p = &b->plans[i];
+        b->rows[i].blocks = 0;
+        if (p->dw == 0 || b->rows[i].twin) continue;
+        int blocks = (int) (((int32_t) (p->dw - 1) * p->xstep) >> 14) + 1;
+        b->rows[i].blocks = blocks;
+        entries += (size_t) blocks * 3 + 2;
+        tintBytes += (size_t) blocks;
+        edges += 2;
+        live++;
+    }
+    if (live == 0 || live > 255 || tintBytes > 65535) return false;
+    uint16_t* pool = (uint16_t*) malloc(entries * sizeof(uint16_t));
+    b->pool = pool;
+    uint8_t* tintPool = (uint8_t*) malloc(tintBytes);
+    b->tintPool = tintPool;
+    b->tintBytes = tintBytes;
+    b->cellX = (uint16_t*) malloc((size_t) (width + 1) * sizeof(uint16_t));
+    b->cellAt = (uint16_t*) malloc((size_t) (width + 1) * sizeof(uint16_t));
+    b->next = (uint16_t*) malloc((size_t) SW_LAYER_STATES * SW_LAYER_TINTS * sizeof(uint16_t));
+    b->zoneX = (uint16_t*) malloc((size_t) edges * sizeof(uint16_t));
+    b->zoneFirst = (uint16_t*) malloc((size_t) edges * sizeof(uint16_t));
+    b->zoneLayers = (uint8_t*) malloc((size_t) edges * (size_t) count);
+    b->zoneAt = (uint8_t*) malloc((size_t) width);
+    b->out = (uintpixel_t*) malloc((size_t) width * sizeof(uintpixel_t));
+    b->dirty = (uint32_t*) malloc((size_t) ((width + 31) / 32) * sizeof(uint32_t));
+    b->outMirror = (uintpixel_t*) malloc((size_t) width * sizeof(uintpixel_t));
+    if (tintPool == NULL || b->cellX == NULL || b->cellAt == NULL || b->next == NULL || pool == NULL || b->zoneX == NULL || b->zoneFirst == NULL || b->zoneLayers == NULL || b->zoneAt == NULL ||
+        b->out == NULL || b->dirty == NULL || b->outMirror == NULL || edges > 256) {
+        swrLayerBatchDrop(b);
+        return false;
+    }
+    b->bytes = entries * sizeof(uint16_t) + tintBytes + (size_t) edges * 2 * sizeof(uint16_t) + (size_t) edges * (size_t) count +
+               (size_t) width + 2 * (size_t) width * sizeof(uintpixel_t) + (size_t) ((width + 31) / 32) * sizeof(uint32_t) +
+               2 * (size_t) (width + 1) * sizeof(uint16_t) + (size_t) SW_LAYER_STATES * SW_LAYER_TINTS * sizeof(uint16_t);
+    // (cellAt holds a mark at each column where a cell begins until the cells are numbered below.)
+    uint16_t* edgeAt = b->cellAt;
+    memset(edgeAt, 0, (size_t) (width + 1) * sizeof(uint16_t));
+    // Block starts: block b is the pixels x' with (x' * xstep) >> 14 == b, as the draw's rows step.
+    int edgeCount = 0;
+    b->zoneX[edgeCount++] = 0;
+    b->zoneX[edgeCount++] = (uint16_t) width;
+    b->y0 = height; b->y1 = 0;
+    memset(b->tiles, 0, sizeof(b->tiles));
+    for (int i = 0; i < count; i++) {
+        const SWLayerPlan* p = &b->plans[i];
+        SWLayerRows* r = &b->rows[i];
+        r->row = -1;
+        r->active = false;
+        if (p->dw != 0) {
+            // (A twin's rectangle too: its tiles and rows are the set's.)
+            if (p->dy < b->y0) b->y0 = p->dy;
+            if (p->dy + p->dh > b->y1) b->y1 = p->dy + p->dh;
+            uint32_t mask = swrDirtyMask(p->dx, p->dx + p->dw);
+            for (int t = p->dy >> SWR_DIRTY_TILE_H_SHIFT; t <= (p->dy + p->dh - 1) >> SWR_DIRTY_TILE_H_SHIFT; t++) b->tiles[t] |= mask;
+        }
+        if (p->dw == 0 || r->twin) { r->start = NULL; r->shown = NULL; continue; }
+        r->start = pool; pool += r->blocks + 1;
+        r->shown = (uintpixel_t*) pool; pool += r->blocks;
+        r->cellEdge = pool; pool += r->blocks + 1;
+        r->tinted = tintPool; tintPool += r->blocks;
+        r->origin = p->flipX ? p->dx + p->dw - 1 : p->dx;
+        r->sign = p->flipX ? -1 : 1;
+        int last = -1;
+        for (int x = 0; x < p->dw; x++) {
+            int block = (int) (((int32_t) x * p->xstep) >> 14);
+            if (block != last) {
+                r->start[block] = (uint16_t) x;
+                last = block;
+                // A block begins at this x' and so, on the screen, at this column (its left edge either way round).
+                int column = p->flipX ? p->dx + p->dw - x : p->dx + x;
+                if (column < width) edgeAt[column] = 1;
+            }
+        }
+        r->start[r->blocks] = (uint16_t) p->dw;
+        if (p->flipX) edgeAt[p->dx] = 1;
+        b->zoneX[edgeCount++] = (uint16_t) p->dx;
+        b->zoneX[edgeCount++] = (uint16_t) (p->dx + p->dw);
+    }
+    b->tileCount = 0;
+    for (int t = 0; t < SWR_DIRTY_MAX_ROWS; t++) b->tileCount += (uint32_t) swrBitCount(b->tiles[t]);
+    // The edges in order, each once; then the layers over each stretch between two of them.
+    for (int i = 1; i < edgeCount; i++) {
+        uint16_t edge = b->zoneX[i];
+        int j = i;
+        while (j > 0 && b->zoneX[j - 1] > edge) { b->zoneX[j] = b->zoneX[j - 1]; j--; }
+        b->zoneX[j] = edge;
+    }
+    int unique = 1;
+    for (int i = 1; i < edgeCount; i++) if (b->zoneX[i] != b->zoneX[unique - 1]) b->zoneX[unique++] = b->zoneX[i];
+    b->zones = unique - 1;
+    int filled = 0;
+    for (int z = 0; z < b->zones; z++) {
+        b->zoneFirst[z] = (uint16_t) filled;
+        int x = b->zoneX[z];
+        for (int i = 0; i < count; i++) {
+            const SWLayerPlan* p = &b->plans[i];
+            if (p->dw != 0 && !b->rows[i].twin && x >= p->dx && x < p->dx + p->dw) b->zoneLayers[filled++] = (uint8_t) i;
+        }
+        for (int at = x; at < b->zoneX[z + 1]; at++) b->zoneAt[at] = (uint8_t) z;
+    }
+    b->zoneFirst[b->zones] = (uint16_t) filled;
+    b->liveCount = 0;
+    for (int i = 0; i < count; i++) if (b->plans[i].dw != 0 && !b->rows[i].twin) b->live[b->liveCount++] = (uint8_t) i;
+    // The cells: a new one at every column a block or a zone begins at. Then, for each, the layers over it.
+    for (int z = 0; z < b->zones; z++) if (b->zoneX[z] < width) edgeAt[b->zoneX[z]] = 1;
+    b->cells = 0;
+    size_t refs = 0;
+    for (int x = 0; x < width; x++) {
+        if (x == 0 || edgeAt[x] != 0) {
+            b->cellX[b->cells++] = (uint16_t) x;
+            int z = b->zoneAt[x];
+            refs += (size_t) (b->zoneFirst[z + 1] - b->zoneFirst[z]);
+        }
+        b->cellAt[x] = (uint16_t) (b->cells - 1);
+    }
+    b->cellX[b->cells] = (uint16_t) width;
+    b->cellAt[width] = (uint16_t) b->cells;
+    b->cellFirst = (uint32_t*) malloc((size_t) (b->cells + 1) * sizeof(uint32_t));
+    b->cellRefs = (uint16_t*) malloc((refs + 1) * sizeof(uint16_t));
+    if (b->cellFirst == NULL || b->cellRefs == NULL) {
+        swrLayerBatchDrop(b);
+        return false;
+    }
+    b->bytes += (size_t) (b->cells + 1) * sizeof(uint32_t) + (refs + 1) * sizeof(uint16_t);
+    refs = 0;
+    for (int c = 0; c < b->cells; c++) {
+        b->cellFirst[c] = (uint32_t) refs;
+        int x = b->cellX[c], z = b->zoneAt[x];
+        for (int at = b->zoneFirst[z]; at < b->zoneFirst[z + 1]; at++) {
+            int k = b->zoneLayers[at];
+            const SWLayerRows* r = &b->rows[k];
+            int block = (int) (((int32_t) ((x - r->origin) * r->sign) * b->plans[k].xstep) >> 14);
+            b->cellRefs[refs++] = (uint16_t) ((r->tinted - b->tintPool) + block);
+        }
+    }
+    b->cellFirst[b->cells] = (uint32_t) refs;
+    for (int at = 0; at < b->liveCount; at++) {
+        int k = b->live[at];
+        const SWLayerPlan* p = &b->plans[k];
+        SWLayerRows* r = &b->rows[k];
+        for (int block = 0; block <= r->blocks; block++)
+            r->cellEdge[block] = b->cellAt[p->flipX ? p->dx + p->dw - r->start[block] : p->dx + r->start[block]];
+    }
+    b->keptCount = count;
+    memcpy(b->kept, b->plans, (size_t) count * sizeof(b->kept[0]));
+    b->width = width; b->height = height;
+    b->ready = true;
+    return true;
+}
+
+// Which of the frame's tints a texel has: 0 for one that is not opaque. A tint (the texel through the frame's
+// tint colour, premultiplied by its alpha) is worked out once for each of the picture's few colours.
+static uint8_t swrLayerBatchTint(SWLayerBatch* b, uintpixel_t pixel, uintpixel_t tintColor, uint32_t alpha)
+{
+    if (!swrIsOpaque(pixel)) return 0;
+    unsigned slot = (pixel ^ (pixel >> 5) ^ (pixel >> 10)) & (SW_LAYER_TINT_SLOTS - 1);
+    for (int tries = 0; tries < SW_LAYER_TINT_SLOTS; tries++, slot = (slot + 1) & (SW_LAYER_TINT_SLOTS - 1)) {
+        if (b->tintSlots[slot].index != 0 && b->tintSlots[slot].pixel == pixel) return b->tintSlots[slot].index;
+        if (b->tintSlots[slot].index == 0) break;
+    }
+    // A colour not met this frame. With the slots or the tints used up, the last tint is worked out afresh each time.
+    int index = b->tintCount < SW_LAYER_TINTS - 1 && b->tintSlots[slot].index == 0 ? ++b->tintCount : SW_LAYER_TINTS - 1;
+    SWLayerTint* t = &b->tints[index];
+    t->pixel = pixel;
+    t->tinted = tint(tintColor, pixel);
+    t->redBlue = swrSpreadRedBlue(t->tinted) * alpha;
+    t->green = swrGreen(t->tinted) * alpha;
+    if (index != SW_LAYER_TINTS - 1) {
+        b->tintSlots[slot].pixel = pixel;
+        b->tintSlots[slot].index = (uint8_t) index;
+    } else b->tintOverflow = true;
+    return (uint8_t) index;
+}
+
+// What the layers over column x make of `under` on the row being worked out.
+static uintpixel_t swrLayerBatchPixel(SWLayerBatch* b, int x, uintpixel_t under, uintpixel_t tintColor, int alpha, bool half)
+{
+    int z = b->zoneAt[x];
+    uint32_t dstalpha = (uint32_t) (256 - alpha);
+    uintpixel_t color = under;
+    for (int at = b->zoneFirst[z]; at < b->zoneFirst[z + 1]; at++) {
+        int k = b->zoneLayers[at];
+        const SWLayerRows* r = &b->rows[k];
+        if (!r->active) continue;
+        int block = (int) (((int32_t) ((x - r->origin) * r->sign) * b->kept[k].xstep) >> 14);
+        uintpixel_t pixel = r->shown[block];
+        if (!swrIsOpaque(pixel)) continue;
+        // (Not from r->tinted: the last tint slot is shared when a picture has more colours than there are slots.)
+        uintpixel_t tinted = tint(tintColor, pixel);
+        color = half ? swrBlendHalf(color, tinted)
+                     : swrBlendPremultiplied(color, swrSpreadRedBlue(tinted) * (uint32_t) alpha, swrGreen(tinted) * (uint32_t) alpha, dstalpha);
+    }
+    return color;
+}
+
+static inline void swrLayerBatchMark(SWLayerBatch* b, int x0, int x1)
+{
+    // Cells [x0, x1) have to be worked out again.
+    int w0 = x0 >> 5, w1 = (x1 - 1) >> 5;
+    uint32_t first = 0xFFFFFFFFu << (x0 & 31), last = 0xFFFFFFFFu >> (31 - ((x1 - 1) & 31));
+    if (w0 == w1) { b->dirty[w0] |= first & last; return; }
+    b->dirty[w0] |= first;
+    for (int w = w0 + 1; w < w1; w++) b->dirty[w] = 0xFFFFFFFFu;
+    b->dirty[w1] |= last;
+}
+
+// The state a colour is: the one it has, or a new one. -1 when there is no room for another.
+static int swrLayerBatchState(SWLayerBatch* b, uintpixel_t color)
+{
+    unsigned slot = (color ^ (color >> 4) ^ (color >> 9)) & (SW_LAYER_STATE_SLOTS - 1);
+    while (b->stateSlots[slot] != 0) {
+        if (b->stateColor[b->stateSlots[slot] - 1] == color) return b->stateSlots[slot] - 1;
+        slot = (slot + 1) & (SW_LAYER_STATE_SLOTS - 1);
+    }
+    if (b->stateCount == SW_LAYER_STATES) return -1;
+    b->stateColor[b->stateCount] = color;
+    b->stateSlots[slot] = (uint16_t) (b->stateCount + 1);
+    return b->stateCount++;
+}
+
+// Works out where a tint leads from a state, and keeps it. 0 when the states are used up; else the state plus one.
+static NOINLINE unsigned swrLayerBatchStep(SWLayerBatch* b, unsigned state, unsigned index, uint32_t dstalpha, bool half)
+{
+    uintpixel_t color = b->stateColor[state];
+    if (index != 0) {
+        const SWLayerTint* t = &b->tints[index];
+        color = half ? swrBlendHalf(color, t->tinted) : swrBlendPremultiplied(color, t->redBlue, t->green, dstalpha);
+    }
+    int next = swrLayerBatchState(b, color);
+    if (next < 0) return 0;
+    b->next[state * SW_LAYER_TINTS + index] = (uint16_t) (next + 1);
+    return (unsigned) next + 1;
+}
+
+// Row y of the screen as the layers make it of `under`, into b->out: the row above, with the cells worked out
+// again where a layer shows another texel than it did there. True if a layer began or ended on the row.
+static bool swrLayerBatchRow(SWLayerBatch* b, int y, uintpixel_t under, uintpixel_t tintColor, int alpha, bool half)
+{
+    int words = (b->cells + 31) / 32;
+    bool turned = false;
+    memset(b->dirty, 0, (size_t) words * sizeof(uint32_t));
+    for (int at = 0; at < b->liveCount; at++) {
+        int k = b->live[at];
+        const SWLayerPlan* p = &b->plans[k];
+        SWLayerRows* r = &b->rows[k];
+        bool active = y >= p->dy && y < p->dy + p->dh;
+        if (active != r->active) {
+            // The layer begins or ends on this row: everything under it changes.
+            r->active = active;
+            r->row = -1;
+            turned = true;
+            if (!active) memset(r->tinted, 0, (size_t) r->blocks);
+            swrLayerBatchMark(b, b->cellAt[p->dx], b->cellAt[p->dx + p->dw]);
+        }
+        if (!active) continue;
+        int row = p->sy + (int) (((int32_t) (y - p->dy) * p->ystep) >> 14);
+        if (row == r->row) continue;
+        const uintpixel_t* texels = b->calls[k].texture->buffer + (size_t) row * b->calls[k].texture->width + p->sx;
+        uintpixel_t* shown = r->shown;
+        uint8_t* tinted = r->tinted;
+        int blocks = r->blocks;
+        // (A texel is most often the colour of the one changed before it.)
+        uintpixel_t lastPixel = 0;
+        uint8_t lastTint = 0;
+        if (r->row < 0) {
+            for (int block = 0; block < blocks; block++) {
+                uintpixel_t pixel = texels[block];
+                shown[block] = pixel;
+                if (pixel != lastPixel) { lastPixel = pixel; lastTint = swrLayerBatchTint(b, pixel, tintColor, (uint32_t) alpha); }
+                tinted[block] = lastTint;
+            }
+            swrLayerBatchMark(b, b->cellAt[p->dx], b->cellAt[p->dx + p->dw]);
+        } else {
+            const uint16_t* cellEdge = r->cellEdge;
+            bool flipX = p->flipX;
+            for (int block = 0; block < blocks; block++) {
+                uintpixel_t pixel = texels[block];
+                if (pixel == shown[block]) continue;
+                shown[block] = pixel;
+                if (pixel != lastPixel) { lastPixel = pixel; lastTint = swrLayerBatchTint(b, pixel, tintColor, (uint32_t) alpha); }
+                tinted[block] = lastTint;
+                if (flipX) swrLayerBatchMark(b, cellEdge[block + 1], cellEdge[block]);
+                else swrLayerBatchMark(b, cellEdge[block], cellEdge[block + 1]);
+            }
+        }
+        r->row = row;
+    }
+    // The marked cells, each from `under` through the layers over it.
+    uint32_t dstalpha = (uint32_t) (256 - alpha);
+    bool slow = b->tintOverflow; // more colours than tints: the pixel's own way round
+    const uint16_t* cellX = b->cellX;
+    const uint16_t* cellRefs = b->cellRefs;
+    const uint32_t* cellFirst = b->cellFirst;
+    const uint8_t* tintPool = b->tintPool;
+    const uint16_t* next = b->next;
+    uintpixel_t* out = b->out;
+    for (int w = 0; w < words; w++) {
+        uint32_t bits = b->dirty[w];
+        int c = w << 5;
+        for (; bits != 0; bits >>= 1, c++) {
+            if (!(bits & 1u)) continue;
+            const uint16_t* ref = &cellRefs[cellFirst[c]];
+            const uint16_t* end = &cellRefs[cellFirst[c + 1]];
+            unsigned state = 0;
+            if (!slow) {
+                for (; ref < end; ref++) {
+                    unsigned index = tintPool[*ref];
+                    unsigned to = next[state * SW_LAYER_TINTS + index];
+                    if (to == 0) {
+                        to = swrLayerBatchStep(b, state, index, dstalpha, half);
+                        if (to == 0) break; // no room for the colour
+                    }
+                    state = to - 1;
+                }
+            }
+            int x = cellX[c], until = cellX[c + 1];
+            uintpixel_t color = ref < end ? swrLayerBatchPixel(b, x, under, tintColor, alpha, half) : b->stateColor[state];
+            if (b->mirrored) for (int at = b->mirror - until; at < b->mirror - x; at++) b->outMirror[at] = color;
+            do { out[x++] = color; } while (x < until);
+        }
+    }
+    return turned;
+}
+
+static void swrLayerBatchBegin(SWLayerBatch* b, uintpixel_t under)
+{
+    memset(b->tintPool, 0, b->tintBytes);
+    memset(b->next, 0, (size_t) SW_LAYER_STATES * SW_LAYER_TINTS * sizeof(uint16_t));
+    memset(b->stateSlots, 0, sizeof(b->stateSlots));
+    b->stateCount = 0;
+    swrLayerBatchState(b, under); // state 0
+    b->spanCount = 0;
+    for (int k = 0; k < b->keptCount; k++) {
+        b->rows[k].row = -1;
+        b->rows[k].active = false;
+    }
+    b->tintCount = 0;
+    b->tintOverflow = false;
+    memset(b->tintSlots, 0, sizeof(b->tintSlots));
+}
+
+// Whether a zone has a layer on the row being worked out.
+static inline bool swrLayerBatchZoneLive(const SWLayerBatch* b, int z)
+{
+    for (int at = b->zoneFirst[z]; at < b->zoneFirst[z + 1]; at++)
+        if (b->rows[b->zoneLayers[at]].active) return true;
+    return false;
+}
+
+// The stretches of a row the layers have, going by which of them have the row: [from, to), and of a mirrored set
+// its image [mirror - to, mirror - from) too.
+static void swrLayerBatchSpans(SWLayerBatch* b)
+{
+    b->spanCount = 0;
+    for (int z = 0; z < b->zones; ) {
+        if (!swrLayerBatchZoneLive(b, z)) { z++; continue; }
+        int from = b->zoneX[z];
+        while (z < b->zones && swrLayerBatchZoneLive(b, z)) z++;
+        int to = b->zoneX[z];
+        for (int side = 0; side < (b->mirrored ? 2 : 1); side++) {
+            b->spanFrom[b->spanCount] = (uint16_t) (side ? b->mirror - to : from);
+            b->spanTo[b->spanCount] = (uint16_t) (side ? b->mirror - from : to);
+            b->spanSide[b->spanCount++] = (uint8_t) side;
+        }
+    }
+}
+
+// The gathered draws put down row by row over tiles that hold `under`, and, pixel by pixel from what is there,
+// over the tiles of `before` (ones something was drawn in).
+static void swrLayerBatchDraw(SWRenderer* swr, SWLayerBatch* b, const uint32_t* before, uintpixel_t under, uintpixel_t tintColor, int alpha)
+{
+    bool half = alpha == 128 && swrFavorSpeed; // as swrDrawSpriteUnpinned's translucent rows choose
+    swrLayerBatchBegin(b, under);
+    for (int y = b->y0; y < b->y1; y++) {
+        if (swrLayerBatchRow(b, y, under, tintColor, alpha, half)) swrLayerBatchSpans(b);
+        uintpixel_t* line = &swr->mainFb[(size_t) y * swr->fbPitch];
+        uint32_t marked = before[y >> SWR_DIRTY_TILE_H_SHIFT];
+        for (int span = 0; span < b->spanCount; span++) {
+            // Tile by tile where a tile is marked, else in one piece.
+            int first = b->spanFrom[span], last = b->spanTo[span], side = b->spanSide[span];
+            const uintpixel_t* row = side ? b->outMirror : b->out;
+            if (marked == 0) {
+                memcpy(line + first, row + first, (size_t) (last - first) * sizeof(uintpixel_t));
+                continue;
+            }
+            for (int x = first; x < last; ) {
+                int tile = x >> SWR_DIRTY_TILE_W_SHIFT;
+                int end = (tile + 1) << SWR_DIRTY_TILE_W_SHIFT;
+                if ((marked >> tile) & 1u) {
+                    if (end > last) end = last;
+                    for (int at = x; at < end; at++)
+                        line[at] = swrLayerBatchPixel(b, side ? b->mirror - 1 - at : at, line[at], tintColor, alpha, half);
+                } else {
+                    while (end < last && !((marked >> (end >> SWR_DIRTY_TILE_W_SHIFT)) & 1u)) end += 1 << SWR_DIRTY_TILE_W_SHIFT;
+                    if (end > last) end = last;
+                    memcpy(line + x, row + x, (size_t) (end - x) * sizeof(uintpixel_t));
+                }
+                x = end;
+            }
+        }
+    }
+}
+
+// Whether the buffer holds what the rows above would have made of the draws just made the ordinary way. Tiles
+// that held only `under` before them (all but `before`) are held against the rows; the others can only be
+// checked against a copy of the buffer from before the draws (`was`, or NULL).
+static bool swrLayerBatchAgrees(const SWRenderer* swr, SWLayerBatch* b, const uint32_t* before, const uintpixel_t* was,
+                                uintpixel_t under, uintpixel_t tintColor, int alpha, int* atX, int* atY)
+{
+    bool half = alpha == 128 && swrFavorSpeed;
+    swrLayerBatchBegin(b, under);
+    for (int y = b->y0; y < b->y1; y++) {
+        swrLayerBatchRow(b, y, under, tintColor, alpha, half);
+        const uintpixel_t* line = &swr->mainFb[(size_t) y * swr->fbPitch];
+        uint32_t marked = before[y >> SWR_DIRTY_TILE_H_SHIFT];
+        // Every column of the row: the layers' own from the row worked out (or, for a mirrored set's other half,
+        // from the column it mirrors), the rest as they were.
+        for (int x = 0; x < b->width; x++) {
+            int source = x;
+            bool live = swrLayerBatchZoneLive(b, b->zoneAt[x]);
+            if (!live && b->mirrored && b->mirror - 1 - x >= 0 && b->mirror - 1 - x < b->width) {
+                source = b->mirror - 1 - x;
+                live = swrLayerBatchZoneLive(b, b->zoneAt[source]);
+            }
+            uintpixel_t expected;
+            if (!((marked >> (x >> SWR_DIRTY_TILE_W_SHIFT)) & 1u)) expected = live ? b->out[source] : under;
+            else if (was != NULL) {
+                uintpixel_t old = was[(size_t) y * b->width + x];
+                expected = live ? swrLayerBatchPixel(b, source, old, tintColor, alpha, half) : old;
+            } else continue;
+            if (line[x] != expected) { *atX = x; *atY = y; return false; }
+        }
+    }
+    return true;
+}
+
+// Puts the gathered draws down: row by row when their set has passed its check, else as they were asked for.
+static NOINLINE void swrLayerBatchFlush(SWRenderer* swr)
+{
+    SWLayerBatch* b = swr->layerBatch;
+    int count = b->count;
+    b->count = 0;
+    static int check = -1;
+    if (check < 0) check = getenv("BS_CHECK_LAYER_BATCH") != NULL;
+
+    SWDirtyBuffer* d = swr->dirty;
+    bool mapped = d != NULL && swr->dirtyMark == d && d->known && !swr->clearHeld && swr->baseMode == 0 &&
+                  swr->fb == swr->mainFb && d->fb == swr->mainFb && swr->fbPitch == d->width &&
+                  d->width == swr->mainWidth && d->height == swr->mainHeight && swr->blendMode == bm_normal;
+    if (!mapped || count < 2 || b->given || !swrLayerBatchPlan(swr, b, count) ||
+        (!swrLayerBatchSame(swr, b, count) && !swrLayerBatchSetUp(swr, b, count))) {
+        swrLayerBatchReplay(swr, b, count);
+        return;
+    }
+    uint32_t before[SWR_DIRTY_MAX_ROWS];
+    uint32_t unknown = 0;
+    for (int r = 0; r < SWR_DIRTY_MAX_ROWS; r++) {
+        before[r] = d->rows[r] | d->baseRows[r];
+        unknown += (uint32_t) swrBitCount(before[r] & b->tiles[r]);
+    }
+    uintpixel_t under = d->color, tintColor = b->calls[0].tintColor;
+    int alpha = b->calls[0].alpha;
+    uint32_t hash = swrLayerBatchHash(swr, b, count);
+    bool passed = false;
+    for (int i = 0; i < b->checkedCount && !passed; i++) passed = b->checked[i] == hash;
+    // Tiles something was drawn in already are worked out pixel by pixel; with many of those the draws are quicker.
+    bool worth = unknown * 4 <= b->tileCount;
+
+    if (passed && worth && !check) {
+        swrLayerBatchDraw(swr, b, before, under, tintColor, alpha);
+        for (int r = 0; r < SWR_DIRTY_MAX_ROWS; r++) d->rows[r] |= b->tiles[r];
+        swr->uniformValid = false;
+        b->used++;
+        return;
+    }
+    // The ordinary draws. A set not seen before, or every set under BS_CHECK_LAYER_BATCH, is then held against
+    // what the rows would have made of it (there, with a copy of what was in the buffer, for the marked tiles).
+    bool refusedBefore = false;
+    for (int i = 0; i < b->refusedCount; i++) refusedBefore = refusedBefore || b->refused[i] == hash;
+    bool compare = worth && !refusedBefore && (check || !passed);
+    uintpixel_t* was = NULL;
+    if (compare && check) {
+        size_t bytes = (size_t) b->width * b->height * sizeof(uintpixel_t);
+        was = (uintpixel_t*) malloc(bytes);
+        if (was != NULL) memcpy(was, swr->mainFb, bytes);
+    }
+    swrLayerBatchReplay(swr, b, count);
+    if (!compare) return;
+    swrOverlayFlush(swr); // a last draw still held goes down before the frame is looked at
+    int x = 0, y = 0;
+    bool agrees = swrLayerBatchAgrees(swr, b, before, was, under, tintColor, alpha, &x, &y);
+    free(was);
+    if (agrees) {
+        if (!passed) {
+            b->checked[b->checkedNext] = hash;
+            b->checkedNext = (b->checkedNext + 1) % SW_LAYER_CHECKED;
+            if (b->checkedCount < SW_LAYER_CHECKED) b->checkedCount++;
+        }
+        if (check) b->used++;
+        return;
+    }
+    if (check) {
+        logError("swr: layer batch differs from its draws at %d,%d (tint %04x alpha %d)\n", x, y, (unsigned) tintColor, alpha);
+        abort();
+    }
+    logWarn("SWR: a layer batch of %d draws is not reproduced (first difference at %d,%d); drawn the ordinary way\n", count, x, y);
+    if (b->refusedCount < (int) (sizeof(b->refused) / sizeof(b->refused[0]))) b->refused[b->refusedCount++] = hash;
+    else b->given = true;
+}
+
+bool swrLayerBatchAdd(Renderer* renderer, float dx, float dy, float dw, float dh, SWTexture* texture, int sx, int sy, int sw, int sh, uint32_t tintColor, float alpha)
+{
+    SWRenderer* swr = (SWRenderer*) renderer;
+    static int off = -1;
+    if (off < 0) off = getenv("BS_NO_LAYER_BATCH") != NULL;
+    if (off) return false;
+    SWLayerBatch* b = swr->layerBatch;
+    if (b == NULL) {
+        b = (SWLayerBatch*) calloc(1, sizeof(SWLayerBatch));
+        if (b == NULL) return false;
+        swr->layerBatch = b;
+    }
+    if (b->busy) return false;
+    int alphaInt = swrIntAlpha(alpha);
+    // Only the draws that swrDrawSpriteUnpinned's translucent rows make, into the main buffer.
+    if (swr->fb == NULL || swr->fb != swr->mainFb || swr->blendMode != bm_normal || swr->pipeCount != 0 || swr->pipePlan != NULL ||
+        !swrIsPartialAlpha(alphaInt) || (swrFavorSpeed && alphaInt <= 8) || (sw == 190 && sh == 181) || texture == NULL)
+        return false;
+    float fx = dx, fy = dy, fw = dw, fh = dh;
+    swrTransformPosIfNeeded(swr, &fx, &fy);
+    swrTransformSizeIfNeeded(swr, &fw, &fh);
+    const SWSpriteCall call = { swrFloor(fx), swrFloor(fy), swrCeiling(fw), swrCeiling(fh), texture,
+                               sx, sy, sw, sh, swrConvertPixel(tintColor), alphaInt };
+    if (b->count > 0) {
+        const SWSpriteCall* first = &b->calls[0];
+        if (first->texture != texture || first->tintColor != call.tintColor || first->alpha != call.alpha || b->count == SW_LAYER_MAX_CALLS)
+            swrLayerBatchFlush(swr);
+    }
+    if (b->count == 0) swrOverlayFlush(swr); // what the draw would have settled before it drew
+    b->asks[b->count] = (SWLayerAsk) { dx, dy, dw, dh, texture, sx, sy, sw, sh, tintColor, alpha };
+    b->calls[b->count] = call;
+    b->count++;
+    return true;
+}
+#else
+bool swrLayerBatchAdd(Renderer* renderer, float dx, float dy, float dw, float dh, SWTexture* texture, int sx, int sy, int sw, int sh, uint32_t tintColor, float alpha)
+{
+    (void) renderer; (void) dx; (void) dy; (void) dw; (void) dh; (void) texture; (void) sx; (void) sy; (void) sw; (void) sh; (void) tintColor; (void) alpha;
+    return false;
+}
+void swrLayerBatchFree(SWRenderer* swr) { (void) swr; }
+size_t swrLayerBatchBytes(const SWRenderer* swr, uint32_t* used, uint32_t* drawn)
+{
+    (void) swr;
+    if (used != NULL) *used = 0;
+    if (drawn != NULL) *drawn = 0;
+    return 0;
+}
+#endif
+
 // For a change of state that draws nothing itself (a new view): a clear
 // still held, with nothing held over it, can stay that way.
 void swrOverlayFlushForState(SWRenderer* swr)
@@ -1419,6 +2301,10 @@ void swrOverlayFlushForState(SWRenderer* swr)
 
 void swrOverlayFlush(SWRenderer* swr)
 {
+#if defined(SW_HAS_PREMUL_BLEND) && PIXEL_SIZE == 16
+    // Layers gathered for a batch are older than whatever is being drawn now.
+    if (swr->layerBatch != NULL && swr->layerBatch->count != 0) swrLayerBatchFlush(swr);
+#endif
     swrTrailEnd();
 #ifdef SW_HAS_PREMUL_BLEND
     // Held tile pictures are older than anything else held, so they go first,

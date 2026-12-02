@@ -50,6 +50,7 @@ device):
 | `BS_PROFILE=n` | log the heaviest game scripts every n frames; the report the menu's "Show script times in log" gives on the device (see the perf skill) |
 | `BS_MENU="frame:buttons"` | open the Select menu on that frame and press the buttons in it, one a frame (U D L R, A B, S for Select). With `BS_DUMP_PATH` the menu as they leave it is written there and the run ends; without, the game goes on once the menu is closed (end with S; B closes from the first page and goes back from the Debug page). The first page is Resume, Performance Mode, Debug: `DDA` opens Debug with Save log to SD card chosen; `DDADD` selects Audio mode, and each `R` there moves it on through Normal, Disabled, Music only, Sound only |
 | `BS_EXIT_FRAME=n` | leave the main loop at frame n, the ordinary way out (a frame dump exits on the spot) |
+| `BS_NO_LAYER_BATCH=1`, `BS_CHECK_LAYER_BATCH=1`, `BS_LAYER_BATCH_NO_MIRROR=1` | layer batches (Asriel's backdrops, `spr_asrielbg`, put down a row at a time): off, drawing every part the ordinary way; or every frame both ways, stopping with the first pixel that differs; or a mirrored set worked out for both halves. `BS_NO_NATIVE=1` turns them off too |
 | `BS_NO_NATIVE=1` | run every game script in the interpreter, leaving out the native stand-ins of `platform/of_native.c`; frames must match with and without |
 | `BS_CODEHASH=name` | print a code entry's length and bytecode hash, for a row of the table in `of_native.c` |
 | `BS_GOTO="frame:room"` | jump to a room index on that frame; the game's own state is left as it was |

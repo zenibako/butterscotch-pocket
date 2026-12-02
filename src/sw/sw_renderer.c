@@ -424,6 +424,8 @@ static void SWRenderer_destroy(Renderer* renderer)
     swr->totalTextureCount = 0;
     free(swr->vertexData);
     free(swr->hintedGlyphs);
+    swrLayerBatchFree(swr);
+    free(swr->layerBatchItems);
     free(swr->contrastItems);
     free(swr->contrastFonts);
     free(swr->dirtyBuffers);
@@ -899,8 +901,12 @@ static void SWRenderer_drawSpritePart(Renderer* renderer, int32_t tpagIndex,
     if (SWR_SKIPPED((SWRenderer*) renderer)) return;
     // The interface allows fractional source rectangles; this renderer samples whole texels.
     int32_t srcOffX = (int32_t) srcOffXf, srcOffY = (int32_t) srcOffYf, srcW = (int32_t) srcWf, srcH = (int32_t) srcHf;
-    swrOverlayFlush((SWRenderer*) renderer);
     SWRenderer* swr = (SWRenderer*) renderer;
+    // A part of a texture item whose layers are gathered (swrLayerBatchAdd) may join the ones before it,
+    // which stay held: it settles what is held only if it turns out to be drawn here.
+    bool gathered = swr->layerBatchItems != NULL && tpagIndex >= 0 && (uint32_t) tpagIndex < swr->layerBatchItemCount &&
+                    swr->layerBatchItems[tpagIndex] != 0 && !swrMustRotate(angleDeg);
+    if (!gathered) swrOverlayFlush(swr);
     DataWin* dwin = renderer->dataWin;
     
     if (tpagIndex < 0 || (uint32_t) tpagIndex >= dwin->tpag.count) return;
@@ -940,6 +946,10 @@ static void SWRenderer_drawSpritePart(Renderer* renderer, int32_t tpagIndex,
     sx -= texture->originX;
     sy -= texture->originY;
     
+    if (gathered) {
+        if (swrLayerBatchAdd(renderer, dx, dy, (float) dw, (float) dh, texture, sx, sy, sw, sh, color, alpha)) return;
+        swrOverlayFlush(swr);
+    }
     if (UNLIKELY(swrMustRotate(angleDeg)))
     {
         swrDrawSpriteRotated(renderer, dx, dy, dw, dh, texture, sx, sy, sw, sh, color, alpha, angleDeg, pivotX * dw, pivotY * dh, false);
@@ -4854,6 +4864,39 @@ void SWRenderer_setContrastAssets(Renderer* renderer, const char* const* sprites
     }
     for (i = 0; i < dw->font.count; ++i)
         swr->contrastFonts[i] = swrAssetNamed(dw->font.fonts[i].name, fonts, fontCount) ? SWR_FONT_BUBBLE_CONTRAST : 0;
+}
+
+// The sprites whose translucent part draws are gathered into layer batches (see swrLayerBatchAdd in
+// sw_drawing.c): backdrops a game builds each frame from many pieces of one picture. NULL or none turns it off.
+void SWRenderer_setLayerBatchSprites(Renderer* renderer, const char* const* sprites, size_t spriteCount)
+{
+    SWRenderer* swr = (SWRenderer*) renderer;
+    DataWin* dw = renderer->dataWin;
+    swrOverlayFlush(swr);
+    swrLayerBatchFree(swr);
+    free(swr->layerBatchItems);
+    swr->layerBatchItems = NULL;
+    swr->layerBatchItemCount = 0;
+    if (sprites == NULL || spriteCount == 0 || dw->tpag.count == 0) return;
+    uint8_t* items = (uint8_t*) calloc(dw->tpag.count, 1);
+    if (items == NULL) return;
+    bool any = false;
+    for (uint32_t i = 0; i < dw->sprt.count; ++i) {
+        const Sprite* sprite = &dw->sprt.sprites[i];
+        if (!swrAssetNamed(sprite->name, sprites, spriteCount)) continue;
+        for (uint32_t j = 0; j < sprite->textureCount; ++j) {
+            int32_t item = sprite->tpagIndices[j];
+            if (item >= 0 && (uint32_t) item < dw->tpag.count) { items[item] = 1; any = true; }
+        }
+    }
+    if (!any) { free(items); return; }
+    swr->layerBatchItems = items;
+    swr->layerBatchItemCount = dw->tpag.count;
+}
+
+size_t SWRenderer_layerBatchBytes(Renderer* renderer, uint32_t* used, uint32_t* drawn)
+{
+    return swrLayerBatchBytes((const SWRenderer*) renderer, used, drawn);
 }
 
 void SWRenderer_setContrastGlyphAssets(Renderer* renderer, const char* const* sprites, size_t spriteCount,
