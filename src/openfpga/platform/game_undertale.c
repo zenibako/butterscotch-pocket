@@ -97,6 +97,7 @@ static bool pipeVarsResolved;
 static bool backdropVarsResolved;
 static bool snowVarsResolved;
 static bool gradientVarsResolved;
+static bool bulletVarsResolved;
 #ifndef ENABLE_VM_TRACING
 static bool flipeyeSkippedReady;
 static bool mouthSkippedReady;
@@ -126,6 +127,7 @@ static void forgetNativeVm(void) {
     backdropVarsResolved = false;
     snowVarsResolved = false;
     gradientVarsResolved = false;
+    bulletVarsResolved = false;
 #ifndef ENABLE_VM_TRACING
     flipeyeSkippedReady = false;
     mouthSkippedReady = false;
@@ -213,6 +215,7 @@ static bool readNativeNumber(Instance *instance, int32_t id, GMLReal *out) {
 }
 
 #include "game_undertale_flowey.h"
+#include "game_undertale_bullets.h"
 
 #ifndef ENABLE_VM_TRACING
 static const OfNativeScript g_nativeScripts[] = {
@@ -284,6 +287,7 @@ static const OfNativeCode g_natives[] = {
     { "gml_Object_obj_vines_flowey_Draw_0", 704, 0xec70756e7a99f41aull, floweyBackdropVines },
     { "gml_Object_obj_snowfloor_Draw_0", 2204, 0x659c1fd61851691eull, snowfloorDraw },
     { "gml_Object_obj_purplegradienter_Draw_0", 492, 0x3a46160fc3dd0a81ull, purpleGradientDraw },
+    { "gml_Object_obj_sinefire_asghelix_Step_0", 220, 0x34ec161a07d72856ull, asgoreHelixFireStep },
 };
 
 /* Save states (of_state_requests.c) are taken anywhere the runner can store
