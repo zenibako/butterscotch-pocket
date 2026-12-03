@@ -4892,6 +4892,12 @@ static bool swrFillKnownTiles(SWRenderer* swr, int x1i, int y1i, int xd, int yd,
             anyKnown = ((d->rows[r] | d->baseRows[r]) & span) != span;
         if (!anyKnown) return false;
     }
+    // Which tiles are known is decided from the map as the fill finds it. The fill's own first row in a tile
+    // marks the tile, but the rows below it there still hold the clear's colour, since the fill writes each
+    // pixel once. (Read row by row, every row but a tile's first went the read-blend-write way: Asgore's purple
+    // bands, ten translucent full-width fills over the clear, about 75 ms a frame simulated at 640x480.)
+    uint32_t before[SWR_DIRTY_MAX_ROWS];
+    for (int r = 0; r < SWR_DIRTY_MAX_ROWS; r++) before[r] = d->rows[r] | d->baseRows[r];
     uint32_t srcRedBlue = swrSpreadRedBlue(color) * (uint32_t) alpha;
     uint32_t srcGreen = swrGreen(color) * (uint32_t) alpha;
     uint32_t dstalpha = (uint32_t) (256 - alpha);
@@ -4909,7 +4915,7 @@ static bool swrFillKnownTiles(SWRenderer* swr, int x1i, int y1i, int xd, int yd,
         if (dw <= 0) continue;
         int end = dx + dw;
         uintpixel_t* line = &swr->fb[y * swr->fbPitch];
-        uint32_t marked = d->rows[y >> SWR_DIRTY_TILE_H_SHIFT] | d->baseRows[y >> SWR_DIRTY_TILE_H_SHIFT];
+        uint32_t marked = before[y >> SWR_DIRTY_TILE_H_SHIFT];
         uint32_t span = swrDirtyMask(dx, end);
         if ((marked & span) == span) {
             swrDrawHLineInt((Renderer*) swr, dx, y, dw, color, color, alpha);
