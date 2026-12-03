@@ -514,6 +514,9 @@ bool platformGetWindowSize(int32_t *outW, int32_t *outH) {
     swrSmoothMinify = lowres;
     swrMirrorFaintAlpha = g_faintOverride >= 0 ? g_faintOverride : g_smoothLowres ? OF_SPEED_FAINT_ALPHA : 0;
     swrFavorSpeed = g_smoothLowres;
+#ifdef USE_FLOAT_REALS
+    gmlFastTrig = g_smoothLowres;
+#endif
     if (g_runner != NULL && g_runner->renderer != NULL && ofGame.battleUiActive != NULL)
         SWRenderer_setContrastEnabled(g_runner->renderer, lowres && battle);
 #ifdef GAME_UNDERTALE

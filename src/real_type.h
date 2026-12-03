@@ -29,8 +29,17 @@ static inline float fallbackNan(void) {
 
 typedef float GMLReal;
 
-#define GMLReal_sin sinf
-#define GMLReal_cos cosf
+// With speed favoured (gmlFastTrig, which the platform sets from the player's speed/accuracy choice), GML's sin and
+// cos (sin, cos, dsin, dcos, lengthdir_*, an instance's direction into hspeed and vspeed, paths, rotated collision
+// boxes) are done in single precision (fast_trig.h, #120): not always musl's last bit, which on the Pocket is
+// double maths in software. Accuracy keeps musl's.
+#include <stdbool.h>
+#include "fast_trig.h"
+extern bool gmlFastTrig;
+static inline float GMLReal_sinChosen(float x) { return gmlFastTrig ? fastSinf(x) : sinf(x); }
+static inline float GMLReal_cosChosen(float x) { return gmlFastTrig ? fastCosf(x) : cosf(x); }
+#define GMLReal_sin GMLReal_sinChosen
+#define GMLReal_cos GMLReal_cosChosen
 #define GMLReal_tan tanf
 #define GMLReal_acos acosf
 #define GMLReal_asin asinf

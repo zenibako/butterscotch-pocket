@@ -195,7 +195,8 @@ static bool orangeParticleStep(VMContext *ctx) {
      * exact results (checked bit for bit on 148 million arguments); each
      * is double maths in software on the Pocket's single-precision FPU. */
     float sine, cosine;
-    sincosf(angle, &sine, &cosine);
+    if (gmlFastTrig) fastSinCosf(angle, &sine, &cosine); // with speed favoured, as GML's sin and cos (real_type.h)
+    else sincosf(angle, &sine, &cosine);
     GMLReal dx = sine * values[PARTICLE_X_WAVE];
     GMLReal dy = cosine * values[PARTICLE_Y_WAVE];
 #else
