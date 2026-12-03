@@ -111,8 +111,69 @@ static void draw(int scenario, bool gather, uintpixel_t* fb)
     swrFreeTexture(white);
 }
 
+// A mirrored pair in a port narrower than the buffer, with a tile something was drawn in: the set's first frame
+// goes down the ordinary way and is held against the rows, and must pass; the next is made from the rows. The
+// image of the side worked out would reach two columns past the port's edge, where nothing is drawn.
+enum { WIDE = 96, WIDE_PIXELS = WIDE * HEIGHT };
+
+static void drawNarrow(bool gather, uintpixel_t* fb, SWRenderer* swr, SWDirtyBuffer* d, SWTexture* layers)
+{
+    for (int i = 0; i < WIDE_PIXELS; i++) fb[i] = 0x8000;
+    for (int x = 80; x < 85; x++) fb[5 * WIDE + x] = 0xfc00; // something drawn before, in tile (2, 0)
+    memset(d, 0, sizeof(*d));
+    d->fb = fb; d->width = WIDE; d->height = HEIGHT; d->known = true; d->color = 0x8000;
+    d->rows[0] = 1u << 2;
+    swr->fb = swr->mainFb = fb;
+    swr->fbPitch = swr->width = swr->mainWidth = WIDE;
+    swr->height = swr->mainHeight = HEIGHT;
+    swr->portX = 8; swr->portW = 80; swr->maxX = 88;
+    swr->portH = swr->maxY = HEIGHT;
+    swr->scaleX = swr->scaleY = 1.0f;
+    swr->blendMode = bm_normal;
+    swr->dirty = swr->dirtyMark = d;
+    // (Positions are the port's: the pair lands on columns 50 to 69 and, clipped at the port's edge, 8 to 25.)
+    part(swr, gather, 42, 2, 20, 28, layers, 2, 1, 20, 14, 0x80c0ff, 0.5f);
+    part(swr, gather, 18, 2, -20, 28, layers, 2, 1, 20, 14, 0x80c0ff, 0.5f);
+    swrOverlayFlush(swr);
+}
+
+static unsigned long checkNarrowPort(void)
+{
+    static uintpixel_t expected[WIDE_PIXELS], actual[WIDE_PIXELS];
+    SWTexture* layers = picture();
+    SWRenderer plain = {0}, batched = {0};
+    SWDirtyBuffer d;
+    drawNarrow(false, expected, &plain, &d, layers);
+    for (int frame = 0; frame < 2; frame++) {
+        drawNarrow(true, actual, &batched, &d, layers);
+        if (memcmp(expected, actual, sizeof(expected)) != 0) { fprintf(stderr, "FAIL: narrow port, frame %d differs\n", frame); exit(1); }
+        const SWLayerBatch* b = batched.layerBatch;
+        if (b == NULL || !b->mirrored || b->refusedCount != 0 || b->checkedCount != 1 || b->used != (uint32_t) frame) {
+            fprintf(stderr, "FAIL: narrow port, frame %d: mirrored %d, sets passed %d, refused %d, frames from the rows %u\n", frame,
+                    b != NULL && b->mirrored, b != NULL ? b->checkedCount : -1, b != NULL ? b->refusedCount : -1, b != NULL ? (unsigned) b->used : 0u);
+            exit(1);
+        }
+    }
+    // The scenario is the one meant: the flipped draw is cut at the port's edge, and the unflipped one is whole.
+    int cut = 0, kept = 0, whole = 0;
+    for (int y = 0; y < HEIGHT; y++) {
+        cut += expected[y * WIDE + 6] != 0x8000 || expected[y * WIDE + 7] != 0x8000;
+        kept += expected[y * WIDE + 8] != 0x8000 || expected[y * WIDE + 9] != 0x8000;
+        whole += expected[y * WIDE + 68] != 0x8000 || expected[y * WIDE + 69] != 0x8000;
+    }
+    if (cut != 0 || kept == 0 || whole == 0) { fprintf(stderr, "FAIL: narrow port: the pair is not clipped as meant (%d, %d, %d)\n", cut, kept, whole); exit(1); }
+    swrLayerBatchFree(&batched);
+    swrFreeTexture(layers);
+    return 2 * WIDE_PIXELS;
+}
+
 int main(void)
 {
+    // The cases count on the batch's ordinary behaviour, whatever the shell has exported: gathering on, the mirror
+    // shortcut on, and a set compared on its first frame only (BS_CHECK_LAYER_BATCH also counts every later one).
+    unsetenv("BS_NO_LAYER_BATCH");
+    unsetenv("BS_CHECK_LAYER_BATCH");
+    unsetenv("BS_LAYER_BATCH_NO_MIRROR");
     static uintpixel_t expected[PIXELS], actual[PIXELS];
     unsigned long checks = 0;
     int failed = 0;
@@ -133,6 +194,7 @@ int main(void)
         checks += PIXELS;
     }
     if (failed != 0) return 1;
-    printf("PASS: %lu pixels, %d later draws over gathered layers\n", checks, SCENARIO_COUNT);
+    checks += checkNarrowPort();
+    printf("PASS: %lu pixels, %d later draws over gathered layers, a mirrored pair in a narrow port\n", checks, SCENARIO_COUNT);
     return 0;
 }

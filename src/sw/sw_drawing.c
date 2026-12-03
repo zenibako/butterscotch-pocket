@@ -1442,7 +1442,8 @@ bool swrMirrorHoldFill(Renderer* renderer, float x1, float y1, float x2, float y
 // way, so each blend is done once a frame and looked up after that: the
 // colours met are states, and a table says which state a tint leads to from
 // which. A set of draws that is its own mirror image is worked out for one
-// half and written for both.
+// side and written for both, also when a shaken view has moved the axis off
+// the middle and clipped the two sides differently.
 //
 // That needs what is underneath to be one known colour, which the dirty-tile
 // map says (see SWDirtyBuffer); pixels in tiles something was already drawn
@@ -1494,8 +1495,9 @@ typedef struct {
     int origin, sign;        // x' is (x - origin) * sign
     int row;                 // which row of the texture that was; -1 before the first
     bool active;             // whether the screen row being worked out is one of its
-    bool twin;               // a mirrored set's flipped layer: its unflipped twin stands for it
-    int partner;             // that twin's index, for an unflipped layer of a mirrored set
+    bool twin;               // a mirrored set's layer on the side that is not worked out: its twin stands for it
+    int partner;             // that twin's index, for a layer of a mirrored set that has rows
+    int twinShift;           // how far along its twin reads from where the layer itself reads (its sx less the layer's)
 } SWLayerRows;
 
 typedef struct { uintpixel_t pixel, tinted; uint32_t redBlue, green; } SWLayerTint;
@@ -1524,10 +1526,13 @@ typedef struct SWLayerBatch {
     uint8_t* zoneAt;            // each column's zone
     uintpixel_t* out;           // the row being worked out
     // A set of draws that is its own mirror image (each unflipped layer has a flipped twin on the other side
-    // of one axis, and no layer crosses it) is worked out for the unflipped half only: column x and column
-    // mirror - 1 - x end the same. The twins then have no rows of their own (rows[].twin).
-    bool mirrored;
+    // of one axis, and no layer crosses it) is worked out for one side only: column x and column
+    // mirror - 1 - x end the same. The twins then have no rows of their own (rows[].twin). A shaken view moves
+    // the axis off the middle of the screen; the side worked out is then the one with more of it left, the
+    // unflipped or the flipped (mirrorFlipped), and the other is its image as far as the clip lets it reach.
+    bool mirrored, mirrorFlipped;
     int mirror;
+    int clipLeft, clipRight;    // the columns the draws were clipped to when the set was made ready
     uintpixel_t* outMirror;     // b->out as the other half shows it: outMirror[mirror - 1 - x] is out[x]
     uint32_t* dirty;            // its cells that have to be worked out again, a bit each
     // A row falls into cells: the columns between two neighbouring edges of any layer's blocks. A cell is one
@@ -1653,8 +1658,17 @@ static uint32_t swrLayerBatchHash(const SWRenderer* swr, const SWLayerBatch* b, 
     }
     SW_LAYER_MIX(count); SW_LAYER_MIX(swr->mainWidth); SW_LAYER_MIX(swr->mainHeight); SW_LAYER_MIX(swrFavorSpeed);
     SW_LAYER_MIX(b->mirrored ? b->mirror : -1);
+    SW_LAYER_MIX(b->mirrored && b->mirrorFlipped);
 #undef SW_LAYER_MIX
     return h != 0 ? h : 1;
+}
+
+// The columns a draw into the main buffer is clipped to (swrDrawSpriteUnpinned's port), within the buffer.
+static int swrLayerClipLeft(const SWRenderer* swr) { return swr->portX > 0 ? swr->portX : 0; }
+static int swrLayerClipRight(const SWRenderer* swr)
+{
+    int right = swr->portX + swr->portW;
+    return right < swr->mainWidth ? right : swr->mainWidth;
 }
 
 static bool swrLayerBatchSame(const SWRenderer* swr, const SWLayerBatch* b, int count)
@@ -1667,51 +1681,86 @@ static bool swrLayerBatchSame(const SWRenderer* swr, const SWLayerBatch* b, int 
             p->xstep != k->xstep || p->ystep != k->ystep || p->flipX != k->flipX)
             return false;
         // A mirrored set stays one only while each twin reads the texels its layer reads.
-        if (b->mirrored && p->dw != 0 && !b->rows[i].twin &&
-            (b->plans[b->rows[i].partner].sx != p->sx || b->plans[b->rows[i].partner].sy != p->sy ||
-             b->calls[b->rows[i].partner].texture != b->calls[i].texture))
-            return false;
+        if (b->mirrored && p->dw != 0 && !b->rows[i].twin) {
+            const SWLayerPlan* q = &b->plans[b->rows[i].partner];
+            if (b->calls[b->rows[i].partner].texture != b->calls[i].texture) return false;
+            if (q->dw != 0 && (q->sx - p->sx != b->rows[i].twinShift || q->sy != p->sy)) return false;
+        }
     }
+    if (b->mirrored && (b->clipLeft != swrLayerClipLeft(swr) || b->clipRight != swrLayerClipRight(swr))) return false;
     return true;
 }
 
-// Whether the planned draws are their own mirror image: every unflipped one has a flipped twin, alike in all
-// but side, the twins come in their layers' order, one axis serves them all, and nothing crosses it.
-static bool swrLayerBatchMirror(SWLayerBatch* b, int count, int* axis)
+// The texel column a planned draw reads for a column of the screen it covers (as the rows work it out).
+static int swrLayerTexelColumn(const SWLayerPlan* p, int x)
 {
-    int mirror = -1, lastTwin = -1, pairs = 0;
-    int plainLeft = 1 << 30, plainRight = 0, flippedLeft = 1 << 30, flippedRight = 0;
+    int along = p->flipX ? p->dx + p->dw - 1 - x : x - p->dx;
+    return p->sx + (int) (((int32_t) along * p->xstep) >> 14);
+}
+
+// Whether the planned draws are their own mirror image: every unflipped one is followed by its flipped twin
+// (the twins in their layers' order), asked for as the same picture the same size the other side of one axis.
+// The draws as clipped need not be alike: a shaken view puts the axis off the middle, and one side keeps more
+// than the other. So one side is found, the unflipped ones or else the flipped ones, of which each twin is
+// exactly the image as far as the clip lets it reach: its rectangle that one's turned over and clipped, its
+// rows the same rows, and every column of it the texel the column across the axis reads. That side gets rows;
+// nothing may cross between the sides.
+static bool swrLayerBatchMirror(const SWRenderer* swr, SWLayerBatch* b, int count, int* axis)
+{
+    int clipLeft = swrLayerClipLeft(swr), clipRight = swrLayerClipRight(swr);
     for (int i = 0; i < count; i++) b->rows[i].twin = false;
+    // The pairs, by what was asked for.
+    uint8_t plain[SW_LAYER_MAX_CALLS / 2], flipped[SW_LAYER_MAX_CALLS / 2];
+    int pairs = 0, lastTwin = -1, mirror = 0;
     for (int i = 0; i < count; i++) {
-        const SWLayerPlan* p = &b->plans[i];
-        if (p->dw == 0 || p->flipX) continue;
+        const SWSpriteCall* c = &b->calls[i];
+        if (c->dw < 0) continue;
         int twin = -1;
-        for (int j = lastTwin + 1; j < count && twin < 0; j++) {
-            const SWLayerPlan* q = &b->plans[j];
-            if (q->dw == 0 || !q->flipX || b->rows[j].twin) continue;
-            if (q->dw == p->dw && q->dy == p->dy && q->dh == p->dh && q->sx == p->sx && q->sy == p->sy &&
-                q->xstep == p->xstep && q->ystep == p->ystep && b->calls[j].texture == b->calls[i].texture)
-                twin = j;
-            else return false; // the next flipped layer has to be this one's
-        }
-        if (twin < 0) return false;
-        int sum = p->dx + p->dw + b->plans[twin].dx;
-        if (mirror >= 0 && sum != mirror) return false;
+        for (int j = lastTwin + 1; j < count && twin < 0; j++) if (b->calls[j].dw < 0) twin = j;
+        if (twin < 0 || pairs == SW_LAYER_MAX_CALLS / 2) return false;
+        const SWSpriteCall* t = &b->calls[twin];
+        if (t->dw != -c->dw || t->dy != c->dy || t->dh != c->dh || t->texture != c->texture || c->dh < 0) return false;
+        int sum = c->dx + t->dx; // an unflipped draw's left edge and its twin's right edge are the axis apart
+        if (pairs > 0 && sum != mirror) return false;
         mirror = sum;
-        b->rows[twin].twin = true;
-        b->rows[i].partner = twin;
+        plain[pairs] = (uint8_t) i;
+        flipped[pairs++] = (uint8_t) twin;
         lastTwin = twin;
-        pairs++;
-        if (p->dx < plainLeft) plainLeft = p->dx;
-        if (p->dx + p->dw > plainRight) plainRight = p->dx + p->dw;
-        if (b->plans[twin].dx < flippedLeft) flippedLeft = b->plans[twin].dx;
-        if (b->plans[twin].dx + b->plans[twin].dw > flippedRight) flippedRight = b->plans[twin].dx + b->plans[twin].dw;
     }
-    for (int i = 0; i < count; i++)
-        if (b->plans[i].dw != 0 && b->plans[i].flipX && !b->rows[i].twin) return false;
-    if (pairs == 0 || !(plainRight <= flippedLeft || flippedRight <= plainLeft)) return false;
-    *axis = mirror;
-    return true;
+    if (pairs == 0 || pairs * 2 != count) return false;
+    for (int side = 0; side < 2; side++) {
+        // side 0: the unflipped draws have the rows; side 1: the flipped ones.
+        bool fits = true;
+        int ownLeft = 1 << 30, ownRight = 0, imageLeft = 1 << 30, imageRight = 0, own = 0;
+        for (int n = 0; n < pairs && fits; n++) {
+            const SWLayerPlan* r = &b->plans[side ? flipped[n] : plain[n]];
+            const SWLayerPlan* s = &b->plans[side ? plain[n] : flipped[n]];
+            if (r->dw == 0) { fits = s->dw == 0; continue; }
+            own++;
+            if (r->dx < ownLeft) ownLeft = r->dx;
+            if (r->dx + r->dw > ownRight) ownRight = r->dx + r->dw;
+            int left = mirror - (r->dx + r->dw), right = mirror - r->dx;
+            if (left < clipLeft) left = clipLeft;
+            if (right > clipRight) right = clipRight;
+            if (right <= left) { fits = s->dw == 0; continue; }
+            fits = s->dw != 0 && s->dx == left && s->dx + s->dw == right && s->dy == r->dy && s->dh == r->dh &&
+                   s->sy == r->sy && s->ystep == r->ystep;
+            for (int x = left; x < right && fits; x++) fits = swrLayerTexelColumn(s, x) == swrLayerTexelColumn(r, mirror - 1 - x);
+            if (left < imageLeft) imageLeft = left;
+            if (right > imageRight) imageRight = right;
+        }
+        if (!fits || own == 0 || !(imageRight == 0 || ownRight <= imageLeft || imageRight <= ownLeft)) continue;
+        for (int n = 0; n < pairs; n++) {
+            int has = side ? flipped[n] : plain[n], image = side ? plain[n] : flipped[n];
+            b->rows[image].twin = true;
+            b->rows[has].partner = image;
+            b->rows[has].twinShift = b->plans[image].dw != 0 ? b->plans[image].sx - b->plans[has].sx : 0;
+        }
+        b->mirrorFlipped = side != 0;
+        *axis = mirror;
+        return true;
+    }
+    return false;
 }
 
 // Makes ready for the planned draws: where each layer's blocks start, and which layers lie over each stretch
@@ -1725,7 +1774,9 @@ static bool swrLayerBatchSetUp(SWRenderer* swr, SWLayerBatch* b, int count)
     static int plain = -1;
     if (plain < 0) plain = getenv("BS_LAYER_BATCH_NO_MIRROR") != NULL;
     b->mirror = 0;
-    b->mirrored = !plain && swrLayerBatchMirror(b, count, &b->mirror);
+    b->mirrorFlipped = false;
+    b->clipLeft = swrLayerClipLeft(swr); b->clipRight = swrLayerClipRight(swr);
+    b->mirrored = !plain && swrLayerBatchMirror(swr, b, count, &b->mirror);
     if (!b->mirrored) for (int i = 0; i < count; i++) b->rows[i].twin = false;
     for (int i = 0; i < count; i++) {
         const SWLayerPlan* p = &b->plans[i];
@@ -2045,7 +2096,13 @@ static bool swrLayerBatchRow(SWLayerBatch* b, int y, uintpixel_t under, uintpixe
             }
             int x = cellX[c], until = cellX[c + 1];
             uintpixel_t color = ref < end ? swrLayerBatchPixel(b, x, under, tintColor, alpha, half) : b->stateColor[state];
-            if (b->mirrored) for (int at = b->mirror - until; at < b->mirror - x; at++) b->outMirror[at] = color;
+            if (b->mirrored) {
+                // The image of the cell, as far as it is on the screen.
+                int from = b->mirror - until, to = b->mirror - x;
+                if (from < 0) from = 0;
+                if (to > b->width) to = b->width;
+                for (int at = from; at < to; at++) b->outMirror[at] = color;
+            }
             do { out[x++] = color; } while (x < until);
         }
     }
@@ -2088,8 +2145,15 @@ static void swrLayerBatchSpans(SWLayerBatch* b)
         while (z < b->zones && swrLayerBatchZoneLive(b, z)) z++;
         int to = b->zoneX[z];
         for (int side = 0; side < (b->mirrored ? 2 : 1); side++) {
-            b->spanFrom[b->spanCount] = (uint16_t) (side ? b->mirror - to : from);
-            b->spanTo[b->spanCount] = (uint16_t) (side ? b->mirror - from : to);
+            int first = side ? b->mirror - to : from, last = side ? b->mirror - from : to;
+            if (side) {
+                // The image reaches as far as the draws were clipped.
+                if (first < b->clipLeft) first = b->clipLeft;
+                if (last > b->clipRight) last = b->clipRight;
+                if (last <= first) continue;
+            }
+            b->spanFrom[b->spanCount] = (uint16_t) first;
+            b->spanTo[b->spanCount] = (uint16_t) last;
             b->spanSide[b->spanCount++] = (uint8_t) side;
         }
     }
@@ -2138,24 +2202,50 @@ static bool swrLayerBatchAgrees(const SWRenderer* swr, SWLayerBatch* b, const ui
                                 uintpixel_t under, uintpixel_t tintColor, int alpha, int* atX, int* atY)
 {
     bool half = alpha == 128 && swrFavorSpeed;
+    int width = b->width, words = (width + 31) / 32;
+    uint32_t covered[(SWR_DIRTY_MAX_W + 31) / 32]; // the columns the layers have on the row, a bit each
+    memset(covered, 0, sizeof(covered));
     swrLayerBatchBegin(b, under);
     for (int y = b->y0; y < b->y1; y++) {
-        swrLayerBatchRow(b, y, under, tintColor, alpha, half);
+        if (swrLayerBatchRow(b, y, under, tintColor, alpha, half)) {
+            swrLayerBatchSpans(b);
+            memset(covered, 0, sizeof(covered));
+            for (int span = 0; span < b->spanCount; span++)
+                for (int x = b->spanFrom[span]; x < b->spanTo[span]; x++) covered[x >> 5] |= 1u << (x & 31);
+        }
         const uintpixel_t* line = &swr->mainFb[(size_t) y * swr->fbPitch];
         uint32_t marked = before[y >> SWR_DIRTY_TILE_H_SHIFT];
+        if (marked == 0) {
+            // Nothing was drawn in the row's tiles before: the layers' stretches are the row worked out, a stretch
+            // at a time, and every other column is as it was. (A row that fails is gone over again below.)
+            bool same = true;
+            for (int span = 0; span < b->spanCount && same; span++) {
+                int first = b->spanFrom[span], last = b->spanTo[span];
+                const uintpixel_t* row = b->spanSide[span] ? b->outMirror : b->out;
+                same = memcmp(line + first, row + first, (size_t) (last - first) * sizeof(uintpixel_t)) == 0;
+            }
+            for (int w = 0; w < words && same; w++) {
+                uint32_t bits = ~covered[w];
+                if (w == words - 1 && (width & 31) != 0) bits &= (1u << (width & 31)) - 1u;
+                for (int x = w << 5; bits != 0 && same; bits >>= 1, x++)
+                    if ((bits & 1u) && line[x] != under) same = false;
+            }
+            if (same) continue;
+        }
         // Every column of the row: the layers' own from the row worked out (or, for a mirrored set's other half,
         // from the column it mirrors), the rest as they were.
-        for (int x = 0; x < b->width; x++) {
+        for (int x = 0; x < width; x++) {
             int source = x;
             bool live = swrLayerBatchZoneLive(b, b->zoneAt[x]);
-            if (!live && b->mirrored && b->mirror - 1 - x >= 0 && b->mirror - 1 - x < b->width) {
+            // (The image reaches only as far as the draws were clipped, as swrLayerBatchSpans has it.)
+            if (!live && b->mirrored && x >= b->clipLeft && x < b->clipRight && b->mirror - 1 - x >= 0 && b->mirror - 1 - x < width) {
                 source = b->mirror - 1 - x;
                 live = swrLayerBatchZoneLive(b, b->zoneAt[source]);
             }
             uintpixel_t expected;
             if (!((marked >> (x >> SWR_DIRTY_TILE_W_SHIFT)) & 1u)) expected = live ? b->out[source] : under;
             else if (was != NULL) {
-                uintpixel_t old = was[(size_t) y * b->width + x];
+                uintpixel_t old = was[(size_t) y * width + x];
                 expected = live ? swrLayerBatchPixel(b, source, old, tintColor, alpha, half) : old;
             } else continue;
             if (line[x] != expected) { *atX = x; *atY = y; return false; }
