@@ -2469,27 +2469,53 @@ static bool swrLayerBatchShift(SWRenderer* swr, SWLayerBatch* b, int count, int*
     return true;
 }
 
-// The pixels of the rectangle r as the planned draws make them, from what is there: layer by layer, each blends the
-// texel its plan reads for a pixel into it, as swrDrawSpriteUnpinned's translucent rows do (and swrLayerBatchPixel).
+// The pixels of the rectangle r as the planned draws make them, from what is there: each layer over a pixel, in
+// order, blends the texel its plan reads for the pixel into it, as swrDrawSpriteUnpinned's translucent rows do (and
+// swrLayerBatchPixel). A row at a time, each pixel read and written once; a layer's tint is worked out again only
+// when its texel changes.
 static void swrLayerBatchEdgePixels(SWRenderer* swr, SWLayerBatch* b, int count, SWLayerRect r, uintpixel_t tintColor, int alpha)
 {
+    if (r.right <= r.left || r.bottom <= r.top) return;
     bool half = alpha == 128 && swrFavorSpeed;
     uint32_t dstalpha = (uint32_t) (256 - alpha);
+    uint8_t over[SW_LAYER_MAX_CALLS], on[SW_LAYER_MAX_CALLS];
+    int overCount = 0;
     for (int i = 0; i < count; i++) {
         SWLayerRect part;
-        const SWLayerPlan* n = &b->plans[i];
-        if (!swrLayerPlanWithin(n, r, &part)) continue;
-        const SWTexture* t = b->calls[i].texture;
-        for (int y = part.top; y < part.bottom; y++) {
-            uintpixel_t* line = &swr->mainFb[(size_t) y * swr->fbPitch];
-            const uintpixel_t* texels = t->buffer + (size_t) swrLayerTexelRow(n, y) * t->width;
-            for (int x = part.left; x < part.right; x++) {
-                uintpixel_t pixel = texels[swrLayerTexelColumn(n, x)];
+        if (swrLayerPlanWithin(&b->plans[i], r, &part)) over[overCount++] = (uint8_t) i;
+    }
+    if (overCount == 0) return;
+    const uintpixel_t* texels[SW_LAYER_MAX_CALLS];
+    uintpixel_t lastPixel[SW_LAYER_MAX_CALLS], lastTinted[SW_LAYER_MAX_CALLS];
+    uint32_t lastRedBlue[SW_LAYER_MAX_CALLS], lastGreen[SW_LAYER_MAX_CALLS];
+    memset(lastPixel, 0, sizeof(lastPixel)); // no opaque texel is 0
+    for (int y = r.top; y < r.bottom; y++) {
+        int active = 0;
+        for (int at = 0; at < overCount; at++) {
+            const SWLayerPlan* p = &b->plans[over[at]];
+            if (y < p->dy || y >= p->dy + p->dh) continue;
+            const SWTexture* t = b->calls[over[at]].texture;
+            texels[at] = t->buffer + (size_t) swrLayerTexelRow(p, y) * t->width;
+            on[active++] = (uint8_t) at;
+        }
+        uintpixel_t* line = &swr->mainFb[(size_t) y * swr->fbPitch];
+        for (int x = r.left; x < r.right; x++) {
+            uintpixel_t color = line[x];
+            for (int n = 0; n < active; n++) {
+                int at = on[n];
+                const SWLayerPlan* p = &b->plans[over[at]];
+                if (x < p->dx || x >= p->dx + p->dw) continue;
+                uintpixel_t pixel = texels[at][swrLayerTexelColumn(p, x)];
                 if (!swrIsOpaque(pixel)) continue;
-                uintpixel_t tinted = tint(tintColor, pixel);
-                line[x] = half ? swrBlendHalf(line[x], tinted)
-                               : swrBlendPremultiplied(line[x], swrSpreadRedBlue(tinted) * (uint32_t) alpha, swrGreen(tinted) * (uint32_t) alpha, dstalpha);
+                if (pixel != lastPixel[at]) {
+                    lastPixel[at] = pixel;
+                    lastTinted[at] = tint(tintColor, pixel);
+                    lastRedBlue[at] = swrSpreadRedBlue(lastTinted[at]) * (uint32_t) alpha;
+                    lastGreen[at] = swrGreen(lastTinted[at]) * (uint32_t) alpha;
+                }
+                color = half ? swrBlendHalf(color, lastTinted[at]) : swrBlendPremultiplied(color, lastRedBlue[at], lastGreen[at], dstalpha);
             }
+            line[x] = color;
         }
     }
 }
