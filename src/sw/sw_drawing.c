@@ -37,7 +37,8 @@ int swrMirrorFaintAlpha = 8;
 // Trades accuracy for speed where the two can be told apart only by looking
 // closely: a mirrored stack is worked out for every second pixel each way, and
 // sprite draws at 8/256 opacity or less (the outer passes of glowing text) are
-// left out. The platform sets it from the player's speed/accuracy choice.
+// left out, and a layered backdrop keeps every other pair of its parts (see
+// SWRenderer_drawSpritePart). The platform sets it from the player's speed/accuracy choice.
 bool swrFavorSpeed = false;
 
 // Half-size copies. Drawing a texture at half size with swrSmoothMinify set
