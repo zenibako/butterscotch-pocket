@@ -1454,13 +1454,24 @@ bool swrMirrorHoldFill(Renderer* renderer, float x1, float y1, float x2, float y
 // not agree is never put down this way. Anything the plans do not describe is
 // drawn as it was asked for.
 //
+// A shaken view moves the whole set sideways. Where the set made ready has
+// passed its check and the new one is it moved, it is not made ready and
+// checked again: the rows of the one that is ready are written moved. That is
+// proven from the plans first, draw by draw and texel column by texel column:
+// within the columns both sets reach, every draw covers exactly its moved
+// rectangle, on the same rows, reading for each column the texel its moved
+// column reads (with the draw's own sx). The few columns the move brings in
+// from beyond the edge are drawn the ordinary way, clipped to them, after
+// planning those clipped draws too and finding each column's texel the same.
+//
 // Nothing is kept from frame to frame but the layers' block rows, the cells
 // and the state table (some 75 KB, remade when the draws change, in a pass
 // over the layers' widths: there is nothing to build up over frames).
 // BS_NO_LAYER_BATCH=1 (desktop) turns the gathering off;
 // BS_CHECK_LAYER_BATCH=1 makes every frame both ways and stops on a
 // difference; BS_LAYER_BATCH_NO_MIRROR=1 turns the mirror shortcut off, so
-// each half is worked out on its own.
+// each half is worked out on its own; BS_LAYER_BATCH_NO_SHIFT=1 turns the
+// moved sets off, so a shaken view's set is made ready and checked as a new one.
 #define SW_LAYER_MAX_CALLS 96
 #define SW_LAYER_UNIT (1 << 14)
 #define SW_LAYER_CHECKED 64   // sets of draws that have passed their check are remembered, this many
@@ -1513,6 +1524,10 @@ typedef struct SWLayerBatch {
     bool ready;
     int keptCount, width, height;
     SWLayerPlan kept[SW_LAYER_MAX_CALLS];
+    struct { int dx, dy, dw, dh; } keptAt[SW_LAYER_MAX_CALLS]; // and the draws as they were passed on, unclipped
+    uint32_t keptHash;          // its swrLayerBatchHash
+    SWLayerPlan moved[SW_LAYER_MAX_CALLS]; // a moved set (a shaken view): the kept plans with the sx and sy the rows read
+    struct { bool twin; int partner, twinShift; } keptTwins[SW_LAYER_MAX_CALLS]; // the kept set's, while a new set's mirror is looked for
     SWLayerRows rows[SW_LAYER_MAX_CALLS];
     void* pool;                 // the layers' start[], shown[] and cellEdge[]
     uint8_t* tintPool;          // and their tinted[]
@@ -1533,6 +1548,7 @@ typedef struct SWLayerBatch {
     bool mirrored, mirrorFlipped;
     int mirror;
     int clipLeft, clipRight;    // the columns the draws were clipped to when the set was made ready
+    int clipTop, clipBottom;    // and the rows
     uintpixel_t* outMirror;     // b->out as the other half shows it: outMirror[mirror - 1 - x] is out[x]
     uint32_t* dirty;            // its cells that have to be worked out again, a bit each
     // A row falls into cells: the columns between two neighbouring edges of any layer's blocks. A cell is one
@@ -1567,7 +1583,12 @@ typedef struct SWLayerBatch {
     uint32_t refused[4];
     int refusedCount;
     bool given;                 // too many kinds of sets failed: none are tried any more
-    uint32_t used, drawn;
+    uint32_t used, drawn, moves; // frames made from the rows, made the ordinary way, and made from moved rows
+    // The last mirrored set made ready that passed its check, to move from when the kept set cannot be moved.
+    int homeCount;              // 0: none
+    uint32_t homeHash;
+    SWLayerPlan homePlans[SW_LAYER_MAX_CALLS];
+    SWSpriteCall homeCalls[SW_LAYER_MAX_CALLS];
 } SWLayerBatch;
 
 static void swrLayerBatchDrop(SWLayerBatch* b)
@@ -1610,36 +1631,40 @@ static void swrLayerBatchReplay(SWRenderer* swr, SWLayerBatch* b, int count)
     b->drawn++;
 }
 
-// Asks swrDrawSpriteUnpinned how it would make each gathered draw. False if any is one whose pixels the
-// translucent rows do not make this way, or that would read outside its texture's memory.
+// Asks swrDrawSpriteUnpinned how it would make a gathered draw, clipped to the port as it stands (b->busy is
+// set). False if it is one whose pixels the translucent rows do not make this way, or that would read outside
+// its texture's memory. A draw clipped away is planned all zero.
+static bool swrLayerBatchPlanOne(SWRenderer* swr, const SWSpriteCall* c, SWLayerPlan* p)
+{
+    SWPipeLayer plan;
+    memset(&plan, 0, sizeof(plan));
+    swr->pipePlan = &plan;
+    swrDrawSpriteInternal((Renderer*) swr, c->dx, c->dy, c->dw, c->dh, c->texture, c->sx, c->sy, c->sw, c->sh,
+                          c->tintColor, c->alpha, false, SWR_CONTRAST_NONE);
+    swr->pipePlan = NULL;
+    memset(p, 0, sizeof(*p));
+    if (plan.dw <= 0 || plan.dh <= 0) return true; // clipped away: it draws nothing
+    // Not flipped upside down (the plan does not say), not shrunk, not from a half-size copy.
+    if (c->dh < 0 || plan.coverage != NULL || plan.box || plan.pixels != c->texture->buffer ||
+        plan.xstep <= 0 || plan.ystep <= 0 || plan.xstep > SW_LAYER_UNIT || plan.ystep > SW_LAYER_UNIT ||
+        plan.dx < 0 || plan.dy < 0 || plan.dx + plan.dw > swr->mainWidth || plan.dy + plan.dh > swr->mainHeight) return false;
+    // The rows read buffer[row * width + sx + column], as the draw does. The draw has clipped its source to
+    // the texture by now, so every read is inside the row it names; a plan that says otherwise is not taken.
+    int lastCol = plan.sx + (int) (((int32_t) (plan.dw - 1) * plan.xstep) >> 14);
+    int lastRow = plan.sy + (int) (((int32_t) (plan.dh - 1) * plan.ystep) >> 14);
+    if (plan.sx < 0 || plan.sy < 0 || lastCol >= c->texture->width || lastRow >= c->texture->height) return false;
+    p->dx = plan.dx; p->dy = plan.dy; p->dw = plan.dw; p->dh = plan.dh;
+    p->sx = plan.sx; p->sy = plan.sy; p->xstep = plan.xstep; p->ystep = plan.ystep;
+    p->flipX = plan.flipX;
+    return true;
+}
+
+// Plans each gathered draw (swrLayerBatchPlanOne). False if any is not one the rows make.
 static bool swrLayerBatchPlan(SWRenderer* swr, SWLayerBatch* b, int count)
 {
     bool ok = true;
     b->busy = true;
-    for (int i = 0; i < count && ok; i++) {
-        const SWSpriteCall* c = &b->calls[i];
-        SWPipeLayer plan;
-        memset(&plan, 0, sizeof(plan));
-        swr->pipePlan = &plan;
-        swrDrawSpriteInternal((Renderer*) swr, c->dx, c->dy, c->dw, c->dh, c->texture, c->sx, c->sy, c->sw, c->sh,
-                              c->tintColor, c->alpha, false, SWR_CONTRAST_NONE);
-        swr->pipePlan = NULL;
-        SWLayerPlan* p = &b->plans[i];
-        memset(p, 0, sizeof(*p));
-        if (plan.dw <= 0 || plan.dh <= 0) continue; // clipped away: it draws nothing
-        // Not flipped upside down (the plan does not say), not shrunk, not from a half-size copy.
-        if (c->dh < 0 || plan.coverage != NULL || plan.box || plan.pixels != c->texture->buffer ||
-            plan.xstep <= 0 || plan.ystep <= 0 || plan.xstep > SW_LAYER_UNIT || plan.ystep > SW_LAYER_UNIT ||
-            plan.dx < 0 || plan.dy < 0 || plan.dx + plan.dw > swr->mainWidth || plan.dy + plan.dh > swr->mainHeight) { ok = false; break; }
-        // The rows read buffer[row * width + sx + column], as the draw does. The draw has clipped its source to
-        // the texture by now, so every read is inside the row it names; a plan that says otherwise is not taken.
-        int lastCol = plan.sx + (int) (((int32_t) (plan.dw - 1) * plan.xstep) >> 14);
-        int lastRow = plan.sy + (int) (((int32_t) (plan.dh - 1) * plan.ystep) >> 14);
-        if (plan.sx < 0 || plan.sy < 0 || lastCol >= c->texture->width || lastRow >= c->texture->height) { ok = false; break; }
-        p->dx = plan.dx; p->dy = plan.dy; p->dw = plan.dw; p->dh = plan.dh;
-        p->sx = plan.sx; p->sy = plan.sy; p->xstep = plan.xstep; p->ystep = plan.ystep;
-        p->flipX = plan.flipX;
-    }
+    for (int i = 0; i < count && ok; i++) ok = swrLayerBatchPlanOne(swr, &b->calls[i], &b->plans[i]);
     b->busy = false;
     return ok;
 }
@@ -1671,6 +1696,13 @@ static int swrLayerClipRight(const SWRenderer* swr)
     return right < swr->mainWidth ? right : swr->mainWidth;
 }
 
+static int swrLayerClipTop(const SWRenderer* swr) { return swr->portY > 0 ? swr->portY : 0; }
+static int swrLayerClipBottom(const SWRenderer* swr)
+{
+    int bottom = swr->portY + swr->portH;
+    return bottom < swr->mainHeight ? bottom : swr->mainHeight;
+}
+
 static bool swrLayerBatchSame(const SWRenderer* swr, const SWLayerBatch* b, int count)
 {
     if (!b->ready || count != b->keptCount || b->width != swr->mainWidth || b->height != swr->mainHeight) return false;
@@ -1696,6 +1728,12 @@ static int swrLayerTexelColumn(const SWLayerPlan* p, int x)
 {
     int along = p->flipX ? p->dx + p->dw - 1 - x : x - p->dx;
     return p->sx + (int) (((int32_t) along * p->xstep) >> 14);
+}
+
+// And the texel row for a row of the screen.
+static int swrLayerTexelRow(const SWLayerPlan* p, int y)
+{
+    return p->sy + (int) (((int32_t) (y - p->dy) * p->ystep) >> 14);
 }
 
 // Whether the planned draws are their own mirror image: every unflipped one is followed by its flipped twin
@@ -1763,6 +1801,39 @@ static bool swrLayerBatchMirror(const SWRenderer* swr, SWLayerBatch* b, int coun
     return false;
 }
 
+static bool swrLayerBatchNoMirror(void)
+{
+    static int plain = -1;
+    if (plain < 0) plain = getenv("BS_LAYER_BATCH_NO_MIRROR") != NULL;
+    return plain != 0;
+}
+
+// Whether the planned draws, made ready, would be a set that has passed its check, and whether they would be
+// mirrored. The kept set is left as it is.
+static bool swrLayerBatchKnown(const SWRenderer* swr, SWLayerBatch* b, int count, bool* mirrored)
+{
+    for (int i = 0; i < b->keptCount; i++) {
+        b->keptTwins[i].twin = b->rows[i].twin;
+        b->keptTwins[i].partner = b->rows[i].partner;
+        b->keptTwins[i].twinShift = b->rows[i].twinShift;
+    }
+    bool keptMirrored = b->mirrored, keptFlipped = b->mirrorFlipped;
+    int keptMirror = b->mirror;
+    b->mirror = 0;
+    b->mirrorFlipped = false;
+    b->mirrored = !swrLayerBatchNoMirror() && swrLayerBatchMirror(swr, b, count, &b->mirror);
+    *mirrored = b->mirrored;
+    uint32_t hash = swrLayerBatchHash(swr, b, count);
+    b->mirrored = keptMirrored; b->mirrorFlipped = keptFlipped; b->mirror = keptMirror;
+    for (int i = 0; i < b->keptCount; i++) {
+        b->rows[i].twin = b->keptTwins[i].twin;
+        b->rows[i].partner = b->keptTwins[i].partner;
+        b->rows[i].twinShift = b->keptTwins[i].twinShift;
+    }
+    for (int i = 0; i < b->checkedCount; i++) if (b->checked[i] == hash) return true;
+    return false;
+}
+
 // Makes ready for the planned draws: where each layer's blocks start, and which layers lie over each stretch
 // of a row. A pass over the layers' widths, done again whenever the set of draws changes (a shaken view).
 static bool swrLayerBatchSetUp(SWRenderer* swr, SWLayerBatch* b, int count)
@@ -1771,12 +1842,11 @@ static bool swrLayerBatchSetUp(SWRenderer* swr, SWLayerBatch* b, int count)
     int width = swr->mainWidth, height = swr->mainHeight;
     size_t entries = 0, tintBytes = 0;
     int edges = 2, live = 0;
-    static int plain = -1;
-    if (plain < 0) plain = getenv("BS_LAYER_BATCH_NO_MIRROR") != NULL;
     b->mirror = 0;
     b->mirrorFlipped = false;
     b->clipLeft = swrLayerClipLeft(swr); b->clipRight = swrLayerClipRight(swr);
-    b->mirrored = !plain && swrLayerBatchMirror(swr, b, count, &b->mirror);
+    b->clipTop = swrLayerClipTop(swr); b->clipBottom = swrLayerClipBottom(swr);
+    b->mirrored = !swrLayerBatchNoMirror() && swrLayerBatchMirror(swr, b, count, &b->mirror);
     if (!b->mirrored) for (int i = 0; i < count; i++) b->rows[i].twin = false;
     for (int i = 0; i < count; i++) {
         const SWLayerPlan* p = &b->plans[i];
@@ -1924,6 +1994,10 @@ static bool swrLayerBatchSetUp(SWRenderer* swr, SWLayerBatch* b, int count)
     }
     b->keptCount = count;
     memcpy(b->kept, b->plans, (size_t) count * sizeof(b->kept[0]));
+    for (int i = 0; i < count; i++) {
+        b->keptAt[i].dx = b->calls[i].dx; b->keptAt[i].dy = b->calls[i].dy;
+        b->keptAt[i].dw = b->calls[i].dw; b->keptAt[i].dh = b->calls[i].dh;
+    }
     b->width = width; b->height = height;
     b->ready = true;
     return true;
@@ -2160,32 +2234,38 @@ static void swrLayerBatchSpans(SWLayerBatch* b)
 }
 
 // The gathered draws put down row by row over tiles that hold `under`, and, pixel by pixel from what is there,
-// over the tiles of `before` (ones something was drawn in).
-static void swrLayerBatchDraw(SWRenderer* swr, SWLayerBatch* b, const uint32_t* before, uintpixel_t under, uintpixel_t tintColor, int alpha)
+// over the tiles of `before` (ones something was drawn in). Column x of the rows goes to column x + shift of the
+// screen, and only into columns [from, to) of rows [top, bottom).
+static void swrLayerBatchDraw(SWRenderer* swr, SWLayerBatch* b, const uint32_t* before, uintpixel_t under, uintpixel_t tintColor, int alpha,
+                              int shift, int from, int to, int top, int bottom)
 {
     bool half = alpha == 128 && swrFavorSpeed; // as swrDrawSpriteUnpinned's translucent rows choose
     swrLayerBatchBegin(b, under);
     for (int y = b->y0; y < b->y1; y++) {
         if (swrLayerBatchRow(b, y, under, tintColor, alpha, half)) swrLayerBatchSpans(b);
-        uintpixel_t* line = &swr->mainFb[(size_t) y * swr->fbPitch];
+        if (y < top || y >= bottom) continue;
+        uintpixel_t* line = &swr->mainFb[(size_t) y * swr->fbPitch] + shift; // line[x] is the screen's column x + shift
         uint32_t marked = before[y >> SWR_DIRTY_TILE_H_SHIFT];
         for (int span = 0; span < b->spanCount; span++) {
             // Tile by tile where a tile is marked, else in one piece.
             int first = b->spanFrom[span], last = b->spanTo[span], side = b->spanSide[span];
+            if (first + shift < from) first = from - shift;
+            if (last + shift > to) last = to - shift;
+            if (last <= first) continue;
             const uintpixel_t* row = side ? b->outMirror : b->out;
             if (marked == 0) {
                 memcpy(line + first, row + first, (size_t) (last - first) * sizeof(uintpixel_t));
                 continue;
             }
             for (int x = first; x < last; ) {
-                int tile = x >> SWR_DIRTY_TILE_W_SHIFT;
-                int end = (tile + 1) << SWR_DIRTY_TILE_W_SHIFT;
+                int tile = (x + shift) >> SWR_DIRTY_TILE_W_SHIFT;
+                int end = ((tile + 1) << SWR_DIRTY_TILE_W_SHIFT) - shift;
                 if ((marked >> tile) & 1u) {
                     if (end > last) end = last;
                     for (int at = x; at < end; at++)
                         line[at] = swrLayerBatchPixel(b, side ? b->mirror - 1 - at : at, line[at], tintColor, alpha, half);
                 } else {
-                    while (end < last && !((marked >> (end >> SWR_DIRTY_TILE_W_SHIFT)) & 1u)) end += 1 << SWR_DIRTY_TILE_W_SHIFT;
+                    while (end < last && !((marked >> ((end + shift) >> SWR_DIRTY_TILE_W_SHIFT)) & 1u)) end += 1 << SWR_DIRTY_TILE_W_SHIFT;
                     if (end > last) end = last;
                     memcpy(line + x, row + x, (size_t) (end - x) * sizeof(uintpixel_t));
                 }
@@ -2254,6 +2334,257 @@ static bool swrLayerBatchAgrees(const SWRenderer* swr, SWLayerBatch* b, const ui
     return true;
 }
 
+// Whether swrOverlayHold could take a planned draw as a solid overlay (unflipped, every texel it reads one opaque
+// colour, few enough of them): such a draw does not go down through the translucent rows.
+static bool swrLayerPlanSolid(const SWTexture* t, const SWLayerPlan* p)
+{
+    if (p->dw == 0 || p->flipX) return false;
+    int lastCol = p->sx + (int) (((int32_t) (p->dw - 1) * p->xstep) >> 14);
+    int lastRow = p->sy + (int) (((int32_t) (p->dh - 1) * p->ystep) >> 14);
+    if ((lastCol - p->sx + 1) * (lastRow - p->sy + 1) > SW_OVERLAY_MAX_SOURCE_TEXELS) return false;
+    uintpixel_t texel = t->buffer[p->sy * t->width + p->sx];
+    if (!swrIsOpaque(texel)) return false;
+    for (int row = p->sy; row <= lastRow; row++)
+        for (int col = p->sx; col <= lastCol; col++)
+            if (t->buffer[row * t->width + col] != texel) return false;
+    return true;
+}
+
+// The part of [left, right) inside [from, to), as an empty [0, 0) if there is none.
+static inline void swrLayerSpanWithin(int left, int right, int from, int to, int* outLeft, int* outRight)
+{
+    if (left < from) left = from;
+    if (right > to) right = to;
+    if (right <= left) left = right = 0;
+    *outLeft = left; *outRight = right;
+}
+
+typedef struct { int left, top, right, bottom; } SWLayerRect;
+
+// The part of a plan's rectangle inside r: false if there is none.
+static bool swrLayerPlanWithin(const SWLayerPlan* p, SWLayerRect r, SWLayerRect* out)
+{
+    if (p->dw == 0) return false;
+    swrLayerSpanWithin(p->dx, p->dx + p->dw, r.left, r.right, &out->left, &out->right);
+    swrLayerSpanWithin(p->dy, p->dy + p->dh, r.top, r.bottom, &out->top, &out->bottom);
+    return out->left < out->right && out->top < out->bottom;
+}
+
+// The parts of the clip rectangle `all` outside `in` (which lies within it): above, below, left and right of it.
+static void swrLayerEdges(SWLayerRect all, SWLayerRect in, SWLayerRect edges[4])
+{
+    edges[0] = (SWLayerRect) { all.left, all.top, all.right, in.top };
+    edges[1] = (SWLayerRect) { all.left, in.bottom, all.right, all.bottom };
+    edges[2] = (SWLayerRect) { all.left, in.top, in.left, in.bottom };
+    edges[3] = (SWLayerRect) { in.right, in.top, all.right, in.bottom };
+}
+
+// Whether the planned draws are the set made ready moved `shift` columns sideways (a shaken view), and the kept set
+// has passed its check. Within the part `in` of the screen that both reach, each draw must cover exactly the kept
+// one's rectangle moved, and read for every column and row the texel the kept one's moved column and same row read
+// when it reads from some sx and sy of its own (b->moved, which the rows then use; a mirrored set's twin reads as its
+// partner does, at the same distance). The rest of the screen, which the move brings in, is made a pixel at a time
+// from the plans (swrLayerBatchEdgePixels).
+static bool swrLayerBatchShift(SWRenderer* swr, SWLayerBatch* b, int count, int* shiftOut, SWLayerRect* inOut)
+{
+    static int off = -1;
+    if (off < 0) off = getenv("BS_LAYER_BATCH_NO_SHIFT") != NULL;
+    if (off || !b->ready || count != b->keptCount || b->width != swr->mainWidth || b->height != swr->mainHeight) return false;
+    bool passed = false;
+    for (int i = 0; i < b->checkedCount && !passed; i++) passed = b->checked[i] == b->keptHash;
+    if (!passed) return false;
+    // The move, from the first draw on the screen both times; the plans prove it below.
+    int shift = 0, first = -1;
+    for (int i = 0; i < count && first < 0; i++) if (b->kept[i].dw != 0 && b->plans[i].dw != 0) first = i;
+    if (first < 0) return false;
+    // Only sideways: the rows stay where they are. A shaken view moves the draws up or down as well, but a draw
+    // clipped at the top starts its texel rows afresh at the clip, so moved rows would not read the moved texels.
+    // Such a set, if its draws keep their rows of the screen, is the kept one reading other rows of the texture
+    // (another sy), as any set may from frame to frame; that is what is proven of the rows below.
+    shift = b->calls[first].dx - b->keptAt[first].dx;
+    if (shift == 0 || shift <= -b->width / 4 || shift >= b->width / 4) return false;
+    SWLayerRect all = { swrLayerClipLeft(swr), swrLayerClipTop(swr), swrLayerClipRight(swr), swrLayerClipBottom(swr) };
+    SWLayerRect in = { b->clipLeft + shift, b->clipTop, b->clipRight + shift, b->clipBottom };
+    if (in.left < all.left) in.left = all.left;
+    if (in.top < all.top) in.top = all.top;
+    if (in.right > all.right) in.right = all.right;
+    if (in.bottom > all.bottom) in.bottom = all.bottom;
+    if (in.right - in.left < b->width / 2 || in.bottom - in.top < b->height / 2) return false;
+    const SWTexture* texture = b->calls[0].texture; // a batch is of one texture
+    // The sx and sy each layer with rows of its own reads from: found from its own pixels, or else its twin's.
+    for (int i = 0; i < count; i++) {
+        const SWLayerPlan* k = &b->kept[i];
+        SWLayerPlan* m = &b->moved[i];
+        *m = *k;
+        if (k->dw == 0 || b->rows[i].twin) continue;
+        SWLayerRect part;
+        const SWLayerPlan* n = &b->plans[i];
+        if (swrLayerPlanWithin(n, in, &part)) {
+            m->sx = swrLayerTexelColumn(n, part.left) - (swrLayerTexelColumn(k, part.left - shift) - k->sx);
+            m->sy = swrLayerTexelRow(n, part.top) - (swrLayerTexelRow(k, part.top) - k->sy);
+        } else if (b->mirrored) {
+            int t = b->rows[i].partner;
+            const SWLayerPlan* nt = &b->plans[t];
+            const SWLayerPlan* kt = &b->kept[t];
+            if (kt->dw != 0 && swrLayerPlanWithin(nt, in, &part)) {
+                m->sx = swrLayerTexelColumn(nt, part.left) - (swrLayerTexelColumn(kt, part.left - shift) - kt->sx) - b->rows[i].twinShift;
+                m->sy = swrLayerTexelRow(nt, part.top) - (swrLayerTexelRow(kt, part.top) - kt->sy);
+            }
+        }
+        // The rows read the whole of the kept rectangle's texels: they have to be in the texture.
+        int lastCol = m->sx + b->rows[i].blocks - 1;
+        int lastRow = swrLayerTexelRow(m, m->dy + m->dh - 1);
+        if (m->sx < 0 || m->sy < 0 || lastCol >= texture->width || lastRow >= texture->height) return false;
+    }
+    if (b->mirrored)
+        for (int i = 0; i < count; i++) {
+            if (b->kept[i].dw == 0 || b->rows[i].twin) continue;
+            int t = b->rows[i].partner;
+            if (b->kept[t].dw == 0) continue;
+            b->moved[t].sx = b->moved[i].sx + b->rows[i].twinShift;
+            b->moved[t].sy = b->moved[i].sy;
+        }
+    // Every draw, column by column and row by row.
+    for (int i = 0; i < count; i++) {
+        const SWLayerPlan* n = &b->plans[i];
+        const SWLayerPlan* k = &b->kept[i];
+        const SWLayerPlan* m = &b->moved[i];
+        SWLayerPlan keptMoved = *k;
+        keptMoved.dx += shift;
+        SWLayerRect part, keptPart;
+        bool has = swrLayerPlanWithin(n, in, &part), keptHas = swrLayerPlanWithin(&keptMoved, in, &keptPart);
+        if (has != keptHas) return false;
+        if (!has) continue;
+        if (part.left != keptPart.left || part.right != keptPart.right || part.top != keptPart.top || part.bottom != keptPart.bottom ||
+            n->flipX != k->flipX)
+            return false;
+        for (int x = part.left; x < part.right; x++)
+            if (swrLayerTexelColumn(n, x) != swrLayerTexelColumn(m, x - shift)) return false;
+        for (int y = part.top; y < part.bottom; y++)
+            if (swrLayerTexelRow(n, y) != swrLayerTexelRow(m, y)) return false;
+    }
+    // A draw swrOverlayHold could take is not one the rows or swrLayerBatchEdgePixels make.
+    for (int i = 0; i < count; i++) if (swrLayerPlanSolid(texture, &b->plans[i])) return false;
+    *shiftOut = shift; *inOut = in;
+    return true;
+}
+
+// The pixels of the rectangle r as the planned draws make them, from what is there: layer by layer, each blends the
+// texel its plan reads for a pixel into it, as swrDrawSpriteUnpinned's translucent rows do (and swrLayerBatchPixel).
+static void swrLayerBatchEdgePixels(SWRenderer* swr, SWLayerBatch* b, int count, SWLayerRect r, uintpixel_t tintColor, int alpha)
+{
+    bool half = alpha == 128 && swrFavorSpeed;
+    uint32_t dstalpha = (uint32_t) (256 - alpha);
+    for (int i = 0; i < count; i++) {
+        SWLayerRect part;
+        const SWLayerPlan* n = &b->plans[i];
+        if (!swrLayerPlanWithin(n, r, &part)) continue;
+        const SWTexture* t = b->calls[i].texture;
+        for (int y = part.top; y < part.bottom; y++) {
+            uintpixel_t* line = &swr->mainFb[(size_t) y * swr->fbPitch];
+            const uintpixel_t* texels = t->buffer + (size_t) swrLayerTexelRow(n, y) * t->width;
+            for (int x = part.left; x < part.right; x++) {
+                uintpixel_t pixel = texels[swrLayerTexelColumn(n, x)];
+                if (!swrIsOpaque(pixel)) continue;
+                uintpixel_t tinted = tint(tintColor, pixel);
+                line[x] = half ? swrBlendHalf(line[x], tinted)
+                               : swrBlendPremultiplied(line[x], swrSpreadRedBlue(tinted) * (uint32_t) alpha, swrGreen(tinted) * (uint32_t) alpha, dstalpha);
+            }
+        }
+    }
+}
+
+// Puts down a moved set (swrLayerBatchShift): the kept set's rows, moved, and what the move brings in the ordinary
+// way. Under BS_CHECK_LAYER_BATCH the ordinary draws are made too, and the two must agree everywhere.
+static void swrLayerBatchShifted(SWRenderer* swr, SWLayerBatch* b, int count, int shift, SWLayerRect in, bool check)
+{
+    SWDirtyBuffer* d = swr->dirty;
+    uint32_t tiles[SWR_DIRTY_MAX_ROWS], before[SWR_DIRTY_MAX_ROWS];
+    uint32_t tileCount = 0, unknown = 0;
+    memset(tiles, 0, sizeof(tiles));
+    for (int i = 0; i < count; i++) {
+        const SWLayerPlan* p = &b->plans[i];
+        if (p->dw == 0) continue;
+        uint32_t mask = swrDirtyMask(p->dx, p->dx + p->dw);
+        for (int t = p->dy >> SWR_DIRTY_TILE_H_SHIFT; t <= (p->dy + p->dh - 1) >> SWR_DIRTY_TILE_H_SHIFT; t++) tiles[t] |= mask;
+    }
+    for (int r = 0; r < SWR_DIRTY_MAX_ROWS; r++) {
+        before[r] = d->rows[r] | d->baseRows[r];
+        tileCount += (uint32_t) swrBitCount(tiles[r]);
+        unknown += (uint32_t) swrBitCount(before[r] & tiles[r]);
+    }
+    if (unknown * 4 > tileCount && !check) { // as for an unmoved set: quicker the ordinary way
+        swrLayerBatchReplay(swr, b, count);
+        return;
+    }
+    uintpixel_t under = d->color, tintColor = b->calls[0].tintColor;
+    int alpha = b->calls[0].alpha;
+    size_t bytes = (size_t) b->width * b->height * sizeof(uintpixel_t);
+    uintpixel_t* was = NULL;
+    uintpixel_t* ordinary = NULL;
+    if (check) {
+        was = (uintpixel_t*) malloc(bytes);
+        ordinary = (uintpixel_t*) malloc(bytes);
+        if (was == NULL || ordinary == NULL) {
+            logError("swr: BS_CHECK_LAYER_BATCH could not allocate %zu bytes for its copies of the frame\n", 2 * bytes);
+            abort();
+        }
+        memcpy(was, swr->mainFb, bytes);
+        swrLayerBatchReplay(swr, b, count);
+        swrOverlayFlush(swr);
+        memcpy(ordinary, swr->mainFb, bytes);
+        memcpy(swr->mainFb, was, bytes);
+    }
+    // The rows read the kept rectangles from the sx and sy of b->moved.
+    for (int i = 0; i < count; i++) { SWLayerPlan p = b->plans[i]; b->plans[i] = b->moved[i]; b->moved[i] = p; }
+    swrLayerBatchDraw(swr, b, before, under, tintColor, alpha, shift, in.left, in.right, in.top, in.bottom);
+    for (int i = 0; i < count; i++) { SWLayerPlan p = b->plans[i]; b->plans[i] = b->moved[i]; b->moved[i] = p; }
+    SWLayerRect all = { swrLayerClipLeft(swr), swrLayerClipTop(swr), swrLayerClipRight(swr), swrLayerClipBottom(swr) };
+    SWLayerRect edges[4];
+    swrLayerEdges(all, in, edges);
+    for (int e = 0; e < 4; e++) swrLayerBatchEdgePixels(swr, b, count, edges[e], tintColor, alpha);
+    for (int r = 0; r < SWR_DIRTY_MAX_ROWS; r++) d->rows[r] |= tiles[r];
+    swr->uniformValid = false;
+    b->used++;
+    b->moves++;
+    if (check) {
+        for (size_t at = 0; at < bytes / sizeof(uintpixel_t); at++)
+            if (swr->mainFb[at] != ordinary[at]) {
+                logError("swr: moved layer batch (shift %d) differs from its draws at %d,%d\n", shift,
+                         (int) (at % (size_t) b->width), (int) (at / (size_t) b->width));
+                abort();
+            }
+        free(was);
+        free(ordinary);
+    }
+}
+
+// Keeps the set made ready, a mirrored one that has passed its check, to move from later.
+static void swrLayerBatchSaveHome(SWLayerBatch* b, int count, uint32_t hash)
+{
+    memcpy(b->homePlans, b->kept, (size_t) count * sizeof(b->homePlans[0]));
+    memcpy(b->homeCalls, b->calls, (size_t) count * sizeof(b->homeCalls[0]));
+    b->homeCount = count;
+    b->homeHash = hash;
+}
+
+// Makes that set ready again (the new set's plans and draws are put back after). False if it cannot be.
+static bool swrLayerBatchHome(SWRenderer* swr, SWLayerBatch* b, int count)
+{
+    int n = b->homeCount > count ? b->homeCount : count;
+    for (int i = 0; i < n; i++) {
+        SWLayerPlan p = b->plans[i]; b->plans[i] = b->homePlans[i]; b->homePlans[i] = p;
+        SWSpriteCall c = b->calls[i]; b->calls[i] = b->homeCalls[i]; b->homeCalls[i] = c;
+    }
+    bool ready = swrLayerBatchSetUp(swr, b, b->homeCount);
+    for (int i = 0; i < n; i++) {
+        SWLayerPlan p = b->plans[i]; b->plans[i] = b->homePlans[i]; b->homePlans[i] = p;
+        SWSpriteCall c = b->calls[i]; b->calls[i] = b->homeCalls[i]; b->homeCalls[i] = c;
+    }
+    if (ready) b->keptHash = b->homeHash;
+    return ready;
+}
+
 // Puts the gathered draws down: row by row when their set has passed its check, else as they were asked for.
 static NOINLINE void swrLayerBatchFlush(SWRenderer* swr)
 {
@@ -2268,10 +2599,30 @@ static NOINLINE void swrLayerBatchFlush(SWRenderer* swr)
     bool mapped = d != NULL && swr->dirtyMark == d && d->known && !swr->clearHeld && swr->baseMode == 0 &&
                   swr->fb == swr->mainFb && d->fb == swr->mainFb && swr->fbPitch == d->width &&
                   d->width == swr->mainWidth && d->height == swr->mainHeight && swr->blendMode == bm_normal;
-    if (!mapped || count < 2 || b->given || !swrLayerBatchPlan(swr, b, count) ||
-        (!swrLayerBatchSame(swr, b, count) && !swrLayerBatchSetUp(swr, b, count))) {
+    if (!mapped || count < 2 || b->given || !swrLayerBatchPlan(swr, b, count)) {
         swrLayerBatchReplay(swr, b, count);
         return;
+    }
+    if (!swrLayerBatchSame(swr, b, count)) {
+        // A set that has passed its check is made ready again. Else, if it is the kept set moved, the kept set's rows
+        // are used; or the last mirrored set's that passed (made ready again first), if it is that one moved. (A
+        // mirrored set is not moved from an unmirrored one but that one: its own rows are worth making.)
+        int shift;
+        SWLayerRect in;
+        bool mirrored = false;
+        if (b->ready && !swrLayerBatchKnown(swr, b, count, &mirrored)) {
+            bool moved = (b->mirrored || !mirrored) && swrLayerBatchShift(swr, b, count, &shift, &in);
+            if (!moved && b->homeCount != 0 && b->homeHash != b->keptHash && swrLayerBatchHome(swr, b, count))
+                moved = swrLayerBatchShift(swr, b, count, &shift, &in);
+            if (moved) {
+                swrLayerBatchShifted(swr, b, count, shift, in, check);
+                return;
+            }
+        }
+        if (!swrLayerBatchSetUp(swr, b, count)) {
+            swrLayerBatchReplay(swr, b, count);
+            return;
+        }
     }
     uint32_t before[SWR_DIRTY_MAX_ROWS];
     uint32_t unknown = 0;
@@ -2282,13 +2633,15 @@ static NOINLINE void swrLayerBatchFlush(SWRenderer* swr)
     uintpixel_t under = d->color, tintColor = b->calls[0].tintColor;
     int alpha = b->calls[0].alpha;
     uint32_t hash = swrLayerBatchHash(swr, b, count);
+    b->keptHash = hash;
     bool passed = false;
     for (int i = 0; i < b->checkedCount && !passed; i++) passed = b->checked[i] == hash;
     // Tiles something was drawn in already are worked out pixel by pixel; with many of those the draws are quicker.
     bool worth = unknown * 4 <= b->tileCount;
 
+    if (passed && b->mirrored && b->homeHash != hash) swrLayerBatchSaveHome(b, count, hash);
     if (passed && worth && !check) {
-        swrLayerBatchDraw(swr, b, before, under, tintColor, alpha);
+        swrLayerBatchDraw(swr, b, before, under, tintColor, alpha, 0, 0, b->width, 0, b->height);
         for (int r = 0; r < SWR_DIRTY_MAX_ROWS; r++) d->rows[r] |= b->tiles[r];
         swr->uniformValid = false;
         b->used++;
@@ -2322,6 +2675,7 @@ static NOINLINE void swrLayerBatchFlush(SWRenderer* swr)
             b->checked[b->checkedNext] = hash;
             b->checkedNext = (b->checkedNext + 1) % SW_LAYER_CHECKED;
             if (b->checkedCount < SW_LAYER_CHECKED) b->checkedCount++;
+            if (b->mirrored) swrLayerBatchSaveHome(b, count, hash);
         }
         if (check && worth) b->used++;
         return;
