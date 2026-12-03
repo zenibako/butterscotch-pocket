@@ -1021,6 +1021,7 @@ static void SWRenderer_drawRectangle(Renderer* renderer, float x1, float y1, flo
 {
     if (SWR_SKIPPED((SWRenderer*) renderer)) return;
     SWRenderer* swr = (SWRenderer*) renderer;
+    if (UNLIKELY(swr->layerBatchPending)) swrLayerBatchSettle(swr); // gathered layers are older than this draw, which may be held
     if (!outline && swr->blendMode == bm_normal) swrExtendFill(swr, x1, &y1, x2, &y2);
 #if PIXEL_SIZE == 16
     // Nothing comes of a rectangle this faint (alphaBlend skips it), so it is no reason to let out what is held.
@@ -1306,6 +1307,7 @@ static void SWRenderer_drawSpriteTiled(Renderer* renderer, int32_t tpagIndex,
     DataWin* dwin = renderer->dataWin;
 
     if (0 > tpagIndex || dwin->tpag.count <= (uint32_t) tpagIndex) return;
+    if (UNLIKELY(swr->layerBatchPending)) swrLayerBatchSettle(swr); // gathered layers are older than this draw, which may be held
 
     TexturePageItem* tpag = &dwin->tpag.items[tpagIndex];
     int16_t pageId = tpag->texturePageId;
@@ -1569,6 +1571,7 @@ static void SWRenderer_clearScreen(Renderer* renderer, uint32_t color, float alp
 {
     if (SWR_SKIPPED((SWRenderer*) renderer)) return;
     SWRenderer* swr = (SWRenderer*) renderer;
+    if (UNLIKELY(swr->layerBatchPending)) swrLayerBatchSettle(swr); // gathered layers are older than this draw, which may be held
     bool wholeMain = swr->fb == swr->mainFb && swr->fbPitch == swr->width &&
                      swr->width == swr->mainWidth && swr->height == swr->mainHeight;
     if (wholeMain) {
@@ -2662,6 +2665,7 @@ static bool SWRenderer_drawSpriteGrid(Renderer* renderer, int32_t spriteIndex, c
 {
     if (SWR_SKIPPED((SWRenderer*) renderer)) return true;
     SWRenderer* swr = (SWRenderer*) renderer;
+    if (UNLIKELY(swr->layerBatchPending)) swrLayerBatchSettle(swr); // gathered layers are older than this draw, which may be held
 #if PIXEL_SIZE != 16 || !defined SW_HAS_PREMUL_BLEND
     (void) swr; (void) spriteIndex; (void) subimgs; (void) cols; (void) rows; (void) x; (void) y; (void) stepX; (void) stepY;
     return false;
@@ -4346,6 +4350,7 @@ static bool SWRenderer_drawTileRun(Renderer* renderer, RoomTile** tiles, const f
 {
     if (SWR_SKIPPED((SWRenderer*) renderer)) return true;
     SWRenderer* swr = (SWRenderer*) renderer;
+    if (UNLIKELY(swr->layerBatchPending)) swrLayerBatchSettle(swr); // gathered layers are older than this draw, which may be held
     // Whatever else is held goes first; pictures already held stay, for this
     // run to join, unless a grid is held over them.
     if (swrGridHeld() && swrGrid.above) swrOverlayFlush(swr);
@@ -4423,6 +4428,7 @@ static bool SWRenderer_drawTileLayer(Renderer* renderer, Background* tileset, co
 {
     if (SWR_SKIPPED((SWRenderer*) renderer)) return true;
     SWRenderer* swr = (SWRenderer*) renderer;
+    if (UNLIKELY(swr->layerBatchPending)) swrLayerBatchSettle(swr); // gathered layers are older than this draw, which may be held
 #if PIXEL_SIZE != 16
     (void) swr; (void) tileset; (void) cells; (void) tilesX; (void) tilesY; (void) offsetX; (void) offsetY;
     return false;

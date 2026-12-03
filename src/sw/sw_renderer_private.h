@@ -179,6 +179,7 @@ typedef struct
     uint8_t* layerBatchItems;
     uint32_t layerBatchItemCount;
     struct SWLayerBatch* layerBatch;
+    bool layerBatchPending; // draws are gathered and not yet put down (see swrLayerBatchSettle)
     uint8_t* contrastItems;
     uint8_t* contrastFonts;
     uint32_t contrastItemCount, contrastFontCount;

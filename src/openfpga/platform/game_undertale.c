@@ -739,6 +739,7 @@ static bool tourForList(const char *list, const char **script, const OfJump **ju
         snprintf(g_listSets[v], sizeof(g_listSets[v]), "battlegroup=%d,border=0,mercy=0,hp=99,maxhp=99,encounter=0", ids[v]);
         snprintf(g_listNames[v], sizeof(g_listNames[v]), "battlegroup %d", ids[v]);
         snprintf(g_listTags[v], sizeof(g_listTags[v]), "b%d", ids[v]);
+        if (nj + 6 > TOUR_LIST_JUMPS) return false; /* room for a plain visit's six, or a window's first two */
         g_listJumps[nj++] = (OfJump) { base, 12, "encounter=0", NULL }; /* the Ruins room */
         g_listJumps[nj++] = (OfJump) { base + 100, -1, g_listSets[v], "obj_battleblcon" };
         if (to[v] == 0) {

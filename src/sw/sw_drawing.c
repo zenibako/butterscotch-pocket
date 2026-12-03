@@ -853,9 +853,14 @@ static NOINLINE bool swrOverlayKnownTiles(SWRenderer* swr, uintpixel_t fill, uin
     bool changes = onKnown != known;
     static int check = -1;
     if (check < 0) check = getenv("BS_CHECK_CLEAR") != NULL;
+    const int tileRowMask = (1 << SWR_DIRTY_TILE_H_SHIFT) - 1;
+    uint32_t marked = 0;
     for (int y = y0; y < y1; y++) {
         uintpixel_t* line = &swr->overlayFb[y * swr->overlayPitch];
-        uint32_t marked = d->rows[y >> SWR_DIRTY_TILE_H_SHIFT] | d->baseRows[y >> SWR_DIRTY_TILE_H_SHIFT];
+        // The marks as they stood when the overlay reached this row of tiles: a tile it changes is marked only
+        // once all its lines are done (below), so that they all take the one-colour route.
+        if (y == y0 || (y & tileRowMask) == 0)
+            marked = d->rows[y >> SWR_DIRTY_TILE_H_SHIFT] | d->baseRows[y >> SWR_DIRTY_TILE_H_SHIFT];
         // Runs of whole tiles that are all marked or all known.
         for (int x = x0; x < x1; ) {
             int tile = x >> SWR_DIRTY_TILE_W_SHIFT;
@@ -919,8 +924,8 @@ static NOINLINE bool swrOverlayKnownTiles(SWRenderer* swr, uintpixel_t fill, uin
             }
             x = runEnd;
         }
-        // Tiles that still hold the clear's colour stay unmarked.
-        if (changes) swrDirtyRowIn(swr, swr->overlayFb, y, x0, x1);
+        // Tiles that still hold the clear's colour stay unmarked; the others, after their last line here.
+        if (changes && (y == y1 - 1 || ((y + 1) & tileRowMask) == 0)) swrDirtyRowIn(swr, swr->overlayFb, y, x0, x1);
     }
     return true;
 }
@@ -1369,6 +1374,7 @@ static bool swrMirrorHold(SWRenderer* swr, const SWSpriteCall* call, int dx, int
 bool swrMirrorHoldFill(Renderer* renderer, float x1, float y1, float x2, float y2, uintpixel_t pxcolor, float alpha)
 {
     SWRenderer* swr = (SWRenderer*) renderer;
+    if (UNLIKELY(swr->layerBatchPending)) swrLayerBatchSettle(swr); // gathered layers are older than this draw, which may be held
     if (swr->mirrorLayers == 0 || swr->mirrorStage != 0 || swr->mirrorLayers >= SW_MIRROR_MAX_LAYERS) return false;
     if (swr->fb != swr->mirrorFb || swr->fbPitch != swr->mirrorPitch || swr->blendMode != bm_normal) return false;
     int alphaInt = swrIntAlpha(alpha);
@@ -1452,7 +1458,8 @@ bool swrMirrorHoldFill(Renderer* renderer, float x1, float y1, float x2, float y
 // over the layers' widths: there is nothing to build up over frames).
 // BS_NO_LAYER_BATCH=1 (desktop) turns the gathering off;
 // BS_CHECK_LAYER_BATCH=1 makes every frame both ways and stops on a
-// difference; BS_LAYER_BATCH_NO_MIRROR=1 works both halves out.
+// difference; BS_LAYER_BATCH_NO_MIRROR=1 turns the mirror shortcut off, so
+// each half is worked out on its own.
 #define SW_LAYER_MAX_CALLS 96
 #define SW_LAYER_UNIT (1 << 14)
 #define SW_LAYER_CHECKED 64   // sets of draws that have passed their check are remembered, this many
@@ -1570,6 +1577,7 @@ static void swrLayerBatchDrop(SWLayerBatch* b)
 
 void swrLayerBatchFree(SWRenderer* swr)
 {
+    swr->layerBatchPending = false;
     if (swr->layerBatch == NULL) return;
     swrLayerBatchDrop(swr->layerBatch);
     free(swr->layerBatch);
@@ -1618,12 +1626,11 @@ static bool swrLayerBatchPlan(SWRenderer* swr, SWLayerBatch* b, int count)
         if (c->dh < 0 || plan.coverage != NULL || plan.box || plan.pixels != c->texture->buffer ||
             plan.xstep <= 0 || plan.ystep <= 0 || plan.xstep > SW_LAYER_UNIT || plan.ystep > SW_LAYER_UNIT ||
             plan.dx < 0 || plan.dy < 0 || plan.dx + plan.dw > swr->mainWidth || plan.dy + plan.dh > swr->mainHeight) { ok = false; break; }
-        // The rows read buffer[row * width + sx + column] and may run past a row's end into the next, as the
-        // draw does; they must stay inside the texture's memory.
+        // The rows read buffer[row * width + sx + column], as the draw does. The draw has clipped its source to
+        // the texture by now, so every read is inside the row it names; a plan that says otherwise is not taken.
         int lastCol = plan.sx + (int) (((int32_t) (plan.dw - 1) * plan.xstep) >> 14);
         int lastRow = plan.sy + (int) (((int32_t) (plan.dh - 1) * plan.ystep) >> 14);
-        long first = (long) plan.sy * c->texture->width + plan.sx, last = (long) lastRow * c->texture->width + lastCol;
-        if (first < 0 || last >= (long) c->texture->width * c->texture->height) { ok = false; break; }
+        if (plan.sx < 0 || plan.sy < 0 || lastCol >= c->texture->width || lastRow >= c->texture->height) { ok = false; break; }
         p->dx = plan.dx; p->dy = plan.dy; p->dw = plan.dw; p->dh = plan.dh;
         p->sx = plan.sx; p->sy = plan.sy; p->xstep = plan.xstep; p->ystep = plan.ystep;
         p->flipX = plan.flipX;
@@ -2163,6 +2170,7 @@ static NOINLINE void swrLayerBatchFlush(SWRenderer* swr)
     SWLayerBatch* b = swr->layerBatch;
     int count = b->count;
     b->count = 0;
+    swr->layerBatchPending = false;
     static int check = -1;
     if (check < 0) check = getenv("BS_CHECK_LAYER_BATCH") != NULL;
 
@@ -2200,12 +2208,18 @@ static NOINLINE void swrLayerBatchFlush(SWRenderer* swr)
     // what the rows would have made of it (there, with a copy of what was in the buffer, for the marked tiles).
     bool refusedBefore = false;
     for (int i = 0; i < b->refusedCount; i++) refusedBefore = refusedBefore || b->refused[i] == hash;
-    bool compare = worth && !refusedBefore && (check || !passed);
+    // (BS_CHECK_LAYER_BATCH compares whatever was planned, also where the rows would not be worth using.)
+    bool compare = !refusedBefore && (check || (worth && !passed));
     uintpixel_t* was = NULL;
     if (compare && check) {
         size_t bytes = (size_t) b->width * b->height * sizeof(uintpixel_t);
         was = (uintpixel_t*) malloc(bytes);
-        if (was != NULL) memcpy(was, swr->mainFb, bytes);
+        if (was == NULL) {
+            // Without the copy the marked tiles would go unchecked: a check that cannot be made is a failed one.
+            logError("swr: BS_CHECK_LAYER_BATCH could not allocate %zu bytes for its copy of the frame\n", bytes);
+            abort();
+        }
+        memcpy(was, swr->mainFb, bytes);
     }
     swrLayerBatchReplay(swr, b, count);
     if (!compare) return;
@@ -2219,7 +2233,7 @@ static NOINLINE void swrLayerBatchFlush(SWRenderer* swr)
             b->checkedNext = (b->checkedNext + 1) % SW_LAYER_CHECKED;
             if (b->checkedCount < SW_LAYER_CHECKED) b->checkedCount++;
         }
-        if (check) b->used++;
+        if (check && worth) b->used++;
         return;
     }
     if (check) {
@@ -2263,7 +2277,13 @@ bool swrLayerBatchAdd(Renderer* renderer, float dx, float dy, float dw, float dh
     b->asks[b->count] = (SWLayerAsk) { dx, dy, dw, dh, texture, sx, sy, sw, sh, tintColor, alpha };
     b->calls[b->count] = call;
     b->count++;
+    swr->layerBatchPending = true;
     return true;
+}
+
+void swrLayerBatchSettle(SWRenderer* swr)
+{
+    if (swr->layerBatch != NULL && swr->layerBatch->count != 0) swrLayerBatchFlush(swr);
 }
 #else
 bool swrLayerBatchAdd(Renderer* renderer, float dx, float dy, float dw, float dh, SWTexture* texture, int sx, int sy, int sw, int sh, uint32_t tintColor, float alpha)
@@ -2272,6 +2292,7 @@ bool swrLayerBatchAdd(Renderer* renderer, float dx, float dy, float dw, float dh
     return false;
 }
 void swrLayerBatchFree(SWRenderer* swr) { (void) swr; }
+void swrLayerBatchSettle(SWRenderer* swr) { (void) swr; }
 size_t swrLayerBatchBytes(const SWRenderer* swr, uint32_t* used, uint32_t* drawn)
 {
     (void) swr;
@@ -2303,7 +2324,7 @@ void swrOverlayFlush(SWRenderer* swr)
 {
 #if defined(SW_HAS_PREMUL_BLEND) && PIXEL_SIZE == 16
     // Layers gathered for a batch are older than whatever is being drawn now.
-    if (swr->layerBatch != NULL && swr->layerBatch->count != 0) swrLayerBatchFlush(swr);
+    if (swr->layerBatchPending) swrLayerBatchSettle(swr);
 #endif
     swrTrailEnd();
 #ifdef SW_HAS_PREMUL_BLEND
@@ -2530,6 +2551,7 @@ static void swrDrawSpriteUnpinned(
     SWRenderer *swr = (SWRenderer*) renderer;
     MAYBE_UNUSED SWTexture* source = texture; // `texture` may become its half-size copy's stand-in
     SWR_PROBE_STOP(3);
+    if (UNLIKELY(swr->layerBatchPending)) swrLayerBatchSettle(swr); // gathered layers are older than this draw, which may be held
 #ifdef SW_HAS_PREMUL_BLEND
     if (swr->pipeCount != 0) swrOverlayFlush(swr);
     const SWSpriteCall asked = { dx, dy, dw, dh, texture, sx, sy, sw, sh, tintColor, alpha };
@@ -4484,6 +4506,7 @@ static bool swrFillKnownTiles(SWRenderer* swr, int x1i, int y1i, int xd, int yd,
 void swrFillRectangle(Renderer* renderer, float x1, float y1, float x2, float y2, uintpixel_t pxcolor, float alpha)
 {
     SWRenderer* swr = (SWRenderer*) renderer;
+    if (UNLIKELY(swr->layerBatchPending)) swrLayerBatchSettle(swr); // gathered layers are older than this draw, which may be held
     swrTransformPosIfNeeded(swr, &x1, &y1);
     swrTransformPosIfNeeded(swr, &x2, &y2);
 
@@ -4889,6 +4912,7 @@ void swrDrawSprite(
 )
 {
     SWRenderer *swr = (SWRenderer*) renderer;
+    if (UNLIKELY(swr->layerBatchPending)) swrLayerBatchSettle(swr); // gathered layers are older than this draw, which may be held
     
     swrTransformPosIfNeeded(swr, &dx, &dy);
     swrTransformSizeIfNeeded(swr, &dw, &dh);
@@ -5343,6 +5367,7 @@ bool swrTiledHold(SWRenderer* swr, SWTexture* texture, int sx, int sy, int sw, i
                   int firstX, int firstY, int tileW, int tileH, int countX, int countY,
                   uint32_t color, float alphaf)
 {
+    if (UNLIKELY(swr->layerBatchPending)) swrLayerBatchSettle(swr); // gathered layers are older than this draw, which may be held
 #if PIXEL_SIZE != 16 || !defined SW_HAS_PREMUL_BLEND || defined SW_DITHERED_BLENDING
     (void) swr; (void) texture; (void) sx; (void) sy; (void) sw; (void) sh; (void) firstX; (void) firstY;
     (void) tileW; (void) tileH; (void) countX; (void) countY; (void) color; (void) alphaf;
