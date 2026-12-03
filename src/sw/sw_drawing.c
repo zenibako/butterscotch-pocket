@@ -6128,7 +6128,7 @@ void swrTiledHeldWrite(SWRenderer* swr, uintpixel_t color)
 
 #if PIXEL_SIZE == 16 && !defined SW_DITHERED_BLENDING
 // Keep translated pipe and eye poses separate from stationary vine poses.
-enum { SWR_RASTER_SLOTS = 64,
+enum { SWR_RASTER_SLOTS = 64, SWR_TURNED_SLOTS = 128, SWR_RASTER_CAPACITY = 128,
        SWR_RASTER_BYTES = 192 * 1024, SWR_RASTER_BUILDS = 8,
        SWR_VINE_SLOTS = 12, SWR_VINE_BYTES = 256 * 1024,
        SWR_SPEED_VINE_SLOTS = 16, SWR_SPEED_VINE_BUILDS = 2,
@@ -6148,7 +6148,7 @@ typedef struct {
     SWRasterSpan spans[];
 } SWRotatedRaster;
 typedef struct SWRotatedRasterCache {
-    SWRotatedRaster* entries[SWR_RASTER_SLOTS];
+    SWRotatedRaster* entries[SWR_RASTER_CAPACITY];
     size_t bytes;
     uint32_t frame;
     int first, count, builds;
@@ -6179,7 +6179,7 @@ static void swrDropRotatedRaster(SWRotatedRasterCache* cache)
     cache->bytes -= entry->bytes;
     swrRotatedRasterBytes -= entry->bytes;
     free(entry);
-    cache->first = (cache->first + 1) % SWR_RASTER_SLOTS;
+    cache->first = (cache->first + 1) % SWR_RASTER_CAPACITY;
     cache->count--;
 }
 
@@ -6263,7 +6263,7 @@ static SWRotatedRaster* swrBuildRotatedRaster(SWRenderer* swr, SWRotatedRasterCa
                 offset += length;
             }
         }
-        cache->entries[(cache->first + cache->count++) % SWR_RASTER_SLOTS] = entry;
+        cache->entries[(cache->first + cache->count++) % SWR_RASTER_CAPACITY] = entry;
         cache->bytes += bytes;
         swrRotatedRasterBytes += bytes;
     }
@@ -6272,7 +6272,7 @@ static SWRotatedRaster* swrBuildRotatedRaster(SWRenderer* swr, SWRotatedRasterCa
 }
 
 static SWRasterPath swrDrawRotatedRaster(SWRenderer* swr, SWTexture* texture, int x, int y,
-                                         const SWRasterKey* key, bool stationary, bool speedVine,
+                                         const SWRasterKey* key, bool stationary, bool speedVine, bool turned,
                                          uintpixel_t replayTint)
 {
     if (x < -4096 || x > 4096 || y < -4096 || y > 4096 || !isfinite(key->angle)) return SWR_RASTER_OTHER;
@@ -6297,7 +6297,7 @@ static SWRasterPath swrDrawRotatedRaster(SWRenderer* swr, SWTexture* texture, in
     }
     const SWRotatedRaster* entry = NULL;
     for (int i = 0; i < cache->count; ++i) {
-        const SWRotatedRaster* have = cache->entries[(cache->first + i) % SWR_RASTER_SLOTS];
+        const SWRotatedRaster* have = cache->entries[(cache->first + i) % SWR_RASTER_CAPACITY];
         if (memcmp(&have->key.angle, &key->angle, sizeof(key->angle)) == 0 &&
             memcmp(&have->key, key, sizeof(*key)) == 0) {
             entry = have;
@@ -6317,7 +6317,7 @@ static SWRasterPath swrDrawRotatedRaster(SWRenderer* swr, SWTexture* texture, in
         int radius = stationary ? 0 : swrCeiling(fmaxf(key->px, w - key->px) + fmaxf(key->py, h - key->py)) + 2;
         if (radius > 64) return SWR_RASTER_OTHER;
         cache->builds++;
-        int slots = speedVine ? SWR_SPEED_VINE_SLOTS : stationary ? SWR_VINE_SLOTS : SWR_RASTER_SLOTS;
+        int slots = speedVine ? SWR_SPEED_VINE_SLOTS : stationary ? SWR_VINE_SLOTS : turned ? SWR_TURNED_SLOTS : SWR_RASTER_SLOTS;
         size_t limit = stationary ? SWR_VINE_BYTES : eye ? SWR_EYE_BYTES : SWR_RASTER_BYTES;
         entry = swrBuildRotatedRaster(swr, cache, texture, key, radius, stationary, speedVine, slots, limit);
         if (entry == NULL) return SWR_RASTER_OTHER;
@@ -6881,6 +6881,48 @@ bool swrDrawFloweyStalkHalf(Renderer* renderer, SWTexture* texture, float dx, fl
 #endif
 }
 
+#if PIXEL_SIZE == 16 && !defined SW_DITHERED_BLENDING
+// BS_NO_TURNED_RASTERS=1 (desktop) draws small turned sprites the ordinary way every time.
+static bool swrTurnedRastersOn(void)
+{
+    static int off = -1;
+    if (off < 0) off = getenv("BS_NO_TURNED_RASTERS") != NULL;
+    return !off;
+}
+
+// BS_CHECK_TURNED_RASTERS=1 (desktop): every small turned sprite put down from a kept raster is also drawn the
+// ordinary way, and the two must be the same pixel for pixel. A copy of the buffer from before, or NULL.
+static uintpixel_t* swrTurnedCheckBegin(SWRenderer* swr)
+{
+    static int check = -1;
+    if (check < 0) check = getenv("BS_CHECK_TURNED_RASTERS") != NULL;
+    if (!check || swr->fb != swr->mainFb || swr->fbPitch != swr->mainWidth) return NULL;
+    size_t bytes = (size_t) swr->mainWidth * swr->mainHeight * sizeof(uintpixel_t);
+    uintpixel_t* copy = (uintpixel_t*) malloc(bytes);
+    if (copy == NULL) { logError("swr: BS_CHECK_TURNED_RASTERS could not allocate %zu bytes\n", bytes); abort(); }
+    memcpy(copy, swr->fb, bytes);
+    return copy;
+}
+
+static void swrTurnedCheckEnd(SWRenderer* swr, uintpixel_t* before, int x, int y, int w, int h, SWTexture* texture,
+                              int sx, int sy, int sw, int sh, uintpixel_t packed, int opacity, float angleDeg, float pivotX, float pivotY)
+{
+    size_t count = (size_t) swr->mainWidth * swr->mainHeight;
+    uintpixel_t* kept = (uintpixel_t*) malloc(count * sizeof(uintpixel_t));
+    if (kept == NULL) { logError("swr: BS_CHECK_TURNED_RASTERS could not allocate its copy\n"); abort(); }
+    memcpy(kept, swr->fb, count * sizeof(uintpixel_t));
+    memcpy(swr->fb, before, count * sizeof(uintpixel_t));
+    swrDrawSpriteRotatedInternal(&swr->base, x, y, w, h, texture, sx, sy, sw, sh, packed, opacity, angleDeg, pivotX, pivotY, NULL, false);
+    for (size_t at = 0; at < count; at++)
+        if (kept[at] != swr->fb[at]) {
+            logError("swr: turned raster differs from its draw at %d,%d (%dx%d at %d,%d, angle %g, pivot %g,%g)\n",
+                     (int) (at % (size_t) swr->mainWidth), (int) (at / (size_t) swr->mainWidth), w, h, x, y, angleDeg, pivotX, pivotY);
+            abort();
+        }
+    free(kept);
+}
+#endif
+
 void swrDrawSpriteRotated(
     Renderer* renderer, float dx, float dy, float dw, float dh,
     SWTexture* texture, int sx, int sy, int sw, int sh,
@@ -6918,7 +6960,11 @@ void swrDrawSpriteRotated(
     // handle the fully extended vine in the same way as the growing strike.
     bool coarseVine = vine && floweyGrowth && swrFloweyVineBlockTarget(swr) &&
                       fabsf(swrSpriteRotation(swr, angleDeg).sine) >= 0.7f;
-    if ((pipe || (vine && !coarseVine) || eye) && texture->immutable &&
+    // Any other small opaque sprite turned by a whole number of degrees: a spinning bullet (Asriel's stars,
+    // spr_regstar, turn in steps of four degrees) shows the same few pictures over and over.
+    bool turned = !pipe && !vine && !eye && sw <= 64 && sh <= 64 && w != 0 && h != 0 && w >= -64 && w <= 64 && h >= -64 && h <= 64 &&
+                  isfinite(angleDeg) && angleDeg == floorf(angleDeg) && angleDeg > -4096.0f && angleDeg < 4096.0f && swrTurnedRastersOn();
+    if ((pipe || (vine && !coarseVine) || eye || turned) && texture->immutable &&
         sx >= 0 && sy >= 0 && sx <= texture->width - sw && sy <= texture->height - sh &&
         swr->blendMode == bm_normal && opacity > 253) {
         SWRasterKey key = { .sx = sx, .sy = sy, .sw = sw, .sh = sh, .dw = w, .dh = h, .angle = angleDeg,
@@ -6932,11 +6978,17 @@ void swrDrawSpriteRotated(
         // The fully extended Speed vine briefly changes tint without changing
         // its texture samples. Store them once and tint the covered pixels.
         if (speedVine) key.tint = swrConvertPixel(0xffffff);
-        SWRasterPath path = swrDrawRotatedRaster(swr, texture, x, y, &key, vine, speedVine,
+        uintpixel_t* before = turned ? swrTurnedCheckBegin(swr) : NULL;
+        SWRasterPath path = swrDrawRotatedRaster(swr, texture, x, y, &key, vine, speedVine, turned,
                                                speedVine ? packed : swrConvertPixel(0xffffff));
 #ifdef SW_DRAW_PROFILE
         if (pipe && swrCallNotes && swrDrawTimed) swrLastPipeRasterPath = path;
 #endif
+        if (before != NULL) {
+            if (path == SWR_RASTER_WARM || path == SWR_RASTER_BUILT)
+                swrTurnedCheckEnd(swr, before, x, y, w, h, texture, sx, sy, sw, sh, packed, opacity, angleDeg, pivotX, pivotY);
+            free(before);
+        }
         if (path == SWR_RASTER_WARM || path == SWR_RASTER_BUILT) return;
     }
 #else
