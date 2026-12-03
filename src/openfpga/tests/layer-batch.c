@@ -169,6 +169,11 @@ static unsigned long checkNarrowPort(void)
 
 int main(void)
 {
+    // The cases count on the batch's ordinary behaviour, whatever the shell has exported: gathering on, the mirror
+    // shortcut on, and a set compared on its first frame only (BS_CHECK_LAYER_BATCH also counts every later one).
+    unsetenv("BS_NO_LAYER_BATCH");
+    unsetenv("BS_CHECK_LAYER_BATCH");
+    unsetenv("BS_LAYER_BATCH_NO_MIRROR");
     static uintpixel_t expected[PIXELS], actual[PIXELS];
     unsigned long checks = 0;
     int failed = 0;
