@@ -2237,7 +2237,8 @@ static bool swrLayerBatchAgrees(const SWRenderer* swr, SWLayerBatch* b, const ui
         for (int x = 0; x < width; x++) {
             int source = x;
             bool live = swrLayerBatchZoneLive(b, b->zoneAt[x]);
-            if (!live && b->mirrored && b->mirror - 1 - x >= 0 && b->mirror - 1 - x < width) {
+            // (The image reaches only as far as the draws were clipped, as swrLayerBatchSpans has it.)
+            if (!live && b->mirrored && x >= b->clipLeft && x < b->clipRight && b->mirror - 1 - x >= 0 && b->mirror - 1 - x < width) {
                 source = b->mirror - 1 - x;
                 live = swrLayerBatchZoneLive(b, b->zoneAt[source]);
             }
