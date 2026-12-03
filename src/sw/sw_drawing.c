@@ -2138,24 +2138,49 @@ static bool swrLayerBatchAgrees(const SWRenderer* swr, SWLayerBatch* b, const ui
                                 uintpixel_t under, uintpixel_t tintColor, int alpha, int* atX, int* atY)
 {
     bool half = alpha == 128 && swrFavorSpeed;
+    int width = b->width, words = (width + 31) / 32;
+    uint32_t covered[(SWR_DIRTY_MAX_W + 31) / 32]; // the columns the layers have on the row, a bit each
+    memset(covered, 0, sizeof(covered));
     swrLayerBatchBegin(b, under);
     for (int y = b->y0; y < b->y1; y++) {
-        swrLayerBatchRow(b, y, under, tintColor, alpha, half);
+        if (swrLayerBatchRow(b, y, under, tintColor, alpha, half)) {
+            swrLayerBatchSpans(b);
+            memset(covered, 0, sizeof(covered));
+            for (int span = 0; span < b->spanCount; span++)
+                for (int x = b->spanFrom[span]; x < b->spanTo[span]; x++) covered[x >> 5] |= 1u << (x & 31);
+        }
         const uintpixel_t* line = &swr->mainFb[(size_t) y * swr->fbPitch];
         uint32_t marked = before[y >> SWR_DIRTY_TILE_H_SHIFT];
+        if (marked == 0) {
+            // Nothing was drawn in the row's tiles before: the layers' stretches are the row worked out, a stretch
+            // at a time, and every other column is as it was. (A row that fails is gone over again below.)
+            bool same = true;
+            for (int span = 0; span < b->spanCount && same; span++) {
+                int first = b->spanFrom[span], last = b->spanTo[span];
+                const uintpixel_t* row = b->spanSide[span] ? b->outMirror : b->out;
+                same = memcmp(line + first, row + first, (size_t) (last - first) * sizeof(uintpixel_t)) == 0;
+            }
+            for (int w = 0; w < words && same; w++) {
+                uint32_t bits = ~covered[w];
+                if (w == words - 1 && (width & 31) != 0) bits &= (1u << (width & 31)) - 1u;
+                for (int x = w << 5; bits != 0 && same; bits >>= 1, x++)
+                    if ((bits & 1u) && line[x] != under) same = false;
+            }
+            if (same) continue;
+        }
         // Every column of the row: the layers' own from the row worked out (or, for a mirrored set's other half,
         // from the column it mirrors), the rest as they were.
-        for (int x = 0; x < b->width; x++) {
+        for (int x = 0; x < width; x++) {
             int source = x;
             bool live = swrLayerBatchZoneLive(b, b->zoneAt[x]);
-            if (!live && b->mirrored && b->mirror - 1 - x >= 0 && b->mirror - 1 - x < b->width) {
+            if (!live && b->mirrored && b->mirror - 1 - x >= 0 && b->mirror - 1 - x < width) {
                 source = b->mirror - 1 - x;
                 live = swrLayerBatchZoneLive(b, b->zoneAt[source]);
             }
             uintpixel_t expected;
             if (!((marked >> (x >> SWR_DIRTY_TILE_W_SHIFT)) & 1u)) expected = live ? b->out[source] : under;
             else if (was != NULL) {
-                uintpixel_t old = was[(size_t) y * b->width + x];
+                uintpixel_t old = was[(size_t) y * width + x];
                 expected = live ? swrLayerBatchPixel(b, source, old, tintColor, alpha, half) : old;
             } else continue;
             if (line[x] != expected) { *atX = x; *atY = y; return false; }
