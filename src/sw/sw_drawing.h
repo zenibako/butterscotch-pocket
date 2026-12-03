@@ -55,6 +55,15 @@ void swrFillRectangleColor(Renderer* renderer, float x1, float y1, float x2, flo
 // Draws whatever solid overlay swrDrawSprite is holding back. Anything else
 // that reads or writes pixels, or changes where they go, must call this first.
 void swrOverlayFlush(SWRenderer* swr);
+// Layer batches (sw_drawing.c): swrDrawSprite's arguments; true if the draw was taken and will be put down later.
+bool swrLayerBatchAdd(Renderer* renderer, float dx, float dy, float dw, float dh, SWTexture* texture, int sx, int sy, int sw, int sh, uint32_t tintColor, float alpha);
+void swrLayerBatchFree(SWRenderer* swr);
+// Puts down the draws gathered so far, which are older than whatever comes next. swrOverlayFlush does it for a
+// draw that writes; a draw that may be held back instead of written (a plain sprite, a rectangle, tiles, a
+// clear) has to do it first, or the gathered draws would later go down over it.
+void swrLayerBatchSettle(SWRenderer* swr);
+// What the kept tables take, in bytes (0 when none are kept), and how often they stood in for the draws.
+size_t swrLayerBatchBytes(const SWRenderer* swr, uint32_t* used, uint32_t* drawn);
 // Ends a sprite trail being thinned with speed favoured (see swrDrawSprite).
 void swrTrailEnd(void);
 // Draws the tile pictures being held (sw_renderer.c); NULL for whichever renderer holds them.

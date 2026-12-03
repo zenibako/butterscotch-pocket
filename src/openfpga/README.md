@@ -118,6 +118,7 @@ make solid-fill-fixture      # builds exact RGB555 fill/blending and boundary ch
 make bench-scene-fixture     # builds asset-free benchmark room/live-object checks
 make spatial-grid-fixture    # builds asset-free grid recovery/update checks
 make layer-lookup-fixture    # checks layer lookup order, mutation and repeated work
+make layer-batch-fixture     # checks that gathered layer-batch parts stay under whatever is drawn after them
 make vm-call-args-fixture    # checks argument bounds, ownership and nested calls
 make call-later-fixture WADS="16 17" # checks deferred script/method/builtin callback context
 make physics-contact-fixture WADS="16 17" # checks collision callback self/other and inheritance
@@ -748,7 +749,19 @@ the tour's options, `--bench-battles-list 4,81,101` makes it visit up to seven
 other battles (`global.battlegroup` values) the same way, for example
 `--bench-battles --bench-battles-list 4,81,101`, and likewise with
 `--bench-battles-smooth` or `--bench-battles-live`; on its own it starts nothing.
-The tour's own six replay the tour exactly. `--bench-battles-live` runs it
+The tour's own six replay the tour exactly. An entry of the list may name a
+window of its visit in frames, `47:562-664`: that battle is kept going to the
+window's end (Z every 40 frames, HP topped up) and reports the window as its
+own section (`b47`), with the visit before it as `s47`. A report has nine
+sections: one for the boot, one for each plain entry, two for each entry with
+a window, and one more for what follows the list when its last entry has a
+window; a list that needs more is refused. Three windows and one plain entry
+fit; `47,92,47:562-664,92:309-509,255:1000-1300` needs ten. It reaches turns the 600 frames end before, for example
+`--bench-battles --bench-battles-list 47:562-664,92:309-509,255:1000-1300`:
+Undyne's first green-soul attack (the plain visit wins the battle first),
+Undyne the Undying's, and Asriel's background once it has faded in.
+`101:585-744` is Asgore's fire helix and `256:321-493` Asriel's ultima bullets.
+A list without windows is unchanged. `--bench-battles-live` runs it
 in Speed with the limiter and adaptive draw skipping on, and reports as
 `--bench-flowey-live` does (see below); `--bench-bullet-hell-live` does the same
 for the bullet-hell tour.

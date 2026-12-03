@@ -1,0 +1,138 @@
+/* Layer batches keep their place in the drawing order. Translucent parts are
+ * gathered (swrLayerBatchAdd) instead of drawn; whatever is drawn after them
+ * must end up over them, also when that later draw is one the renderer holds
+ * back itself (a solid overlay, a thinned trail stamp, a clear, a mirrored
+ * layer). Each scenario draws the same things twice into a small buffer, the
+ * parts gathered and the parts drawn where they stand, and compares every
+ * pixel. No game data. */
+#include "sw/sw_drawing.c"
+#include <stdio.h>
+
+enum { WIDTH = 48, HEIGHT = 32, PIXELS = WIDTH * HEIGHT };
+enum { PLAIN_SPRITE, SOLID_OVERLAY, FADED_OVERLAY, TWO_OVERLAYS, OPAQUE_SCREEN, FADED_RECTANGLE, TRAIL_STAMPS, FLIPPED_PAIR,
+       ANOTHER_TINT, SCENARIO_COUNT };
+static const char* const scenarioNames[SCENARIO_COUNT] = {
+    "a plain opaque sprite", "a solid opaque overlay", "a solid translucent overlay", "two overlays on one area",
+    "an opaque rectangle over the screen", "a translucent rectangle", "trail stamps with speed favoured", "a flipped pair",
+    "a part with another tint",
+};
+
+static SWTexture* picture(void)
+{
+    // A few colours in blocks, with holes: what a layered backdrop is cut from.
+    static const uintpixel_t colors[] = { 0xfc00, 0x83e0, 0x801f, 0, 0xffff, 0xfc1f };
+    SWTexture* texture = swrCreateTextureEx(NULL, 24, 16, false);
+    texture->immutable = true;
+    for (int y = 0; y < 16; y++)
+        for (int x = 0; x < 24; x++)
+            texture->buffer[y * 24 + x] = colors[((x / 3) + 2 * (y / 4)) % 6];
+    return texture;
+}
+
+static SWTexture* solid(uintpixel_t color)
+{
+    SWTexture* texture = swrCreateTextureEx(NULL, 8, 8, false);
+    texture->immutable = true;
+    for (int i = 0; i < 64; i++) texture->buffer[i] = color;
+    return texture;
+}
+
+static void part(SWRenderer* swr, bool gather, float dx, float dy, float dw, float dh, SWTexture* texture, int sx, int sy, int sw, int sh,
+                 uint32_t color, float alpha)
+{
+    // As SWRenderer_drawSpritePart: a gathered part settles nothing; one drawn where it stands settles what is held first.
+    if (gather && swrLayerBatchAdd(&swr->base, dx, dy, dw, dh, texture, sx, sy, sw, sh, color, alpha)) return;
+    if (gather) { fprintf(stderr, "FAIL: a part was not gathered\n"); exit(1); }
+    swrOverlayFlush(swr);
+    swrDrawSprite(&swr->base, dx, dy, dw, dh, texture, sx, sy, sw, sh, color, alpha);
+}
+
+static void sprite(SWRenderer* swr, float dx, float dy, float dw, float dh, SWTexture* texture, int sx, int sy, int sw, int sh,
+                   uint32_t color, float alpha)
+{
+    // As SWRenderer_drawSprite's plain branch.
+    swr->overlayMergeAllowed = true;
+    swrDrawSprite(&swr->base, dx, dy, dw, dh, texture, sx, sy, sw, sh, color, alpha);
+    swr->overlayMergeAllowed = false;
+}
+
+static void draw(int scenario, bool gather, uintpixel_t* fb)
+{
+    SWTexture* layers = picture();
+    SWTexture* red = solid(0xfc00);
+    SWTexture* white = solid(0xffff);
+    for (int i = 0; i < PIXELS; i++) fb[i] = 0x8000;
+    SWRenderer swr = {0};
+    swr.fb = swr.mainFb = fb;
+    swr.fbPitch = swr.width = swr.mainWidth = WIDTH;
+    swr.height = swr.mainHeight = HEIGHT;
+    swr.portW = swr.maxX = WIDTH;
+    swr.portH = swr.maxY = HEIGHT;
+    swr.scaleX = swr.scaleY = 1.0f;
+    swr.blendMode = bm_normal;
+    bool speed = swrFavorSpeed;
+    swrFavorSpeed = scenario == TRAIL_STAMPS;
+
+    // Three layers of one picture, one tint and alpha, enlarged 1, 2 and 3 times and overlapping.
+    part(&swr, gather, 4, 2, 20, 12, layers, 2, 1, 20, 12, 0x80c0ff, 0.5f);
+    part(&swr, gather, 10, 4, 32, 24, layers, 0, 2, 16, 12, 0x80c0ff, 0.5f);
+    part(&swr, gather, 0, 8, 45, 24, layers, 5, 4, 15, 8, 0x80c0ff, 0.5f);
+    if (gather && (swr.layerBatch == NULL || swr.layerBatch->count != 3)) { fprintf(stderr, "FAIL: three parts were not held\n"); exit(1); }
+
+    switch (scenario) {
+        case PLAIN_SPRITE: sprite(&swr, 6, 5, 24, 16, layers, 0, 0, 24, 16, 0xffffff, 1.0f); break;
+        case SOLID_OVERLAY: sprite(&swr, 8, 6, 30, 20, red, 0, 0, 8, 8, 0xffffff, 1.0f); break;
+        case FADED_OVERLAY: sprite(&swr, 0, 0, WIDTH, HEIGHT, white, 0, 0, 8, 8, 0x000000, 0.51f); break;
+        case TWO_OVERLAYS:
+            sprite(&swr, 0, 0, WIDTH, HEIGHT, white, 0, 0, 8, 8, 0x000000, 0.25f);
+            sprite(&swr, 0, 0, WIDTH, HEIGHT, white, 0, 0, 8, 8, 0x000000, 0.25f);
+            break;
+        case OPAQUE_SCREEN: swrFillRectangle(&swr.base, 0, 0, WIDTH, HEIGHT, 0x83e0, 1.0f); break;
+        case FADED_RECTANGLE: swrFillRectangle(&swr.base, 3, 3, 40, 28, 0xfc1f, 0.4f); break;
+        case TRAIL_STAMPS:
+            for (int i = 0; i < 4; i++) sprite(&swr, 6 + i, 5, 24, 16, layers, 0, 0, 24, 16, 0xffffff, 0.3f);
+            break;
+        case FLIPPED_PAIR:
+            sprite(&swr, 2, 4, 20, 16, layers, 0, 0, 20, 16, 0xffffff, 0.6f);
+            sprite(&swr, 46, 4, -20, 16, layers, 0, 0, 20, 16, 0xffffff, 0.6f);
+            break;
+        case ANOTHER_TINT:
+            // Ends the batch from inside swrLayerBatchAdd and begins the next.
+            part(&swr, gather, 12, 0, 30, 30, layers, 0, 0, 10, 10, 0xff4040, 0.5f);
+            part(&swr, gather, 0, 0, 30, 30, layers, 0, 0, 10, 10, 0xff4040, 0.5f);
+            break;
+    }
+    swrOverlayFlush(&swr);
+    if (swr.layerBatch != NULL && swr.layerBatch->count != 0) { fprintf(stderr, "FAIL: parts still held after the flush\n"); exit(1); }
+    swrFavorSpeed = speed;
+    swrLayerBatchFree(&swr);
+    swrFreeTexture(layers);
+    swrFreeTexture(red);
+    swrFreeTexture(white);
+}
+
+int main(void)
+{
+    static uintpixel_t expected[PIXELS], actual[PIXELS];
+    unsigned long checks = 0;
+    int failed = 0;
+    for (int scenario = 0; scenario < SCENARIO_COUNT; scenario++) {
+        draw(scenario, false, expected);
+        draw(scenario, true, actual);
+        for (int i = 0; i < PIXELS; i++) {
+            if (actual[i] == expected[i]) continue;
+            fprintf(stderr, "FAIL: %s after gathered parts: pixel %d,%d is %04x, %04x when the parts are drawn where they stand\n",
+                    scenarioNames[scenario], i % WIDTH, i / WIDTH, (unsigned) actual[i], (unsigned) expected[i]);
+            failed++;
+            break;
+        }
+        // The later draw is over the parts, not under them and not alone.
+        int changed = 0;
+        for (int i = 0; i < PIXELS; i++) changed += expected[i] != 0x8000;
+        if (changed == 0) { fprintf(stderr, "FAIL: %s drew nothing\n", scenarioNames[scenario]); return 1; }
+        checks += PIXELS;
+    }
+    if (failed != 0) return 1;
+    printf("PASS: %lu pixels, %d later draws over gathered layers\n", checks, SCENARIO_COUNT);
+    return 0;
+}
