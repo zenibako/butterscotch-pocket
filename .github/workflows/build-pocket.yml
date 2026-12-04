@@ -174,7 +174,7 @@ jobs:
             PC_EXTRA_CFLAGS="-g -O1 -fno-omit-frame-pointer -fsanitize=address,undefined -fno-sanitize=alignment"
           ./bs_pc_callbacks_physics_contact_fixture
 
-      - name: Check clipped sprite pixels, solid fills and texture bounds
+      - name: Check clipped sprite pixels and texture bounds
         working-directory: butterscotch/src/openfpga
         env:
           ASAN_OPTIONS: detect_leaks=0
