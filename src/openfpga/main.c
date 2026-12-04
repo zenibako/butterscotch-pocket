@@ -215,13 +215,14 @@ int main(int argc, char **argv) {
         if (strcmp(argv[i], "--draw-every") == 0 && i + 1 < argc) ofPlatformSetForcedSkip(atoi(argv[++i]));
     }
 
+    /* Before the loading screen, which draws at the starting aspect ratio. */
+    if (aspectArg >= 0) ofPlatformSetFullScreen(aspectArg == 1);
+    else if (benchmark) ofPlatformSetFullScreen(false);
 #ifndef OF_PC
     if (!verboseLoad) ofLoadingBegin();
 #else
     (void) verboseLoad;
 #endif
-    if (aspectArg >= 0) ofPlatformSetFullScreen(aspectArg == 1);
-    else if (benchmark) ofPlatformSetFullScreen(false);
     ofDiagCheckFile(OF_DATA_WIN_NAME);
 #ifndef OF_PC
     ofLoadingPlan(OF_DATA_WIN_NAME);

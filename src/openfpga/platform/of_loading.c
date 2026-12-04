@@ -452,11 +452,12 @@ static uint32_t total(void) {
 
 static void present(void) {
     bool fresh = false;
-    uint16_t *fb = ofPlatformLoadingSurface(&fresh);
+    int height = OF_LOADING_HEIGHT;
+    uint16_t *fb = ofPlatformLoadingSurface(&fresh, &height);
     if (fb == NULL) return;
-    if (fresh) for (int i = 0; i < OF_LOADING_WIDTH * OF_LOADING_HEIGHT; i++) fb[i] = OF_BLACK;
+    if (fresh) for (int i = 0; i < OF_LOADING_WIDTH * height; i++) fb[i] = OF_BLACK;
     uint16_t fill = ofGame.loadingFill != 0 ? ofGame.loadingFill : OF_WHITE;
-    ofLoadingDrawBar(fb, OF_LOADING_WIDTH, OF_LOADING_HEIGHT, g_permille, fill, OF_TRACK);
+    ofLoadingDrawBar(fb, OF_LOADING_WIDTH, height, g_permille, fill, OF_TRACK);
     ofPlatformLoadingFlip();
 }
 
@@ -632,7 +633,8 @@ void ofLoadingFail(const char *why, bool logSaved) {
     }
     for (;;) {
         bool fresh = false;
-        uint16_t *fb = ofPlatformLoadingSurface(&fresh);
+        int height = OF_LOADING_HEIGHT;
+        uint16_t *fb = ofPlatformLoadingSurface(&fresh, &height);
         if (fb == NULL) {
             /* The caller falls back to the text terminal: say it there. */
             ofLoadingEnd();
@@ -640,7 +642,7 @@ void ofLoadingFail(const char *why, bool logSaved) {
             if (error.detail != NULL && error.detail[0] != '\0') ofLogPrint("%s\n", error.detail);
             return;
         }
-        ofLoadingDrawError(fb, OF_LOADING_WIDTH, OF_LOADING_HEIGHT, &error, g_permille);
+        ofLoadingDrawError(fb, OF_LOADING_WIDTH, height, &error, g_permille);
         ofPlatformLoadingFlip();
 #ifdef OF_PC
         return;
