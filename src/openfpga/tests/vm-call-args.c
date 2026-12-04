@@ -257,6 +257,8 @@ int main(void) {
     f->vm.nativeCode = f->nativeCodes;
     f->vm.nativeScript = f->nativeScripts;
     f->vm.funcCallCache = f->cache; f->vm.codeLocalsSlotMaps = f->locals;
+    f->vm.localsStack = calloc(VM_LOCALS_STACK_SIZE, sizeof(RValue)); /* VM_create's locals arena */
+    assert(f->vm.localsStack != NULL);
     f->data.gen8.wadVersion = FIXTURE_WAD;
     f->data.bytecodeBuffer = (uint8_t *)f->words;
     f->data.code.count = CODES; f->data.code.entries = f->codes;
@@ -319,6 +321,8 @@ int main(void) {
     }
     for (int i = 0; i < CODES; ++i) IntIntHashMap_free(&f->locals[i]);
     Instance_free(f->self); Instance_free(f->eventSelf);
+    assert(f->vm.localsTop == 0);
+    free(f->vm.localsStack);
     printf("PASS: VM call arguments WAD%d, %u cases, %u checked calls and nested events\n", FIXTURE_WAD, cases, f->checks);
     free(f);
     return 0;
