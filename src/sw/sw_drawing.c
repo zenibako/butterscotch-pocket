@@ -2245,7 +2245,7 @@ static void swrLayerBatchDraw(SWRenderer* swr, SWLayerBatch* b, const uint32_t* 
     for (int y = b->y0; y < b->y1; y++) {
         if (swrLayerBatchRow(b, y, under, tintColor, alpha, half)) swrLayerBatchSpans(b);
         if (y < top || y >= bottom) continue;
-        uintpixel_t* line = &swr->mainFb[(size_t) y * swr->fbPitch] + shift; // line[x] is the screen's column x + shift
+        uintpixel_t* line = &swr->mainFb[(size_t) y * swr->fbPitch]; // the rows' column x is line[x + shift]
         uint32_t marked = before[y >> SWR_DIRTY_TILE_H_SHIFT];
         for (int span = 0; span < b->spanCount; span++) {
             // Tile by tile where a tile is marked, else in one piece.
@@ -2255,7 +2255,7 @@ static void swrLayerBatchDraw(SWRenderer* swr, SWLayerBatch* b, const uint32_t* 
             if (last <= first) continue;
             const uintpixel_t* row = side ? b->outMirror : b->out;
             if (marked == 0) {
-                memcpy(line + first, row + first, (size_t) (last - first) * sizeof(uintpixel_t));
+                memcpy(line + first + shift, row + first, (size_t) (last - first) * sizeof(uintpixel_t));
                 continue;
             }
             for (int x = first; x < last; ) {
@@ -2264,11 +2264,11 @@ static void swrLayerBatchDraw(SWRenderer* swr, SWLayerBatch* b, const uint32_t* 
                 if ((marked >> tile) & 1u) {
                     if (end > last) end = last;
                     for (int at = x; at < end; at++)
-                        line[at] = swrLayerBatchPixel(b, side ? b->mirror - 1 - at : at, line[at], tintColor, alpha, half);
+                        line[at + shift] = swrLayerBatchPixel(b, side ? b->mirror - 1 - at : at, line[at + shift], tintColor, alpha, half);
                 } else {
                     while (end < last && !((marked >> ((end + shift) >> SWR_DIRTY_TILE_W_SHIFT)) & 1u)) end += 1 << SWR_DIRTY_TILE_W_SHIFT;
                     if (end > last) end = last;
-                    memcpy(line + x, row + x, (size_t) (end - x) * sizeof(uintpixel_t));
+                    memcpy(line + x + shift, row + x, (size_t) (end - x) * sizeof(uintpixel_t));
                 }
                 x = end;
             }
