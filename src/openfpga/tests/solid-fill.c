@@ -110,6 +110,8 @@ static void checkFloweyStalkHalf(void)
     const uintpixel_t colors[] = { 0xfc00, 0x83e0, 0x801f };
     SWTexture* texture = swrCreateTextureEx(NULL, TEX_WIDTH, TEX_HEIGHT, false);
     texture->immutable = true;
+    // A loaded item sets its half-size phase from where its art starts inside the border (#61): here, 1 each way.
+    texture->halfPhaseX = texture->halfPhaseY = 1;
     for (int y = 1; y < 5; ++y)
         for (int x = 1; x < 7; ++x)
             texture->buffer[y * TEX_WIDTH + x] = colors[(x - 1) / 2];

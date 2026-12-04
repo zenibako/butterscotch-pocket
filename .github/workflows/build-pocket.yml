@@ -174,7 +174,7 @@ jobs:
             PC_EXTRA_CFLAGS="-g -O1 -fno-omit-frame-pointer -fsanitize=address,undefined -fno-sanitize=alignment"
           ./bs_pc_callbacks_physics_contact_fixture
 
-      - name: Check clipped sprite pixels and texture bounds
+      - name: Check clipped sprite pixels, solid fills and texture bounds
         working-directory: butterscotch/src/openfpga
         env:
           ASAN_OPTIONS: detect_leaks=0
@@ -184,6 +184,10 @@ jobs:
             PC_OBJ_DIR="$PWD/out/.obj/sanitized-undertale" \
             PC_EXTRA_CFLAGS="-g -O1 -fno-omit-frame-pointer -fsanitize=address,undefined -fno-sanitize=alignment"
           ./bs_pc_clipping_sprite_clipping_fixture
+          make solid-fill-fixture WADS="16 17" PC_BIN=bs_pc_clipping \
+            PC_OBJ_DIR="$PWD/out/.obj/sanitized-undertale" \
+            PC_EXTRA_CFLAGS="-g -O1 -fno-omit-frame-pointer -fsanitize=address,undefined -fno-sanitize=alignment"
+          ./bs_pc_clipping_solid_fill_fixture
 
       - name: Check font sampling and menu layout
         working-directory: butterscotch/src/openfpga
