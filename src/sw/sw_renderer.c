@@ -174,6 +174,11 @@ void swrFramebufferTouched(void)
     swrDirtyGeneration++;
 }
 
+uint32_t swrFramebufferGeneration(void)
+{
+    return swrDirtyGeneration;
+}
+
 int swrFillExtendRows = 0;
 
 // swrFillExtendRows for a fill: when the rectangle covers the whole width of the main buffer and the rows from the

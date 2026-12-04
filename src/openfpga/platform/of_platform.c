@@ -536,9 +536,9 @@ bool platformGetWindowSize(int32_t *outW, int32_t *outH) {
 #endif
     *outW = hires ? OF_HIRES_W : OF_SCREEN_W;
     /* 10:9 full screen: 320x288, except in a room too short for it, which is
-     * drawn at plain 320x240 (the Pocket then shows its usual 4:3 bars, as
-     * tall as the bands would be). Asked after the step, so a room change
-     * this frame counts. */
+     * drawn at plain 320x240 and shown between black bands in a 320x288
+     * frame (platformAcquireFramebuffer). Asked after the step, so a room
+     * change this frame counts. */
     *outH = hires ? (g_fullScreen && battle && g_battleTall && g_hiresTallAvailable ? OF_HIRES_TALL_H : OF_HIRES_H)
                   : g_fullScreen && !fullScreenRoomIsShort() ? OF_TALL_H : OF_SCREEN_H;
     return true;
@@ -672,7 +672,8 @@ static void logFramebufferAddress(const void *surface) {
  * shorter than the grown view, that shows what lies past the room or what the
  * game keeps just outside its 4:3 view (Undertale's first room, the
  * single-screen Ruins rooms, a battle shrunk for Speed). Those rooms are drawn
- * at 320x240 instead, exactly as at 4:3. A room without views is drawn whole,
+ * at 320x240 instead, exactly as at 4:3, between black bands in the 320x288
+ * frame (platformAcquireFramebuffer). A room without views is drawn whole,
  * so it counts as short. */
 static bool fullScreenRoomIsShort(void) {
     if (g_runner == NULL || g_runner->currentRoom == NULL) return true;
@@ -687,23 +688,76 @@ static bool fullScreenRoomIsShort(void) {
     }
     return true;
 }
+/* Full screen keeps the display at 10:9 in a room too short for it (the
+ * title and Continue screens, the single-screen Ruins rooms, a battle shrunk
+ * for Speed): its 320x240 picture is drawn in the middle of a 320x288 frame,
+ * between black bands. The display then neither changes modes on the way in
+ * and out nor shows the picture at a smaller scale. Each display buffer's
+ * bands are cleared once, and again after anything else drew in that buffer
+ * (a full-height frame, or whatever bumped swrFramebufferGeneration). */
+#define OF_BAND_ROWS ((OF_TALL_H - OF_SCREEN_H) / 2)
+static uint16_t *g_bandedPicture = NULL; /* the picture of the banded frame being drawn */
+static struct {
+    uint16_t *buffer;
+    uint32_t generation;
+} g_bandsClean[4];
+static int g_bandsCleanCount = 0;
+
+static void clearBands(uint16_t *surface) {
+    uint32_t generation = swrFramebufferGeneration();
+    int slot = 0;
+    while (slot < g_bandsCleanCount && g_bandsClean[slot].buffer != surface) slot++;
+    if (slot < g_bandsCleanCount && g_bandsClean[slot].generation == generation) return;
+    size_t bandBytes = (size_t) OF_SCREEN_W * OF_BAND_ROWS * sizeof(uint16_t);
+    memset(surface, 0, bandBytes);
+    memset(surface + (size_t) OF_SCREEN_W * (OF_BAND_ROWS + OF_SCREEN_H), 0, bandBytes);
+    if (slot == g_bandsCleanCount) {
+        if (slot == (int) (sizeof(g_bandsClean) / sizeof(g_bandsClean[0]))) return;
+        g_bandsClean[slot].buffer = surface;
+        g_bandsCleanCount++;
+    }
+    g_bandsClean[slot].generation = generation;
+}
+
 uint16_t *platformAcquireFramebuffer(int width, int height) {
     /* A 320x288 frame: fades over the 4:3 view are drawn over the whole
      * frame (swrFillExtendRows). */
     swrFillExtendRows = height == OF_TALL_H ? (OF_TALL_H - OF_SCREEN_H) / 2
                       : height == OF_HIRES_TALL_H ? (OF_HIRES_TALL_H - OF_HIRES_H) / 2 : 0;
-    matchVideoMode(width, height);
-    if (width != g_modeW || height != g_modeH) return NULL;
+    g_bandedPicture = NULL;
+    bool banded = g_fullScreen && width == OF_SCREEN_W && height == OF_SCREEN_H;
+    int modeH = banded ? OF_TALL_H : height;
+    matchVideoMode(width, modeH);
+    if (banded && g_modeH != OF_TALL_H) {
+        /* 320x288 refused (full screen is off now): plain 4:3. */
+        banded = false;
+        modeH = height;
+        matchVideoMode(width, modeH);
+    }
+    if (width != g_modeW || modeH != g_modeH) return NULL;
     if (g_modeStride != width * (int) sizeof(uint16_t)) return NULL;
     uint16_t *surface = (uint16_t *) (void *) of_video_surface();
     logFramebufferAddress(surface);
-    return surface;
+    if (!banded) {
+        g_bandsCleanCount = 0; /* drawn over the bands, or another size */
+        return surface;
+    }
+    clearBands(surface);
+    g_bandedPicture = surface + (size_t) OF_SCREEN_W * OF_BAND_ROWS;
+    return g_bandedPicture;
 }
 
 void platformSetNextFramebuffer(uint16_t *framebuffer, int width, int height, int bpp) {
     if (bpp != 16) {
         g_nextFb = NULL;
         return;
+    }
+    if (framebuffer != NULL && framebuffer == g_bandedPicture && width == OF_SCREEN_W && height == OF_SCREEN_H) {
+        /* The frame shown is the whole 320x288 buffer, bands and all: what
+         * is drawn over it (notices, the menu) and what presents it go by
+         * that. */
+        framebuffer -= (size_t) OF_SCREEN_W * OF_BAND_ROWS;
+        height = OF_TALL_H;
     }
     g_nextFb = framebuffer;
     g_nextW = width;
@@ -1098,10 +1152,12 @@ bool ofPlatformShowLogAndHalt(void) {
     }
 }
 
-/* The loading screen (of_loading.c) draws at 320x240 straight into the
- * display's buffers until the game's first frame. Each buffer is cleared the
- * first time it comes round; after that only the bar is drawn over. */
-uint16_t *ofPlatformLoadingSurface(bool *fresh) {
+/* The loading screen (of_loading.c) draws straight into the display's
+ * buffers until the game's first frame: at 320x288 in 10:9 full screen, as
+ * the game's frames will be, else (or where the core refuses 320x288) at
+ * 320x240. Each buffer is cleared the first time it comes round; after that
+ * only the bar is drawn over. */
+uint16_t *ofPlatformLoadingSurface(bool *fresh, int *height) {
     if (g_showingFramebuffer) return NULL; /* the game has the screen */
     if (!g_loadingVideo) {
         blankDisplayBuffers();
@@ -1110,10 +1166,19 @@ uint16_t *ofPlatformLoadingSurface(bool *fresh) {
         of_video_set_color_mode(OF_VIDEO_MODE_RGB555);
         g_loadingVideo = true;
     }
-    if (!useLogMode(OF_LOADING_WIDTH, OF_LOADING_HEIGHT)) return NULL;
+    *height = g_fullScreen ? OF_LOADING_TALL_HEIGHT : OF_LOADING_HEIGHT;
+    if (!useLogMode(OF_LOADING_WIDTH, *height)) {
+        /* 320x288 refused (full screen is off now): 4:3. */
+        if (*height == OF_LOADING_HEIGHT) return NULL;
+        *height = OF_LOADING_HEIGHT;
+        if (!useLogMode(OF_LOADING_WIDTH, *height)) return NULL;
+    }
     uint16_t *surface = (uint16_t *) (void *) of_video_surface();
     static uint16_t *seen[4];
     static int count = 0;
+    static int seenHeight = 0;
+    if (*height != seenHeight) count = 0; /* a new size: every buffer needs clearing again */
+    seenHeight = *height;
     *fresh = true;
     for (int i = 0; i < count; i++)
         if (seen[i] == surface) *fresh = false;

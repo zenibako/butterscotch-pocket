@@ -70,6 +70,9 @@ bool SWRenderer_drawFilledCircleSettled(Renderer* renderer, float cx, float cy, 
 // buffer's last clear. A platform that writes into one of those buffers itself
 // (an overlay, a menu, a copy) calls this, so the next clear is a whole one.
 void swrFramebufferTouched(void);
+// Bumped by each swrFramebufferTouched call: a platform that keeps its own note of what a display buffer holds checks
+// it against this.
+uint32_t swrFramebufferGeneration(void);
 /* Main framebuffer for the draw in progress, not the last presented frame. */
 bool SWRenderer_mainFramebufferIsSize(Renderer* renderer, int width, int height);
 // Full screen (the Pocket port's 320x288): a game draws its fades and flashes over its own 4:3 view, which is this
