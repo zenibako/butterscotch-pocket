@@ -902,6 +902,15 @@ static void SWRenderer_drawSpritePart(Renderer* renderer, int32_t tpagIndex,
     // The interface allows fractional source rectangles; this renderer samples whole texels.
     int32_t srcOffX = (int32_t) srcOffXf, srcOffY = (int32_t) srcOffYf, srcW = (int32_t) srcWf, srcH = (int32_t) srcHf;
     SWRenderer* swr = (SWRenderer*) renderer;
+    // With speed favoured, the layered backdrops (the items registered for layer batches: Asriel's spr_asrielbg)
+    // keep every other pair of their parts, a part and its mirror image: half the layers of translucent strips,
+    // a few tens of ms a frame in battlegroups 255 and 256. The picture keeps its shapes and scroll, with
+    // fewer layers over each other (darker, less busy).
+    if (swrFavorSpeed && swr->layerBatchItems != NULL && tpagIndex >= 0 && (uint32_t) tpagIndex < swr->layerBatchItemCount &&
+        swr->layerBatchItems[tpagIndex] != 0) {
+        if (swr->layerThinFrame != swr->frameCounter) { swr->layerThinFrame = swr->frameCounter; swr->layerThinParts = 0; }
+        if ((swr->layerThinParts++ / 2) & 1u) return;
+    }
     // A part of a texture item whose layers are gathered (swrLayerBatchAdd) may join the ones before it,
     // which stay held: it settles what is held only if it turns out to be drawn here.
     bool gathered = swr->layerBatchItems != NULL && tpagIndex >= 0 && (uint32_t) tpagIndex < swr->layerBatchItemCount &&

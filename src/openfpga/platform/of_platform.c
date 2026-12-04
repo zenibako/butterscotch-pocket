@@ -125,6 +125,13 @@ static bool g_smoothLowres = false;
 #else
 static bool g_smoothLowres = true;
 #endif
+/* GML's sin and cos follow the choice (real_type.h): set with it, before the next update runs. */
+static void setSmoothLowres(bool on) {
+    g_smoothLowres = on;
+#ifdef USE_FLOAT_REALS
+    gmlFastTrig = on;
+#endif
+}
 #define OF_MODE_SHOWN_NANOS 2000000000ull
 static uint64_t g_modeShownUntil = 0;
 extern bool swrSmoothMinify; /* butterscotch/src/sw/sw_drawing.c */
@@ -277,7 +284,7 @@ bool ofPlatformSpeedMode(void) {
 }
 
 void ofPlatformSetSmoothLowres(bool enabled) {
-    g_smoothLowres = enabled;
+    setSmoothLowres(enabled);
 }
 
 void ofPlatformSetHiresAllowed(bool allowed) {
@@ -437,6 +444,7 @@ void platformExit(void) {
 
 void platformInitFunctions(Runner *runner) {
     g_runner = runner;
+    setSmoothLowres(g_smoothLowres); /* the starting choice, before the first update */
     ofButtonsInstallFonts(runner->dataWin);
     ofFontSetRunner(runner);
     ofPatchStrings(runner->dataWin);
@@ -514,6 +522,9 @@ bool platformGetWindowSize(int32_t *outW, int32_t *outH) {
     swrSmoothMinify = lowres;
     swrMirrorFaintAlpha = g_faintOverride >= 0 ? g_faintOverride : g_smoothLowres ? OF_SPEED_FAINT_ALPHA : 0;
     swrFavorSpeed = g_smoothLowres;
+#ifdef USE_FLOAT_REALS
+    gmlFastTrig = g_smoothLowres;
+#endif
     if (g_runner != NULL && g_runner->renderer != NULL && ofGame.battleUiActive != NULL)
         SWRenderer_setContrastEnabled(g_runner->renderer, lowres && battle);
 #ifdef GAME_UNDERTALE
@@ -1718,7 +1729,7 @@ static void runInputScript(void) {
  * Everything it sets lasts until the core is left, like the chords did. */
 
 static void toggleSpeed(void) {
-    g_smoothLowres = !g_smoothLowres;
+    setSmoothLowres(!g_smoothLowres);
     g_modeShownUntil = nowNanos() + OF_MODE_SHOWN_NANOS;
     logInfo("Video: %s\n", g_smoothLowres ? "Speed" : "Accuracy");
 }
@@ -2136,7 +2147,7 @@ void ofPlatformSnapshotResumed(Runner *runner, const uint32_t values[3]) {
     /* The battle on screen may not be the one the size was chosen for. */
     g_wasBattle = false;
     g_scriptFrame = (int)values[0];
-    g_smoothLowres = (values[2] & 1u) != 0;
+    setSmoothLowres((values[2] & 1u) != 0);
     g_fullScreen = (values[2] & 2u) != 0;
 #ifdef OF_PC
     g_dumpFrame = (int)values[1];

@@ -1,4 +1,7 @@
 #include "runner.h"
+
+// See real_type.h.
+bool gmlFastTrig = false;
 #include "vm_builtins.h"
 #include "physics/physics.h"
 #include "data_win.h"

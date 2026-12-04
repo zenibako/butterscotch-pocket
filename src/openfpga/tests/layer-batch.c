@@ -167,13 +167,74 @@ static unsigned long checkNarrowPort(void)
     return 2 * WIDE_PIXELS;
 }
 
+// A mirrored set of enlarged pairs cut off at both edges of the screen, shaken sideways from frame to frame (as
+// Asriel's backdrop is), with a tile something was drawn in. The first frame goes down the ordinary way and is
+// held against the rows; each shaken one after it is the kept set moved and must be made from the kept rows, with
+// the columns the move brings in made a pixel at a time; one back in place is the kept set itself.
+static void drawMoved(bool gather, uintpixel_t* fb, SWRenderer* swr, SWDirtyBuffer* d, SWTexture* layers, int shake, int sx)
+{
+    for (int i = 0; i < WIDE_PIXELS; i++) fb[i] = 0x8000;
+    for (int x = 70; x < 75; x++) fb[20 * WIDE + x] = 0xfc00; // something drawn before, in tile (2, 1)
+    memset(d, 0, sizeof(*d));
+    d->fb = fb; d->width = WIDE; d->height = HEIGHT; d->known = true; d->color = 0x8000;
+    d->rows[1] = 1u << 2;
+    swr->fb = swr->mainFb = fb;
+    swr->fbPitch = swr->width = swr->mainWidth = WIDE;
+    swr->height = swr->mainHeight = HEIGHT;
+    swr->portX = 0; swr->portW = swr->maxX = WIDE;
+    swr->portH = swr->maxY = HEIGHT;
+    swr->scaleX = swr->scaleY = 1.0f;
+    swr->blendMode = bm_normal;
+    swr->dirty = swr->dirtyMark = d;
+    for (int i = 0; i < 3; i++) {
+        float w = (float) (20 * (i + 1));
+        part(swr, gather, (float) (48 + shake + 4 * i), 2, w, 28, layers, sx, 1, 20, 14, 0x80c0ff, 0.5f);
+        part(swr, gather, (float) (48 + shake - 4 * i), 2, -w, 28, layers, sx, 1, 20, 14, 0x80c0ff, 0.5f);
+    }
+    swrOverlayFlush(swr);
+}
+
+static unsigned long checkMoved(void)
+{
+    static const int shakes[] = { 0, 1, -2, 3, -5, 0, 2 };
+    enum { FRAMES = sizeof(shakes) / sizeof(shakes[0]) };
+    static uintpixel_t expected[WIDE_PIXELS], actual[WIDE_PIXELS];
+    SWTexture* layers = picture();
+    SWRenderer plain = {0}, batched = {0};
+    SWDirtyBuffer d;
+    uint32_t moves = 0;
+    for (int frame = 0; frame < FRAMES; frame++) {
+        int sx = 2 + frame % 3;
+        drawMoved(false, expected, &plain, &d, layers, shakes[frame], sx);
+        drawMoved(true, actual, &batched, &d, layers, shakes[frame], sx);
+        if (memcmp(expected, actual, sizeof(expected)) != 0) { fprintf(stderr, "FAIL: shaken set, frame %d differs\n", frame); exit(1); }
+        const SWLayerBatch* b = batched.layerBatch;
+        moves += shakes[frame] != 0;
+        if (b == NULL || !b->mirrored || b->refusedCount != 0 || b->checkedCount != 1 || b->moves != moves || b->used != (uint32_t) frame) {
+            fprintf(stderr, "FAIL: shaken set, frame %d: mirrored %d, sets passed %d, refused %d, frames from the rows %u, moved %u\n", frame,
+                    b != NULL && b->mirrored, b != NULL ? b->checkedCount : -1, b != NULL ? b->refusedCount : -1,
+                    b != NULL ? (unsigned) b->used : 0u, b != NULL ? (unsigned) b->moves : 0u);
+            exit(1);
+        }
+        // The scenario is the one meant: the outer pairs reach past both edges.
+        int left = 0, right = 0;
+        for (int y = 0; y < HEIGHT; y++) { left += expected[y * WIDE] != 0x8000; right += expected[y * WIDE + WIDE - 1] != 0x8000; }
+        if (left == 0 || right == 0) { fprintf(stderr, "FAIL: shaken set, frame %d: the pairs do not reach the edges\n", frame); exit(1); }
+    }
+    swrLayerBatchFree(&batched);
+    swrFreeTexture(layers);
+    return 2 * FRAMES * WIDE_PIXELS;
+}
+
 int main(void)
 {
     // The cases count on the batch's ordinary behaviour, whatever the shell has exported: gathering on, the mirror
-    // shortcut on, and a set compared on its first frame only (BS_CHECK_LAYER_BATCH also counts every later one).
+    // shortcut and moved sets on, and a set compared on its first frame only (BS_CHECK_LAYER_BATCH also counts every
+    // later one).
     unsetenv("BS_NO_LAYER_BATCH");
     unsetenv("BS_CHECK_LAYER_BATCH");
     unsetenv("BS_LAYER_BATCH_NO_MIRROR");
+    unsetenv("BS_LAYER_BATCH_NO_SHIFT");
     static uintpixel_t expected[PIXELS], actual[PIXELS];
     unsigned long checks = 0;
     int failed = 0;
@@ -195,6 +256,7 @@ int main(void)
     }
     if (failed != 0) return 1;
     checks += checkNarrowPort();
-    printf("PASS: %lu pixels, %d later draws over gathered layers, a mirrored pair in a narrow port\n", checks, SCENARIO_COUNT);
+    checks += checkMoved();
+    printf("PASS: %lu pixels, %d later draws over gathered layers, a mirrored pair in a narrow port, a shaken set\n", checks, SCENARIO_COUNT);
     return 0;
 }
