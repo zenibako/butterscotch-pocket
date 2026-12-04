@@ -2,17 +2,9 @@ name: Other platform builds
 
 on:
   workflow_call:
-    inputs:
-      web:
-        type: boolean
-        default: true
-      android:
-        type: boolean
-        default: true
 
 jobs:
   build-web:
-    if: inputs.web
     name: Build (Web)${{ matrix.label }}
     runs-on: ubuntu-24.04
     strategy:
@@ -60,7 +52,6 @@ jobs:
           path: ${{ matrix.output_glob }}
 
   build-android:
-    if: inputs.android
     name: Build (Android)
     runs-on: ubuntu-24.04
     steps:
@@ -100,19 +91,23 @@ jobs:
   build-webos:
     name: Build (webOS)
     runs-on: ubuntu-24.04
+    permissions:
+      contents: read
     steps:
       - uses: actions/checkout@v7
 
       - name: Set up webOS toolchain
         env:
+          PLATFORM: linux-x86_64
           GH_TOKEN: ${{ github.token }}
         run: |
           curl -Lo native-toolchain.tar.gz https://github.com/openlgtv/buildroot-nc4/releases/latest/download/arm-webos-linux-gnueabi_sdk-buildroot-x86_64.tar.gz
           sudo tar xzf native-toolchain.tar.gz -C /opt/
           
-          PLATFORM=linux-x86_64
-          TAG=$(gh api repos/webosbrew/ares-cli-rs/releases/latest --jq .tag_name)
-          curl -fsSL "https://github.com/webosbrew/ares-cli-rs/releases/download/$TAG/ares-cli-rs-$TAG-$PLATFORM.tar.gz" | tar xz
+          TAG="$(gh api repos/webosbrew/ares-cli-rs/releases/latest --jq .tag_name)"
+          [ -n "$TAG" ] || { echo "Could not resolve latest ares-cli-rs release tag"; exit 1; }
+
+          curl -fL "https://github.com/webosbrew/ares-cli-rs/releases/download/$TAG/ares-cli-rs-$TAG-$PLATFORM.tar.gz" | tar xz
           sudo install -m 755 "ares-cli-rs-$TAG-$PLATFORM"/ares-* /usr/local/bin/
 
       - name: Install ccache
