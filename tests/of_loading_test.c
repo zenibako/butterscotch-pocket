@@ -59,16 +59,21 @@ int ofFontDraw(uint16_t *fb, int width, int height, int x, int y, const char *te
     return x;
 }
 
-static uint16_t g_fb[OF_LOADING_WIDTH * OF_LOADING_HEIGHT];
+static uint16_t g_fb[OF_LOADING_WIDTH * OF_LOADING_TALL_HEIGHT];
 static int g_flips = 0;
-uint16_t *ofPlatformLoadingSurface(bool *fresh) { *fresh = g_flips == 0; return g_fb; }
+static int g_height = OF_LOADING_HEIGHT; /* the surface's height: OF_LOADING_TALL_HEIGHT in 10:9 full screen */
+uint16_t *ofPlatformLoadingSurface(bool *fresh, int *height) {
+    *fresh = g_flips == 0;
+    *height = g_height;
+    return g_fb;
+}
 void ofPlatformLoadingFlip(void) { g_flips++; }
 
 static void preview(const char *name) {
     const char *dir = getenv("OF_LOADING_PREVIEW_DIR");
     if (dir == NULL) return;
-    static uint8_t rgb[OF_LOADING_WIDTH * OF_LOADING_HEIGHT * 3];
-    for (int i = 0; i < OF_LOADING_WIDTH * OF_LOADING_HEIGHT; i++) {
+    static uint8_t rgb[OF_LOADING_WIDTH * OF_LOADING_TALL_HEIGHT * 3];
+    for (int i = 0; i < OF_LOADING_WIDTH * g_height; i++) {
         uint16_t p = g_fb[i];
         rgb[i * 3] = (uint8_t) (((p >> 10) & 31) * 255 / 31);
         rgb[i * 3 + 1] = (uint8_t) (((p >> 5) & 31) * 255 / 31);
@@ -76,7 +81,7 @@ static void preview(const char *name) {
     }
     char path[512];
     snprintf(path, sizeof(path), "%s/%s.png", dir, name);
-    assert(stbi_write_png(path, OF_LOADING_WIDTH, OF_LOADING_HEIGHT, 3, rgb, OF_LOADING_WIDTH * 3));
+    assert(stbi_write_png(path, OF_LOADING_WIDTH, g_height, 3, rgb, OF_LOADING_WIDTH * 3));
 }
 
 /* Undertale's chunks (KB) and when the Pocket started each, in seconds. */
@@ -298,6 +303,34 @@ static void testLongDetail(void) {
     preview("loading-error-long-detail");
 }
 
+/* 10:9 full screen: the same screens at 320x288, the bar and its heart on the bottom rows, the whole frame
+ * drawn (the loading screen clears and presents all of it). */
+static void testTall(void) {
+    const int h = OF_LOADING_TALL_HEIGHT;
+    g_height = h;
+    for (int i = 0; i < OF_LOADING_WIDTH * h; i++) g_fb[i] = 0x1234;
+    g_flips = 0;
+    ofLoadingBegin();
+    assert(g_flips == 1);
+    for (int i = 0; i < OF_LOADING_WIDTH * h; i++) assert(g_fb[i] != 0x1234);
+    ofLoadingDrawBar(g_fb, OF_LOADING_WIDTH, h, 420, 0x7FFF, OF_TRACK);
+    assert(barTop(h) == barTop(OF_LOADING_HEIGHT) + h - OF_LOADING_HEIGHT && barHeight(h) == barHeight(OF_LOADING_HEIGHT));
+    int front = OF_LOADING_WIDTH * 420 / 1000;
+    assert(g_fb[(h - 1) * OF_LOADING_WIDTH + front] == OF_HEART);
+    assert(g_fb[barTop(h) * OF_LOADING_WIDTH] == 0x7FFF);
+    for (int y = 0; y < heartStripTop(h); y++)
+        for (int x = 0; x < OF_LOADING_WIDTH; x++) assert(g_fb[y * OF_LOADING_WIDTH + x] == 0);
+    preview("loading-bar-10x9");
+    OfLoadError e;
+    ofLoadingDescribe(&e, "Undertale", "data.win, textures.bin and music.bin", "Cannot open data.win", "app exited",
+                      false, "Quit from the Analogue menu to save the log: the entry's _1.sav file in Saves/butterscotch/common.");
+    ofLoadingDrawError(g_fb, OF_LOADING_WIDTH, h, &e, 0);
+    assert(g_fb[barTop(h) * OF_LOADING_WIDTH] == OF_RED);
+    preview("loading-error-10x9");
+    ofLoadingEnd();
+    g_height = OF_LOADING_HEIGHT;
+}
+
 /* A failure while choosing the failure screen's font keeps the first error on it. */
 static void testFailReentry(void) {
     static uint16_t expected[OF_LOADING_WIDTH * OF_LOADING_HEIGHT];
@@ -322,6 +355,7 @@ int main(void) {
     testScreens();
     testLongDetail();
     testFailReentry();
+    testTall();
     printf("loading screen: passed\n");
     return 0;
 }

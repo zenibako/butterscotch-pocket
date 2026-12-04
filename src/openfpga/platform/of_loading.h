@@ -62,13 +62,16 @@ void ofLoadingDrawError(uint16_t *fb, int width, int height, const OfLoadError *
 void ofLoadingDescribe(OfLoadError *error, const char *title, const char *dataFiles, const char *lastError,
                        const char *why, bool dataLoaded, const char *footer);
 
-/* Presents one loading frame (of_platform.c): returns the surface to draw on
- * and whether it is new to this screen (and so needs clearing), or NULL if
- * the display can't show the loading screen. */
-uint16_t *ofPlatformLoadingSurface(bool *fresh);
+/* Presents one loading frame (of_platform.c): returns the surface to draw on,
+ * OF_LOADING_WIDTH wide and `*height` tall (OF_LOADING_TALL_HEIGHT in 10:9
+ * full screen, else OF_LOADING_HEIGHT), and whether it is new to this screen
+ * (and so needs clearing), or NULL if the display can't show the loading
+ * screen. */
+uint16_t *ofPlatformLoadingSurface(bool *fresh, int *height);
 void ofPlatformLoadingFlip(void);
 
 #define OF_LOADING_WIDTH 320
 #define OF_LOADING_HEIGHT 240
+#define OF_LOADING_TALL_HEIGHT 288 /* 10:9 full screen, as the game's frames */
 
 #endif /* OF_LOADING_GUARD_H */
