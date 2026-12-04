@@ -457,9 +457,14 @@ static uint32_t resolveLocalSlot(VMContext* ctx, int32_t varID) {
     // Grow this frame's localVars window to cover `slot` whether the entry is pre-existing or freshly allocated.
     // Pre-existing entries can still be past ctx->currentCallFrame->localVarsCount if a nested call to the same code extended the slot map while the outer frame was suspended (the outer frame's localVarCount is captured at call entry and doesn't follow later growth).
     if (slot >= ctx->currentCallFrame->localVarsCount) {
-        assert(ctx->localsTop < VM_LOCALS_STACK_SIZE);
-        ctx->currentCallFrame->localVarsCount += 1;
-        ctx->localsTop += 1;
+        // Fork fix (#162): grow through `slot`, not by one, and reset the new slots (the arena reuses freed frames).
+        uint32_t grow = slot + 1 - ctx->currentCallFrame->localVarsCount;
+        assert(ctx->localsTop + grow <= VM_LOCALS_STACK_SIZE);
+        repeat(grow, i) {
+            ctx->localsStack[ctx->localsTop + i] = RValue_makeUndefined();
+        }
+        ctx->currentCallFrame->localVarsCount += grow;
+        ctx->localsTop += grow;
     }
     return slot;
 }
