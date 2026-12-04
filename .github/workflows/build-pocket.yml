@@ -173,6 +173,10 @@ jobs:
             PC_OBJ_DIR="$PWD/out/.obj/sanitized-undertale" \
             PC_EXTRA_CFLAGS="-g -O1 -fno-omit-frame-pointer -fsanitize=address,undefined -fno-sanitize=alignment"
           ./bs_pc_callbacks_physics_contact_fixture
+          make locals-growth-fixture WADS="16 17" PC_BIN=bs_pc_callbacks \
+            PC_OBJ_DIR="$PWD/out/.obj/sanitized-undertale" \
+            PC_EXTRA_CFLAGS="-g -O1 -fno-omit-frame-pointer -fsanitize=address,undefined -fno-sanitize=alignment"
+          ./bs_pc_callbacks_locals_growth_fixture
 
       - name: Check clipped sprite pixels and texture bounds
         working-directory: butterscotch/src/openfpga
