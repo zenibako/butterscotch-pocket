@@ -107,6 +107,7 @@ class PocketWorkflowTests(unittest.TestCase):
             ("bs_pc_profiler_fixture", []), ("bs_pc_generic_profiler_fixture", []),
             ("bs_pc_compat_builtin_compat_fixture", []),
             ("bs_pc_callbacks_call_later_fixture", []), ("bs_pc_callbacks_physics_contact_fixture", []),
+            ("bs_pc_callbacks_locals_growth_fixture", []),
             ("bs_pc_clipping_sprite_clipping_fixture", []), ("bs_pc_clipping_solid_fill_fixture", []),
             ("bs_pc_fonts_font_sampling_fixture", []),
             *[("bs_pc_fonts_menu_fixture", [str(height)]) for height in (0, 6, 16, 24)],
@@ -143,7 +144,7 @@ class PocketWorkflowTests(unittest.TestCase):
                 configurations.append(flags)
         sanitized = [f for f in configurations if "-fsanitize=address,undefined" in f.get("PC_EXTRA_CFLAGS", "")]
         undertale = [f for f in sanitized if f.get("GAME", "undertale") == "undertale"]
-        self.assertEqual(len(undertale), 8)  # font/menu link separately
+        self.assertEqual(len(undertale), 9)  # font/menu link separately
         self.assertEqual(len({f["PC_OBJ_DIR"] for f in undertale}), 1)
         self.assertEqual(len({(f["WADS"], f["PC_EXTRA_CFLAGS"]) for f in undertale}), 1)
         deltarune = [f for f in sanitized if f.get("GAME") == "deltarune"]
@@ -158,7 +159,8 @@ class PocketWorkflowTests(unittest.TestCase):
         self.assertEqual(self.run_step("Check font sampling and menu layout", check=False).returncode, 23)
 
     def test_callback_fixture_failure_stops_its_step(self):
-        for fixture in ("bs_pc_callbacks_call_later_fixture", "bs_pc_callbacks_physics_contact_fixture"):
+        for fixture in ("bs_pc_callbacks_call_later_fixture", "bs_pc_callbacks_physics_contact_fixture",
+                        "bs_pc_callbacks_locals_growth_fixture"):
             with self.subTest(fixture=fixture):
                 self.env["FAIL_FIXTURE"] = fixture
                 self.assertEqual(self.run_step("Check deferred and physics callback context", check=False).returncode, 23)

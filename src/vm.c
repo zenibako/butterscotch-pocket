@@ -457,11 +457,14 @@ static uint32_t resolveLocalSlot(VMContext* ctx, int32_t varID) {
     // Grow this frame's localVars window to cover `slot` whether the entry is pre-existing or freshly allocated.
     // Pre-existing entries can still be past ctx->currentCallFrame->localVarsCount if a nested call to the same code extended the slot map while the outer frame was suspended (the outer frame's localVarCount is captured at call entry and doesn't follow later growth).
     if (slot >= ctx->currentCallFrame->localVarsCount) {
-        RValue* resizedLocalVars = (RValue *)safeCalloc(slot + 1, sizeof(RValue));
-        memcpy(resizedLocalVars, ctx->currentCallFrame->localVars, sizeof(RValue) * ctx->currentCallFrame->localVarsCount);
-        free(ctx->currentCallFrame->localVars);
-        ctx->currentCallFrame->localVars = resizedLocalVars;
-        ctx->currentCallFrame->localVarsCount = slot + 1;
+        // Fork fix (#162): grow through `slot`, not by one, and reset the new slots (the arena reuses freed frames).
+        uint32_t grow = slot + 1 - ctx->currentCallFrame->localVarsCount;
+        assert(ctx->localsTop + grow <= VM_LOCALS_STACK_SIZE);
+        repeat(grow, i) {
+            ctx->localsStack[ctx->localsTop + i] = RValue_makeUndefined();
+        }
+        ctx->currentCallFrame->localVarsCount += grow;
+        ctx->localsTop += grow;
     }
     return slot;
 }
@@ -2843,6 +2846,7 @@ static RValue executeBytecodeInstructions(VMContext* ctx, CodeEntry* code) {
     uint32_t ip = code->offset;
 
     RValue* restrict slots = ctx->stack.slots;
+    Runner* restrict runner = ctx->runner;
 
     // Some opcodes have their handler or parts of their handler inlined
     // Those are opcodes that during real gameplay (using "--profile-opcodes") shown that, with inlining and keeping only the frequently called handle parts, we could squeeze MORE performance from the interpreter!
@@ -2885,7 +2889,7 @@ static RValue executeBytecodeInstructions(VMContext* ctx, CodeEntry* code) {
 
             if (isException) {
                 // On a exception, GameMaker pops the struct and stores it in the variable of the "catch (_nameOfTheExceptionHere) {"
-                Instance* gmlStruct = Runner_createStruct(ctx->runner);
+                Instance* gmlStruct = Runner_createStruct(runner);
                 // TODO: longMessage/script/stacktrace
                 VM_structSet(ctx, gmlStruct, "message", RValue_makeOwnedString(safeStrdup(ctx->exception->message)), -1);
                 stackPush(ctx, RValue_makeStructAndIncRef(gmlStruct));
@@ -2954,7 +2958,7 @@ static RValue executeBytecodeInstructions(VMContext* ctx, CodeEntry* code) {
 #endif
 
 #ifdef ENABLE_VM_TRACING
-        if (shlen(ctx->opcodesToBeTraced) > 0 && ctx->runner->frameCount >= ctx->traceBytecodeAfterFrame) {
+        if (shlen(ctx->opcodesToBeTraced) > 0 && runner->frameCount >= ctx->traceBytecodeAfterFrame) {
             if (shgeti(ctx->opcodesToBeTraced, "*") != -1 || shgeti(ctx->opcodesToBeTraced, VM_getCurrentCallFrameCodeName(ctx)) != -1) {
                 char opcodeStr[32], operandStr[256] = "", commentStr[128] = "";
                 formatInstruction(ctx, ctx->bytecodeBase, instrAddr, opword, extraData, opcodeStr, sizeof(opcodeStr), operandStr, sizeof(operandStr), commentStr, sizeof(commentStr));
@@ -3293,7 +3297,7 @@ static RValue executeBytecodeInstructions(VMContext* ctx, CodeEntry* code) {
                     GMLReal a = aType == RVALUE_INT32 ? (GMLReal)slotA->int32 : slotA->real;
                     GMLReal b = bType == RVALUE_INT32 ? (GMLReal)slotB->int32 : slotB->real;
                     GMLReal diff = a - b;
-                    GMLReal epsilon = (ctx->runner != NULL) ? ctx->runner->mathEpsilon : GML_MATH_EPSILON;
+                    GMLReal epsilon = runner->mathEpsilon;
                     int cmp = (GMLReal_fabs(diff) <= epsilon) ? 0 : (diff < 0) ? -1 : 1;
                     bool result;
                     switch (OpWord_comparisonFunction(opword)) {
@@ -3648,6 +3652,9 @@ VMContext* VM_create(DataWin* dataWin) {
         ctx->codeLocalsSlotMaps = (IntIntHashMap *)safeCalloc(dataWin->code.count, sizeof(*ctx->codeLocalsSlotMaps));
     }
 
+    // Allocate space for locals
+    ctx->localsStack = (RValue*)safeCalloc(VM_LOCALS_STACK_SIZE, sizeof(RValue));
+
     // Register built-in functions
     VMBuiltins_registerAll(ctx);
 
@@ -3761,11 +3768,6 @@ RValue VM_executeCode(VMContext* ctx, int32_t codeIndex, Instance* selfInstance,
     require(codeIndex >= 0 && ctx->dataWin->code.count > (uint32_t) codeIndex);
     CodeEntry* code = &ctx->dataWin->code.entries[codeIndex];
 
-    // Store some informations so that we can restore the CallFrame state after the newly created CallFrame is popped
-    // The instruction pointer before this CallFrame was created
-    uint32_t instructionPointerWhenTheCallFrameWasCreated = ctx->ip;
-    uint32_t stackTopWhenTheCallFrameWasCreated = ctx->stack.top;
-
     // Create a CallFrame for this script
     CallFrame callFrame = {0};
     callFrame.parent = ctx->currentCallFrame;
@@ -3777,6 +3779,8 @@ RValue VM_executeCode(VMContext* ctx, int32_t codeIndex, Instance* selfInstance,
     callFrame.eventObjectIndex = eventObjectIndex;
     callFrame.eventType = eventType;
     callFrame.eventSubtype = eventSubtype;
+
+    // Allocate locals from the locals stack
     uint32_t localsCount = code->localsCount;
     if (IS_WAD17_OR_HIGHER(ctx) || IS_WAD14_OR_BELOW(ctx)) {
         callFrame.currentCodeLocalsSlotMap = &ctx->codeLocalsSlotMaps[codeIndex];
@@ -3784,10 +3788,14 @@ RValue VM_executeCode(VMContext* ctx, int32_t codeIndex, Instance* selfInstance,
         // It is NOT the "right" localsCount because it may increase during runtime, but for now, this shall do
         localsCount = IntIntHashMap_count(callFrame.currentCodeLocalsSlotMap);
     }
-
-    RValue* localVars = (RValue *)safeCalloc(localsCount, sizeof(RValue));
+    assert(ctx->localsTop + localsCount <= VM_LOCALS_STACK_SIZE);
+    RValue* localVars = &ctx->localsStack[ctx->localsTop];
     callFrame.localVars = localVars;
     callFrame.localVarsCount = localsCount;
+    ctx->localsTop += localsCount;
+    for (uint32_t localIdx = 0; localIdx < localsCount; localIdx++) {
+        localVars[localIdx] = RValue_makeUndefined();
+    }
 
     // Store arguments in scriptArgs (mirrors GMS 1.4's global argument stack).
     // Callee takes an INDEPENDENT reference for strings (strdup) and arrays (incRef) so
@@ -3805,9 +3813,13 @@ RValue VM_executeCode(VMContext* ctx, int32_t codeIndex, Instance* selfInstance,
         stackPush(ctx, RValue_makeUndefined());
     }
     callFrame.scriptArgsCount = argCount;
+    // Store some informations so that we can restore the CallFrame state after the newly created CallFrame is popped
+    // The instruction pointer before this CallFrame was created
+    uint32_t instructionPointerWhenTheCallFrameWasCreated = ctx->ip;
+    uint32_t stackTopWhenTheCallFrameWasCreated = ctx->stack.top;
+    int32_t savearefBalanceWhenTheCallFrameWasCreated = ctx->savearefBalance;
 
     uint8_t* bytecodeBaseWhenTheCallFrameWasCreated = ctx->bytecodeBase;
-    int32_t savedSavearefBalance = ctx->savearefBalance;
 
     ctx->savearefBalance = 0;
 
@@ -3845,15 +3857,14 @@ RValue VM_executeCode(VMContext* ctx, int32_t codeIndex, Instance* selfInstance,
     repeat(callFrame.localVarsCount, i) {
         RValue_free(&callFrame.localVars[i]);
     }
-
-    free(callFrame.localVars);
+    ctx->localsTop -= callFrame.localVarsCount;
 
     ctx->currentCallFrame = callFrame.parent;
 
     // Restore caller frame
     ctx->ip = instructionPointerWhenTheCallFrameWasCreated;
     ctx->bytecodeBase = bytecodeBaseWhenTheCallFrameWasCreated;
-    ctx->savearefBalance = savedSavearefBalance;
+    ctx->savearefBalance = savearefBalanceWhenTheCallFrameWasCreated;
 
     // Reset all values in the stack (see issue #137)
     // Keep in mind that recent GameMaker versions do seem to emit Pop/Popz when exiting loops (example: when using a repeat + return) but older versions DO need it
@@ -4537,6 +4548,9 @@ void VM_free(VMContext* ctx) {
 
     // Free the global scope instance
     Instance_free(ctx->globalScopeInstance);
+
+    // Free local variable stack
+    free(ctx->localsStack);
 
 #ifndef PLATFORM_PS2
     free(ctx);
