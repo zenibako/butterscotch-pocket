@@ -26,6 +26,8 @@ bool ofPerfOverlayOn(void) { abort(); }
 void ofPerfToggle(void) { abort(); }
 bool ofPerfLogOn(void) { abort(); }
 void ofPerfToggleLog(void) { abort(); }
+/* Set beside g_smoothLowres by the speed toggle (defined in runner.c, which this fixture does not link). */
+bool gmlFastTrig;
 static uint64_t clockNanos;
 static unsigned tiles, wholeLoads, cancelCount;
 static bool tickClock;
