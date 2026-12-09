@@ -34,7 +34,7 @@ latest downloads are not external build inputs.
 |---|---|
 | Runner / Pocket platform / tools | Current clean `zenibako/butterscotch-pocket` checkout; actual full commit recorded in provenance |
 | SDK base | `openfpgaOS/openfpgaSDK` at `a408ddc12aed0dfaa4aa22c06af82f829db77126` |
-| Matched runtime and API source | `zenibako/openfpgaCore` at `cf7f2aed27f37b9ce2463b407d35eb3ffd78c16a`, published as `pocket-runtime-ca45759` |
+| Matched runtime and API source | `zenibako/openfpgaCore` at `8de3c30df5b4aea13cab50deccf15a96b4bd6db1`, published as `pocket-runtime-8de3c30` |
 | Core compiler | GCC 13.2.0, Ubuntu 24.04 package `gcc-riscv64-unknown-elf=13.2.0-11ubuntu1+12` |
 
 The checked-in `release/sdk.tar.gz` is the SDK snapshot used by this pipeline,
@@ -45,11 +45,12 @@ or runtime provenance mismatch. Historical SDK trees remain in the preserved rel
 repository; they are not active build inputs in this fork.
 
 This is the experimental os20 save-state runtime at 100 MHz from
-[pocket-runtime-ca45759](https://github.com/zenibako/openfpgaCore/releases/tag/pocket-runtime-ca45759)
-(seed 13), with -0.802 ns worst setup slack and +0.059 ns hold slack.
-The release tag points at the PR #20 merge; the published artifacts were built
-from `cf7f2ae`, which is the source revision in the release manifest. This
-runtime supports app-declared scaler slots. It misses its setup timing target.
+[pocket-runtime-8de3c30](https://github.com/zenibako/openfpgaCore/releases/tag/pocket-runtime-8de3c30)
+(seed 18), with -0.505 ns worst setup slack and +0.029 ns hold slack.
+It is the openfpgaCore PR #21 upstream sync (os25 arbiter and write-queue
+changes, the LCD left-edge fix) on top of `pocket-runtime-ca45759`; `os.bin`
+and `loader.bin` are unchanged from that release. This runtime supports
+app-declared scaler slots. It misses its setup timing target.
 The earlier `19d9d50` os20 build had a dual-issue CPU with a
 64 KB data cache; on the Pocket it ran both benchmarks 6 to 7% faster than
 the same release's os25. It drops only GPU span features Butterscotch does not
@@ -106,7 +107,7 @@ compiler and Python. Use a clean checkout of this repository:
 
 ```sh
 git clone https://github.com/zenibako/openfpgaCore.git src/openfpga/out/runtime-source
-git -C src/openfpga/out/runtime-source checkout --detach cf7f2aed27f37b9ce2463b407d35eb3ffd78c16a
+git -C src/openfpga/out/runtime-source checkout --detach 8de3c30df5b4aea13cab50deccf15a96b4bd6db1
 python3 src/openfpga/release/pipeline.py validate
 python3 -m unittest discover -s src/openfpga/release -p 'test_*.py'
 
