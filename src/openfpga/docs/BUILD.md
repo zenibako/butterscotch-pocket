@@ -107,7 +107,7 @@ compiler and Python. Use a clean checkout of this repository:
 
 ```sh
 git clone https://github.com/zenibako/openfpgaCore.git src/openfpga/out/runtime-source
-git -C src/openfpga/out/runtime-source checkout --detach cf7f2aed27f37b9ce2463b407d35eb3ffd78c16a
+git -C src/openfpga/out/runtime-source checkout --detach 8de3c30df5b4aea13cab50deccf15a96b4bd6db1
 python3 src/openfpga/release/pipeline.py validate
 python3 -m unittest discover -s src/openfpga/release -p 'test_*.py'
 
