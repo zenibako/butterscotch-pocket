@@ -2042,6 +2042,7 @@ static int logQrPages(const char *all, size_t len, bool keepEnd, int width, int 
  * button goes back to the game. tools/pq1-decode.py joins the photos. */
 static void showLogQrScreen(void) {
     int gameW = g_nextW, gameH = g_nextH;
+    uint16_t *gameFb = g_nextFb;
     size_t gameBytes = (size_t) gameW * (size_t) gameH * sizeof(uint16_t);
     uint16_t *game = (uint16_t *) malloc(gameBytes);
     if (game == NULL) {
@@ -2092,6 +2093,9 @@ static void showLogQrScreen(void) {
                 }
             }
             uint16_t *fb = (uint16_t *) (void *) of_video_surface();
+            /* g_nextFb and g_nextW/H stay a pair: a refused Memory request
+             * (menuIdle) draws its notice over the frame they name. */
+            g_nextFb = fb;
             swrFramebufferTouched();
             for (int i = 0; i < qrTop * width; i++) fb[i] = 0x7FFF;
             of_qr_draw16(&qr, fb + qrTop * width, width, height - qrTop, width, 0x0000, 0x7FFF);
@@ -2121,6 +2125,7 @@ static void showLogQrScreen(void) {
         free(copy);
     }
 
+    g_nextFb = gameFb;
     g_nextW = gameW;
     g_nextH = gameH;
     matchVideoMode(gameW, gameH);
