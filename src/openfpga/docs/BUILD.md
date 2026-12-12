@@ -34,11 +34,14 @@ latest downloads are not external build inputs.
 |---|---|
 | Runner / Pocket platform / tools | Current clean `zenibako/butterscotch-pocket` checkout; actual full commit recorded in provenance |
 | SDK base | `openfpgaOS/openfpgaSDK` at `a408ddc12aed0dfaa4aa22c06af82f829db77126` |
-| Matched runtime and API source | `zenibako/openfpgaCore` at `8de3c30df5b4aea13cab50deccf15a96b4bd6db1`, published as `pocket-runtime-8de3c30` |
+| Matched runtime | `zenibako/openfpgaCore` at `8de3c30df5b4aea13cab50deccf15a96b4bd6db1`, published as `pocket-runtime-8de3c30` |
+| SDK API headers | `zenibako/openfpgaCore` `src/firmware/api` at `4958d586806c1070a73e45119140b8255d28586c` (8de3c30 plus the new log/QR headers only) |
 | Core compiler | GCC 13.2.0, Ubuntu 24.04 package `gcc-riscv64-unknown-elf=13.2.0-11ubuntu1+12` |
 
 The checked-in `release/sdk.tar.gz` is the SDK snapshot used by this pipeline,
-with the matching runtime's API headers. `release/runtime/` contains the
+with the API headers of the pinned openfpgaCore commit. They may be newer than
+the runtime only when that commit adds headers and changes nothing the
+runtime builds; otherwise repin the runtime too. `release/runtime/` contains the
 matched `os.bin`, `os20.rbf_r`, `loader.bin` and `SAVESTATES_RUNTIME.json`.
 The lock covers every snapshot/runtime input; validation fails on any hash
 or runtime provenance mismatch. Historical SDK trees remain in the preserved release history and original

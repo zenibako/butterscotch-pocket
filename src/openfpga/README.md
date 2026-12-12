@@ -506,6 +506,7 @@ hardware gives a core no menu variables of its own.
 | Aspect Ratio | 4:3, or 10:9 (prototype): 320x240 rooms are drawn at 320x288 to fill the Pocket's screen, the view grown 24 px up and down; rooms too short for that are drawn at 320x240, as at 4:3. The core starts at 10:9; benchmarks run at 4:3 unless their `ARGS=` has `--full-screen`, and `--no-full-screen` starts an entry at 4:3. The desktop build starts at 4:3 (`BS_FULL_SCREEN=1` for 10:9). Closes the menu |
 | Debug | opens the rows below |
 | Save log to SD card | first row in Debug; writes the log to the spare save slot; leave through the Analogue menu to keep it |
+| Show log as QR code | shows the last benchmark report, or else the log's end, as QR codes to photograph; left/right turn the page when it takes more than one, any other button goes back to the game. `tools/pq1-decode.py` joins the photos |
 | Save-state status | shows whether the current scene is eligible, and displays a refusal reason when selected |
 | Audio mode | Normal, Disabled, Music only or Sound only, to see what sound costs. Music is what the game streams or keeps in a file of its own, and sound is the effects embedded in its data, however long either is. What is muted is not decoded, mixed or read from the card, and still runs its course so that the game is not left waiting for it. Something that was playing unheard is rough until it next starts. `--mute` in `ARGS=` starts with Disabled |
 | Show frame times | four numbers in the top left corner over the last 30 frames. The first three are milliseconds (average work, worst work, worst frame period; 33 means full speed); the fourth is how many of the 30 frames were skipped, which is always 0 in accuracy mode. The menu footer describes the selected item; frame times appear only when this overlay is on |
@@ -729,13 +730,16 @@ stale tail.
 
 **The log as a QR code.** A finished benchmark halts on a QR code of its
 report, and any button switches between the code and the log. After a fatal error the
-log comes first and the code holds the log's end. A phone photo of the code
-gets the text off the Pocket without the SD card:
-`tools/pq1-decode.py photo.jpg` prints it (it needs `pip install zxing-cpp
-pillow`). The code holds `PQ1:` and then base45 of a zlib stream of the text;
-`platform/of_qr.h` has the details. When the text is more than one code
-holds, the code keeps the report's start or the log's end and its last line
-says how much. The log file stays the full record.
+log comes first and the code holds the log's end. Debug → Show log as QR code
+shows the same while the game runs, split over pages (up to four for the
+log's end) instead of cut. A phone photo of the code gets the text off the
+Pocket without the SD card: `tools/pq1-decode.py photo.jpg` prints it, and
+`tools/pq1-decode.py page1.jpg page2.jpg` joins pages (it needs `pip install
+zxing-cpp pillow`). A code holds `PQ1:` (or `PQ1 i/N:` for page i of N) and
+then base45 of a zlib stream of the text; the SDK's `of_qr.h` has the
+details. When the halt screen's text is more than one code holds, the code
+keeps the report's start or the log's end and its last line says how much.
+The log file stays the full record.
 
 **The benchmark.** The Benchmark entries (`make compare`) play a fixed
 route with scripted input and end by writing a report to the log: time per

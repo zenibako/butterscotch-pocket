@@ -2,11 +2,14 @@
 """Decodes a Pocket report QR code (PQ1) back to its text.
 
 The Pocket shows a benchmark report, or a fatal error's log, as a QR code
-holding "PQ1:" + base45 (RFC 9285) of a zlib stream of the text (see
-platform/of_qr.h). Pass a photo or screenshot of the code, or the
-PQ1 text itself (as an argument, a file, or on stdin):
+holding "PQ1:" + base45 (RFC 9285) of a zlib stream of the text (see the
+SDK's of_qr.h). The Debug menu's "Show log as QR code" can split a long text
+over pages, each "PQ1 i/N:" + its own stream; pass every page's photo, in
+any order, and they are joined. Pass a photo or screenshot of the code, or
+the PQ1 text itself (as an argument, a file, or on stdin):
 
     tools/pq1-decode.py photo.jpg
+    tools/pq1-decode.py page1.jpg page2.jpg page3.jpg
     tools/pq1-decode.py 'PQ1:NCF6-L...'
     pbpaste | tools/pq1-decode.py
 
@@ -15,11 +18,13 @@ The zlib checksum makes a bad read fail loudly instead of printing junk.
 """
 
 import os
+import re
 import sys
 import zlib
 
 BASE45 = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ $%*+-./:"
-PREFIX = "PQ1:"
+PREFIX = "PQ1"
+PAGED = re.compile(r"PQ1(?: (\d+)/(\d+))?:")
 
 
 def b45decode(text):
@@ -43,10 +48,30 @@ def b45decode(text):
 
 
 def decode_payload(payload):
+    """Return (page, pages, text); page and pages are 1 for a single code."""
     payload = payload.strip()
-    if not payload.startswith(PREFIX):
+    match = PAGED.match(payload)
+    if match is None:
         raise ValueError("not a PQ1 code (it starts %r)" % payload[:8])
-    return zlib.decompress(b45decode(payload[len(PREFIX):])).decode("utf-8", "replace")
+    page, pages = (int(match.group(1)), int(match.group(2))) if match.group(1) else (1, 1)
+    text = zlib.decompress(b45decode(payload[match.end():])).decode("utf-8", "replace")
+    return page, pages, text
+
+
+def join_pages(decoded):
+    """Join decoded codes: single codes as given, pages of one text in order."""
+    out, pages = [], {}
+    for page, count, text in decoded:
+        if count == 1:
+            out.append(text)
+        else:
+            pages.setdefault(count, {})[page] = text
+    for count, got in pages.items():
+        missing = [str(i) for i in range(1, count + 1) if i not in got]
+        if missing:
+            sys.exit("missing page%s %s of %d" % ("s" if len(missing) > 1 else "", ", ".join(missing), count))
+        out.append("".join(got[i] for i in range(1, count + 1)))
+    return out
 
 
 def read_image(path):
@@ -62,7 +87,7 @@ def read_image(path):
         candidates.append(image.convert("L").resize((image.width // factor, image.height // factor)))
     for candidate in candidates:
         for result in zxingcpp.read_barcodes(candidate):
-            if result.text.startswith(PREFIX):
+            if PAGED.match(result.text):
                 return result.text
     sys.exit("%s: no PQ1 QR code found" % path)
 
@@ -74,7 +99,7 @@ def main():
     else:
         payloads = []
         for arg in args:
-            if arg.startswith(PREFIX):
+            if PAGED.match(arg):
                 payloads.append(arg)
             elif os.path.isfile(arg):
                 with open(arg, "rb") as f:
@@ -86,8 +111,8 @@ def main():
                     payloads.append(read_image(arg))
             else:
                 sys.exit("%s: not a file or PQ1 text" % arg)
-    for payload in payloads:
-        sys.stdout.write(decode_payload(payload))
+    for text in join_pages(decode_payload(p) for p in payloads):
+        sys.stdout.write(text)
 
 
 if __name__ == "__main__":
