@@ -69,6 +69,10 @@ def verify_pins(lock=None):
             raise ValueError(f"{group} must pin a full immutable commit")
     if not re.fullmatch(r"[0-9a-f]{40}", lock["sdk"]["base_commit"]):
         raise ValueError("SDK base must pin a full immutable commit")
+    # The SDK headers can come from a newer runtime-repo commit than the
+    # runtime binaries when that commit only adds headers (the API stays the same).
+    if not re.fullmatch(r"[0-9a-f]{40}", lock["sdk"].get("api_commit", lock["runtime"]["commit"])):
+        raise ValueError("SDK API must pin a full immutable commit")
     required = {"release/sdk.tar.gz", "release/runtime/SAVESTATES_RUNTIME.json"}
     required.update("release/runtime/" + n for n in ("os.bin", "os20.rbf_r", "loader.bin"))
     if set(lock["sha256"]) != required:

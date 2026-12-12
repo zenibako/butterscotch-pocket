@@ -9,7 +9,7 @@
 #define OF_LOG_SLOT_FILE "undertale_1.sav"
 #include "../src/openfpga/platform/of_loading.c"
 #include "../src/openfpga/platform/debug_font.c"
-#include "../vendor/qrcodegen/qrcodegen.c"
+#include "qrcodegen/qrcodegen_impl.h" /* the SDK's copy */
 #define STB_IMAGE_WRITE_IMPLEMENTATION
 #include "stb_image_write.h"
 

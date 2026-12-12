@@ -25,6 +25,7 @@
 #include "of_font.h"
 #include "of_loading.h"
 #include "of_menu.h"
+#define OF_QR_IMPLEMENTATION /* the SDK's QR module, qrcodegen and zlib writer, compiled here */
 #include "of_qr.h"
 #include "of_strings.h"
 #include "of_native.h"
@@ -1112,7 +1113,7 @@ bool ofPlatformShowLogAndHalt(void) {
      * tools/pq1-decode.py reads it back. After a fatal error the log comes
      * first, since the error can be read there; the QR code then holds the
      * log's end. Any button switches between the two. */
-    static OfQr qr;
+    static of_qr_t qr;
     size_t qrLen = 0;
     bool keepEnd = false;
     const char *qrText = ofLogQrText(&qrLen, &keepEnd);
@@ -1127,14 +1128,14 @@ bool ofPlatformShowLogAndHalt(void) {
     for (;;) {
         if (showQr && !qrMade) {
             qrMade = true;
-            if (!ofQrMake(&qr, ofLogHeader(), qrText, qrLen, keepEnd, g_nextW, g_nextH - qrTop))
+            if (!of_qr_make(&qr, ofLogHeader(), qrText, qrLen, keepEnd, g_nextW, g_nextH - qrTop))
                 ofLogPrint("QR code: could not be made\n");
         }
         g_nextFb = (uint16_t *) (void *) of_video_surface();
         swrFramebufferTouched();
         if (showQr && qr.size > 0) {
             for (int i = 0; i < qrTop * g_nextW; i++) g_nextFb[i] = 0x7FFF;
-            ofQrDraw(&qr, g_nextFb + qrTop * g_nextW, g_nextW, g_nextH - qrTop, g_nextW, 0x0000, 0x7FFF);
+            of_qr_draw16(&qr, g_nextFb + qrTop * g_nextW, g_nextW, g_nextH - qrTop, g_nextW, 0x0000, 0x7FFF);
             ofPerfDrawMode(g_nextFb, g_nextW, g_nextH, "Any button: log");
         } else {
             ofPerfDrawLogScreen(g_nextFb, g_nextW, g_nextH);
@@ -1906,6 +1907,14 @@ static bool menuUnstick(int direction) {
     return pressAfterMenu(VK_F10, "interact = 0", "clear global.interact");
 }
 
+static bool g_qrAfterMenu = false; /* "Show log as QR code" was chosen; runMenu shows it once the menu closes */
+
+static bool menuShowLogQr(int direction) {
+    (void) direction;
+    g_qrAfterMenu = true;
+    return true;
+}
+
 static bool menuSaveLog(int direction) {
     (void) direction;
     bool saved = ofLogDump();
@@ -1945,6 +1954,8 @@ static bool menuSnapshotReason(int direction) {
 static const OfMenuRow g_debugRows[] = {
     { "Save log to SD card", NULL, menuSaveLog, NULL,
       "Writes the debug log. Quit through the Analogue menu to keep it." },
+    { "Show log as QR code", NULL, menuShowLogQr, NULL,
+      "Shows the last report, or the log's end, as QR codes to photograph." },
     { "Save-state status", menuSnapshotValue, menuSnapshotReason, NULL,
       "Checks this scene. Use Pocket controls to save or load a Memory." },
     { "Audio mode", menuAudioValue, menuAudio, NULL,
@@ -2004,6 +2015,125 @@ static void menuIdle(void) {
     platformBusyTick();
     ofSavestateMenuPoll();
 }
+/* Most pages of the log's end: more is too many photos to take. */
+#define OF_LOG_QR_END_PAGES 4
+
+/* Text the QR screen pages through: the last report whole, else the end of
+ * the log, as much of it as OF_LOG_QR_END_PAGES codes hold. */
+static int logQrPages(const char *all, size_t len, bool keepEnd, int width, int height, const char **text,
+                      size_t *starts) {
+    *text = all;
+    int maxPages = keepEnd ? OF_LOG_QR_END_PAGES : OF_QR_MAX_PAGES;
+    int pages = of_qr_paginate(all, len, width, height, starts, maxPages);
+    /* Too long for every page: keep the end instead, from a line start. */
+    for (int tries = 0; keepEnd && pages > 0 && starts[pages] < len && tries < 4; tries++) {
+        size_t fits = starts[pages] - starts[0];
+        size_t from = len - fits + fits / 16 * (size_t) tries;
+        while (from < len && all[from - 1] != '\n') from++;
+        *text = all + from;
+        pages = of_qr_paginate(*text, len - from, width, height, starts, maxPages);
+        if (pages > 0 && starts[pages] >= len - from) break;
+    }
+    return pages;
+}
+
+/* "Show log as QR code": the codes one page at a time over a white screen,
+ * at 640x480 where the core has it. Left/right turn the page; any other
+ * button goes back to the game. tools/pq1-decode.py joins the photos. */
+static void showLogQrScreen(void) {
+    int gameW = g_nextW, gameH = g_nextH;
+    uint16_t *gameFb = g_nextFb;
+    size_t gameBytes = (size_t) gameW * (size_t) gameH * sizeof(uint16_t);
+    uint16_t *game = (uint16_t *) malloc(gameBytes);
+    if (game == NULL) {
+        logWarn("QR code: no memory for it\n");
+        return;
+    }
+    /* The game's picture, to put back: the menu left it in the buffer it showed last. */
+    if (g_menuShownIn != NULL && g_modeStride == gameW * (int) sizeof(uint16_t)) memcpy(game, g_menuShownIn, gameBytes);
+    else memcpy(game, g_nextFb, gameBytes);
+
+    int width = OF_HIRES_W, height = OF_HIRES_H;
+    if (!g_hiresAvailable || !useLogMode(width, height)) {
+        width = OF_SCREEN_W;
+        height = OF_SCREEN_H;
+        if (!useLogMode(width, height)) width = 0;
+    }
+    if (width > 0) {
+        g_nextW = width;
+        g_nextH = height;
+        int labelScale = ofFontScale(width);
+        int qrTop = ofFontLineHeight(labelScale) + 4 * labelScale;
+        static of_qr_t qr;
+        static size_t starts[OF_QR_MAX_PAGES + 1];
+        /* A copy: a line logged from here on can move the log's history. */
+        size_t logLen = 0;
+        bool keepEnd = false;
+        const char *logText = ofLogQrText(&logLen, &keepEnd);
+        char *copy = (char *) malloc(logLen + 1);
+        const char *text = NULL;
+        int pages = 0;
+        if (copy != NULL) {
+            memcpy(copy, logText, logLen);
+            copy[logLen] = '\0';
+            pages = logQrPages(copy, logLen, keepEnd, width, height - qrTop, &text, starts);
+        }
+        logInfo("QR code: %d page%s\n", pages, pages == 1 ? "" : "s");
+        int page = 0, made = -1;
+#ifdef OF_PC
+        const char *wantPage = getenv("BS_QR_PAGE");
+        if (wantPage != NULL && pages > 0) page = ((atoi(wantPage) % pages) + pages) % pages;
+#endif
+        for (bool open = pages > 0; open;) {
+            if (made != page) {
+                made = page;
+                if (!of_qr_make_page(&qr, text, starts, page, pages, width, height - qrTop)) {
+                    ofLogPrint("QR code: could not be made\n");
+                    break;
+                }
+            }
+            uint16_t *fb = (uint16_t *) (void *) of_video_surface();
+            /* g_nextFb and g_nextW/H stay a pair: a refused Memory request
+             * (menuIdle) draws its notice over the frame they name. */
+            g_nextFb = fb;
+            swrFramebufferTouched();
+            for (int i = 0; i < qrTop * width; i++) fb[i] = 0x7FFF;
+            of_qr_draw16(&qr, fb + qrTop * width, width, height - qrTop, width, 0x0000, 0x7FFF);
+            char label[64];
+            if (pages > 1) snprintf(label, sizeof(label), "Page %d/%d. Left/right: page. Other: back", page + 1, pages);
+            else snprintf(label, sizeof(label), "Any button: back");
+            ofPerfDrawMode(fb, width, height, label);
+#ifdef OF_PC
+            if (g_menuDump) {
+                const char *path = getenv("BS_DUMP_PATH");
+                writePictureTo(path != NULL ? path : "frame.ppm", fb, width, height);
+                exit(0);
+            }
+#endif
+            of_video_flip();
+            for (;;) {
+                menuIdle();
+                usleep(16000);
+                of_input_poll();
+                if (of_btn_pressed(OF_BTN_LEFT)) page = (page + pages - 1) % pages;
+                else if (of_btn_pressed(OF_BTN_RIGHT)) page = (page + 1) % pages;
+                else if (of_btn_pressed(0xFFFF)) open = false;
+                else continue;
+                break;
+            }
+        }
+        free(copy);
+    }
+
+    g_nextFb = gameFb;
+    g_nextW = gameW;
+    g_nextH = gameH;
+    matchVideoMode(gameW, gameH);
+    if (g_modeW == gameW && g_modeH == gameH) menuPresent(game);
+    swrFramebufferTouched();
+    free(game);
+}
+
 static void runMenu(void) {
     /* Over the picture last shown, at the size it was shown. */
     if (g_nextFb == NULL || !g_showingFramebuffer || g_nextW != g_modeW || g_nextH != g_modeH) return;
@@ -2016,6 +2146,10 @@ static void runMenu(void) {
     logInfo("Menu\n");
     if (!ofMenuRun(&menu, g_nextFb, g_nextW, g_nextH)) logWarn("Menu: no memory for it\n");
     swrFramebufferTouched(); /* the menu drew into the display's buffers */
+    if (g_qrAfterMenu) {
+        g_qrAfterMenu = false;
+        showLogQrScreen();
+    }
     /* The menu drew into the display's buffers, which can include the one
      * the last frame was drawn in; the game's picture is now in the buffer it
      * showed last. A paused game shows that one again (the log screen too). */

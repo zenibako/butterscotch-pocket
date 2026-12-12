@@ -5,7 +5,7 @@
 #include "of_loading.h"
 
 #include "of_font.h"
-#include "qrcodegen.h"
+#include "qrcodegen/qrcodegen.h" /* the SDK's copy; of_platform.c compiles it */
 
 #include <limits.h>
 #include <stdio.h>

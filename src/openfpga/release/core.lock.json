@@ -7,6 +7,8 @@
   "sdk": {
     "base_repository": "openfpgaOS/openfpgaSDK",
     "base_commit": "a408ddc12aed0dfaa4aa22c06af82f829db77126",
+    "api_repository": "zenibako/openfpgaCore",
+    "api_commit": "4958d586806c1070a73e45119140b8255d28586c",
     "api_source": "src/firmware/api",
     "archive": "release/sdk.tar.gz"
   },
@@ -27,7 +29,7 @@
     "version": "13.2.0-11ubuntu1+12"
   },
   "sha256": {
-    "release/sdk.tar.gz": "5e041f1c9c3327f8e411f5918e27ce891ab2d82669c19bba086a30f13a7ca12e",
+    "release/sdk.tar.gz": "85e350e23245b7cae8bc7a1181708c040bcfe3a60ffaf9829f6b54b907a1aeb0",
     "release/runtime/SAVESTATES_RUNTIME.json": "e69bfaef80fb9e7da9f0cae7d4438fa36c1eced3f49e9f8c1e8a25466b8cac66",
     "release/runtime/loader.bin": "fc1f8d37eb0fb322006b4428f0b59d2801c9b74978bd3f24103f5f9bbfca3c99",
     "release/runtime/os.bin": "016bcd22002327b1d864c7df0d1313f6a9e34cc874696729fa1f65f33fd97fb6",
