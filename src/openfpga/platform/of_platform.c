@@ -2081,7 +2081,7 @@ static void showLogQrScreen(void) {
         int page = 0, made = -1;
 #ifdef OF_PC
         const char *wantPage = getenv("BS_QR_PAGE");
-        if (wantPage != NULL && pages > 0) page = atoi(wantPage) % pages;
+        if (wantPage != NULL && pages > 0) page = ((atoi(wantPage) % pages) + pages) % pages;
 #endif
         for (bool open = pages > 0; open;) {
             if (made != page) {
