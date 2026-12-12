@@ -47,30 +47,39 @@ def b45decode(text):
     return bytes(out)
 
 
+MAX_PAGES = 16  # OF_QR_MAX_PAGES in the SDK's of_qr.h
+
+
 def decode_payload(payload):
-    """Return (page, pages, text); page and pages are 1 for a single code."""
+    """Return (page, pages, bytes); page and pages are 1 for a single code."""
     payload = payload.strip()
     match = PAGED.match(payload)
     if match is None:
         raise ValueError("not a PQ1 code (it starts %r)" % payload[:8])
     page, pages = (int(match.group(1)), int(match.group(2))) if match.group(1) else (1, 1)
-    text = zlib.decompress(b45decode(payload[match.end():])).decode("utf-8", "replace")
-    return page, pages, text
+    if not 1 <= page <= pages <= MAX_PAGES:
+        raise ValueError("bad page number %d/%d" % (page, pages))
+    return page, pages, zlib.decompress(b45decode(payload[match.end():]))
 
 
 def join_pages(decoded):
-    """Join decoded codes: single codes as given, pages of one text in order."""
+    """Join decoded codes: single codes as given, pages of one text in order.
+
+    Pages split the text by bytes, so they are joined before UTF-8 decoding."""
     out, pages = [], {}
-    for page, count, text in decoded:
+    for page, count, data in decoded:
         if count == 1:
-            out.append(text)
-        else:
-            pages.setdefault(count, {})[page] = text
+            out.append(data.decode("utf-8", "replace"))
+            continue
+        got = pages.setdefault(count, {})
+        if page in got and got[page] != data:
+            sys.exit("two different page %d of %d: photos from more than one log?" % (page, count))
+        got[page] = data
     for count, got in pages.items():
         missing = [str(i) for i in range(1, count + 1) if i not in got]
         if missing:
             sys.exit("missing page%s %s of %d" % ("s" if len(missing) > 1 else "", ", ".join(missing), count))
-        out.append("".join(got[i] for i in range(1, count + 1)))
+        out.append(b"".join(got[i] for i in range(1, count + 1)).decode("utf-8", "replace"))
     return out
 
 
