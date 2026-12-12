@@ -2020,10 +2020,8 @@ static void menuIdle(void) {
 
 /* Text the QR screen pages through: the last report whole, else the end of
  * the log, as much of it as OF_LOG_QR_END_PAGES codes hold. */
-static int logQrPages(int width, int height, const char **text, size_t *starts) {
-    size_t len = 0;
-    bool keepEnd = false;
-    const char *all = ofLogQrText(&len, &keepEnd);
+static int logQrPages(const char *all, size_t len, bool keepEnd, int width, int height, const char **text,
+                      size_t *starts) {
     *text = all;
     int maxPages = keepEnd ? OF_LOG_QR_END_PAGES : OF_QR_MAX_PAGES;
     int pages = of_qr_paginate(all, len, width, height, starts, maxPages);
@@ -2067,8 +2065,18 @@ static void showLogQrScreen(void) {
         int qrTop = ofFontLineHeight(labelScale) + 4 * labelScale;
         static of_qr_t qr;
         static size_t starts[OF_QR_MAX_PAGES + 1];
+        /* A copy: a line logged from here on can move the log's history. */
+        size_t logLen = 0;
+        bool keepEnd = false;
+        const char *logText = ofLogQrText(&logLen, &keepEnd);
+        char *copy = (char *) malloc(logLen + 1);
         const char *text = NULL;
-        int pages = logQrPages(width, height - qrTop, &text, starts);
+        int pages = 0;
+        if (copy != NULL) {
+            memcpy(copy, logText, logLen);
+            copy[logLen] = '\0';
+            pages = logQrPages(copy, logLen, keepEnd, width, height - qrTop, &text, starts);
+        }
         logInfo("QR code: %d page%s\n", pages, pages == 1 ? "" : "s");
         int page = 0, made = -1;
 #ifdef OF_PC
@@ -2110,6 +2118,7 @@ static void showLogQrScreen(void) {
                 break;
             }
         }
+        free(copy);
     }
 
     g_nextW = gameW;
