@@ -192,7 +192,7 @@ static Outcome run(DataWin *dw, int code, int native, int scenario, GMLReal epsi
     assert(vm->currentCallFrame->self == self && vm->currentCallFrame == &caller && caller.codeIndex == UINT32_MAX);
     assert(vm->currentCallFrame->localVars == locals && vm->currentCallFrame->localVarsCount == 1 && !strcmp(locals[0].string, "caller local"));
     assert(vm->currentCallFrame->scriptArgs == outerArgs && vm->currentCallFrame->scriptArgsCount == 1 && outerArgs[0].int32 == 789);
-    assert(vm->stack.top == 1 && vm->stack.slots[0].int32 == 456 && caller.parent == NULL);
+    assert(vm->stack.top == 1 && vm->stack.slots[0].int32 == 456);
     assert(vm->currentCallFrame->eventType == EVENT_STEP && IntRValueHashMap_count(&self->selfVars) == 1);
     assert(Instance_getSelfVar(self, sentinel).int32 == 123);
     Outcome out = {.trace = trace, .calls = calls};

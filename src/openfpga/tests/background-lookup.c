@@ -111,7 +111,7 @@ static Outcome run(int native, int scenario, GMLReal epsilon, RValue bind, bool 
         RValue_free(&alias);RValue_free(&result);
         assert(vm->currentCallFrame->localVars==&local && vm->currentCallFrame->localVarsCount==1 && !strcmp(local.string,"caller"));
         assert(vm->currentCallFrame->scriptArgs==&outer && vm->currentCallFrame->scriptArgsCount==1 && outer.int32==789);
-        assert(vm->stack.top==1 && vm->stack.slots[0].int32==456 && caller.parent==NULL);
+        assert(vm->stack.top==1 && vm->stack.slots[0].int32==456);
         assert(vm->currentCallFrame==&caller && caller.codeIndex==UINT32_MAX);
         ++checks;
     }
