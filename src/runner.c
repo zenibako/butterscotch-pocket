@@ -408,7 +408,6 @@ static void Runner_executeCallLaterCallback(VMContext* ctx, RValue callback) {
         frame.eventObjectIndex = eventObject;
         frame.eventType = eventType;
         frame.eventSubtype = eventSubtype;
-        frame.parent = caller;
         ctx->currentCallFrame = &frame;
         result = builtin(ctx, nullptr, 0);
         ctx->currentCallFrame = caller;
