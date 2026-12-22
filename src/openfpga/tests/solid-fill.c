@@ -678,6 +678,93 @@ static void checkPitch(int pitch, int alpha, uintpixel_t color, int pattern)
     checks += sizeof(actual) / sizeof(actual[0]);
 }
 
+static int randomBelow(unsigned* seed, int limit)
+{
+    *seed = *seed * 1103515245u + 12345u;
+    return (int) (*seed >> 16) % limit;
+}
+
+// Frames of a scrolling two-pass grid with fills and sprites over it, drawn with rows left out where the
+// last frame's fill covered them and drawn whole: the buffers must agree at the end of every frame.
+static void checkCoveredRows(void)
+{
+    enum { WIDTH = 160, HEIGHT = 96, SIDE = 25, FRAMES = 4000 };
+    static uintpixel_t actual[WIDTH * HEIGHT], expected[WIDTH * HEIGHT];
+    uintpixel_t cells[SIDE * SIDE], dots[12 * 12];
+    for (int i = 0; i < SIDE * SIDE; ++i) cells[i] = i % SIDE == 3 || i / SIDE == 5 ? 0xd00d : 0;
+    for (int i = 0; i < 12 * 12; ++i) dots[i] = i % 5 ? (uintpixel_t) (0x8000 | i * 211) : 0;
+    SWTexture* grid = swrCreateTextureEx(NULL, SIDE, SIDE, false);
+    SWTexture* sprite = swrCreateTextureEx(NULL, 12, 12, false);
+    memcpy(grid->buffer, cells, sizeof(cells));
+    memcpy(sprite->buffer, dots, sizeof(dots));
+    grid->immutable = sprite->immutable = true;
+    unsigned seed = 172, owed = 0, dropped = 0, after = 0;
+    int panel = 60;
+    for (int frame = 0; frame < FRAMES; ++frame) {
+        for (int i = 0; i < WIDTH * HEIGHT; ++i) {
+            actual[i] = 0xfc1f; // what an owed row must never show
+            expected[i] = 0x83e0;
+        }
+        if (randomBelow(&seed, 8) == 0) panel = randomBelow(&seed, HEIGHT);
+        unsigned draws = seed;
+        for (int whole = 0; whole < 2; ++whole) {
+            SWRenderer swr = {0};
+            swr.fb = swr.mainFb = whole ? expected : actual;
+            swr.fbPitch = swr.width = swr.mainWidth = swr.portW = swr.maxX = WIDTH;
+            swr.height = swr.mainHeight = swr.portH = swr.maxY = HEIGHT;
+            swr.scaleX = swr.scaleY = 1.0f;
+            swr.blendMode = bm_normal;
+            seed = draws;
+            swr.clearHeld = true;
+            swr.clearHeldColor = 0x8000;
+            for (int pass = 0; pass < 2; ++pass) {
+                int at = pass ? -frame / 2 % SIDE : frame % SIDE - SIDE;
+                if (!swrTiledHold(&swr, grid, 0, 0, SIDE, SIDE, at, at, SIDE, SIDE, 9, 7, 0xffffff, pass ? 0.5f : 1.0f)) exit(1);
+            }
+            if (randomBelow(&seed, 3) == 0) swrFillHold(&swr, 0x8000, 128);
+            // The whole drawing leaves nothing out and must not disturb what the other one learned.
+            static int nextY0, nextY1, nextHeight;
+            if (whole) swrTiledOwed.coverHeight = 0;
+            swrClearSettle(&swr);
+            bool isOwed = swrTiledOwed.y0 != swrTiledOwed.y1;
+            if (whole && isOwed) exit(1);
+            owed += isOwed;
+            for (int d = randomBelow(&seed, 5); d >= 0; --d) {
+                if (d == 0 && randomBelow(&seed, 6) != 0) {
+                    swrFillRectangle(&swr.base, -3, (float) panel, WIDTH + 5, HEIGHT, 0x8000, 1.0f);
+                    dropped += !whole && isOwed && swrTiledOwed.y0 == swrTiledOwed.y1;
+                } else if (randomBelow(&seed, 2)) {
+                    int x = randomBelow(&seed, WIDTH) - 10, y = randomBelow(&seed, randomBelow(&seed, 3) ? 45 : HEIGHT) - 10;
+                    swrDrawSprite(&swr.base, x, y, 12, 12, sprite, 0, 0, 12, 12, 0xffffff, randomBelow(&seed, 2) ? 1.0f : 0.5f);
+                } else {
+                    int x = randomBelow(&seed, WIDTH), y = randomBelow(&seed, randomBelow(&seed, 3) ? 45 : HEIGHT);
+                    swrFillRectangle(&swr.base, (float) x, (float) y, (float) (x + randomBelow(&seed, 40)), (float) (y + randomBelow(&seed, 20)), 0xfc00, randomBelow(&seed, 2) ? 1.0f : 0.4f);
+                }
+            }
+            swrOverlayFlush(&swr);
+            after += !whole && swrTiledOwed.y0 != swrTiledOwed.y1;
+            swrTiledOwedSettle(&swr);
+            if (!whole) {
+                nextY0 = swrTiledOwed.coverY0; nextY1 = swrTiledOwed.coverY1; nextHeight = swrTiledOwed.coverHeight;
+            } else {
+                swrTiledOwed.coverY0 = nextY0; swrTiledOwed.coverY1 = nextY1; swrTiledOwed.coverHeight = nextHeight;
+            }
+        }
+        if (memcmp(actual, expected, sizeof(actual))) {
+            fprintf(stderr, "FAIL: rows left out under a fill, frame %d\n", frame);
+            exit(1);
+        }
+        checks += WIDTH * HEIGHT;
+    }
+    if (owed < FRAMES / 4 || dropped < FRAMES / 8 || after == 0) {
+        fprintf(stderr, "FAIL: covered rows hardly tried (%u owed, %u dropped, %u at the end)\n", owed, dropped, after);
+        exit(1);
+    }
+    memset(&swrTiledOwed, 0, sizeof(swrTiledOwed));
+    swrFreeTexture(grid);
+    swrFreeTexture(sprite);
+}
+
 int main(int argc, char** argv)
 {
     (void) argv;
@@ -699,6 +786,7 @@ int main(int argc, char** argv)
     checkDoubledSprite();
     checkTintedDoubledSprite();
     checkHalfBlend();
+    checkCoveredRows();
     negativeControl = argc > 1;
     if (negativeControl) checkRow(1, 1, 133, 0x8000, 0);
     static const uintpixel_t colors[] = {0, 0x8000, 0xffff, 0xfc00, 0x83e0, 0x801f, 0x1234};

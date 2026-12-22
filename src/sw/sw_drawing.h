@@ -76,6 +76,10 @@ bool swrTiledHold(SWRenderer* swr, SWTexture* texture, int sx, int sy, int sw, i
                   int firstX, int firstY, int tileW, int tileH, int countX, int countY,
                   uint32_t color, float alphaf);
 void swrTiledHeldWrite(SWRenderer* swr, uintpixel_t color);
+// Rows of a held background left unwritten because a fill is expected to cover them: written now, or no longer
+// needed. Anything that reads the main buffer, or writes it without marking it first, settles them.
+void swrTiledOwedSettle(SWRenderer* swr);
+void swrTiledOwedDrop(SWRenderer* swr);
 bool swrFillHold(SWRenderer* swr, uintpixel_t pxcolor, int alphaInt);
 void swrFillHeldDrop(void);
 // Whether a held tiled pass reads from the texture itself (one too big to copy).

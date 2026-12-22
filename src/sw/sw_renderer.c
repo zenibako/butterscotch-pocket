@@ -273,6 +273,7 @@ static uint64_t swrFillTiles(SWRenderer* swr, const SWDirtyBuffer* d, const uint
 
 void swrClearMain(SWRenderer* swr, uintpixel_t color)
 {
+    swrTiledOwedDrop(swr); // this covers them
     SWDirtyBuffer* d = swr->dirty;
     if (d == NULL || d->fb != swr->mainFb || d->width != swr->mainWidth || d->height != swr->mainHeight) {
         swrFillPixels(swr->mainFb, (size_t) swr->mainWidth * swr->mainHeight, color);
@@ -504,6 +505,7 @@ static void SWRenderer_endFrameEnd(Renderer* renderer)
     swrOverlayFlush((SWRenderer*) renderer);
     SWRenderer* swr = (SWRenderer*) renderer;
     assert(!swr->drawingToSurface);
+    swrTiledOwedSettle(swr);
     
 #ifdef SW_DEBUG_FRAME_DRAW_BOUNDS
     logDebug("swr: end drawing frame\n");
@@ -1592,6 +1594,7 @@ static void SWRenderer_clearScreen(Renderer* renderer, uint32_t color, float alp
         // This one covers them.
         swrHeldUnderDiscard(swr);
         swr->clearHeld = false;
+        swrTiledOwedDrop(swr);
     }
     swrOverlayFlush(swr);
     
@@ -1893,6 +1896,7 @@ static void SWRenderer_drawSurface(Renderer* renderer, int32_t surfaceID,
     localSurface.solid = localSurface.halfSolid = 0;
     localSurface.halfPhaseX = localSurface.halfPhaseY = 0;
     if (surfaceID == APPLICATION_SURFACE_ID) {
+        swrTiledOwedSettle(swr);
         localSurface.buffer = swr->drawingToSurface ? swr->mainFb : swr->fb;
         localSurface.width = swr->drawingToSurface ? swr->mainWidth : swr->width;
         localSurface.height = swr->drawingToSurface ? swr->mainHeight : swr->height;
@@ -1996,6 +2000,7 @@ static void SWRenderer_surfaceCopy(Renderer* renderer,
     SWTexture temp1, temp2;
     SWTexture *dstSurf, *srcSurf;
     bool freeSrcSurf = false;
+    swrTiledOwedSettle(swr);
     
     if (DestSurfaceID == APPLICATION_SURFACE_ID) {
         dstSurf = &temp1;
@@ -2115,6 +2120,7 @@ static int32_t SWRenderer_createSpriteFromSurface(Renderer* renderer, int32_t su
     SWTexture *srcTex, temp1;
     if (surfaceID == APPLICATION_SURFACE_ID)
     {
+        swrTiledOwedSettle(swr);
         srcTex = &temp1;
         temp1.width = swr->width;
         temp1.height = swr->height;
