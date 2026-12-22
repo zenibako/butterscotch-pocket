@@ -765,6 +765,63 @@ static void checkCoveredRows(void)
     swrFreeTexture(sprite);
 }
 
+// A mirrored layer looks at the picture under it before it draws, to see whether that is mirrored too. Over rows
+// left out it must see the grid that belongs there, not the plain panel the buffer still holds from last frame.
+static void checkCoveredMirror(void)
+{
+    enum { WIDTH = 320, HEIGHT = 240, PANEL = 160, SIDE = 25 };
+    static uintpixel_t actual[WIDTH * HEIGHT], expected[WIDTH * HEIGHT];
+    SWTexture* grid = swrCreateTextureEx(NULL, SIDE, SIDE, false);
+    SWTexture* layer = swrCreateTextureEx(NULL, 128, 32, false);
+    for (int i = 0; i < SIDE * SIDE; ++i) grid->buffer[i] = i % SIDE == 3 || i / SIDE == 5 ? 0xd00d : 0;
+    for (int i = 0; i < 128 * 32; ++i) layer->buffer[i] = (uintpixel_t) (0x8000 | i * 13);
+    grid->immutable = layer->immutable = true;
+    bool merge = swrMirrorMerge;
+    swrMirrorMerge = true;
+    memset(&swrTiledOwed, 0, sizeof(swrTiledOwed));
+    for (int whole = 0; whole < 2; ++whole) {
+        for (int frame = 0; frame < 2; ++frame) {
+            SWRenderer swr = {0};
+            swr.fb = swr.mainFb = whole ? expected : actual;
+            swr.fbPitch = swr.width = swr.mainWidth = swr.portW = swr.maxX = WIDTH;
+            swr.height = swr.mainHeight = swr.portH = swr.maxY = HEIGHT;
+            swr.scaleX = swr.scaleY = 1.0f;
+            swr.blendMode = bm_normal;
+            swr.clearHeld = true;
+            swr.clearHeldColor = 0x8000;
+            if (!swrTiledHold(&swr, grid, 0, 0, SIDE, SIDE, 0, 0, SIDE, SIDE, 13, 10, 0xffffff, 1.0f)) exit(1);
+            if (whole) swrTiledOwed.coverHeight = 0;
+            swrClearSettle(&swr);
+            if (frame == 0) {
+                swrFillRectangle(&swr.base, 0, PANEL, WIDTH, HEIGHT, 0x8000, 1.0f);
+                continue;
+            }
+            if ((swrTiledOwed.y0 != swrTiledOwed.y1) == (whole != 0)) {
+                fprintf(stderr, "FAIL: mirrored layer: rows %s\n", whole ? "left out of the whole drawing" : "not left out");
+                exit(1);
+            }
+            for (int quarter = 0; quarter < 4; ++quarter)
+                swrDrawSprite(&swr.base, 160, 200, quarter == 1 || quarter == 2 ? -128 : 128, quarter >= 2 ? -32 : 32,
+                              layer, 0, 0, 128, 32, 0xffffff, 0.5f);
+            if (swr.mirrorLayers != 1) {
+                fprintf(stderr, "FAIL: the mirrored layer was not held\n");
+                exit(1);
+            }
+            swrOverlayFlush(&swr);
+            swrTiledOwedSettle(&swr);
+        }
+    }
+    if (memcmp(actual, expected, sizeof(actual))) {
+        fprintf(stderr, "FAIL: mirrored layer over rows left out\n");
+        exit(1);
+    }
+    checks += WIDTH * HEIGHT;
+    swrMirrorMerge = merge;
+    memset(&swrTiledOwed, 0, sizeof(swrTiledOwed));
+    swrFreeTexture(grid);
+    swrFreeTexture(layer);
+}
+
 int main(int argc, char** argv)
 {
     (void) argv;
@@ -787,6 +844,7 @@ int main(int argc, char** argv)
     checkTintedDoubledSprite();
     checkHalfBlend();
     checkCoveredRows();
+    checkCoveredMirror();
     negativeControl = argc > 1;
     if (negativeControl) checkRow(1, 1, 133, 0x8000, 0);
     static const uintpixel_t colors[] = {0, 0x8000, 0xffff, 0xfc00, 0x83e0, 0x801f, 0x1234};

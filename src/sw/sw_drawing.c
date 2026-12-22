@@ -1247,6 +1247,7 @@ static void swrMirrorFlush(SWRenderer* swr)
     else if (layers > 0)
     {
         swrOverlayFlushHeld(swr); // anything held before the layers lies under them
+        if (swr->fb == swr->mainFb) swrTiledOwedTouched(swr, cy - h, cy + h); // read here before anything marks it
         
         bool symmetric = true;
         for (int y = 0; y < h && symmetric; y++)
@@ -7058,6 +7059,7 @@ static uintpixel_t* swrTurnedCheckBegin(SWRenderer* swr)
     static int check = -1;
     if (check < 0) check = getenv("BS_CHECK_TURNED_RASTERS") != NULL;
     if (!check || swr->fb != swr->mainFb || swr->fbPitch != swr->mainWidth) return NULL;
+    swrTiledOwedSettle(swr); // the copy put back later has to hold them
     size_t bytes = (size_t) swr->mainWidth * swr->mainHeight * sizeof(uintpixel_t);
     uintpixel_t* copy = (uintpixel_t*) malloc(bytes);
     if (copy == NULL) { logError("swr: BS_CHECK_TURNED_RASTERS could not allocate %zu bytes\n", bytes); abort(); }
