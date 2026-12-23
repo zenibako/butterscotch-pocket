@@ -111,6 +111,7 @@ static int32_t utScopedVarID(VMContext *ctx, const char *name, int32_t scope) {
     return -1;
 }
 
+static int pipeExactResolved; /* game_undertale_pipes.h: 0 not yet, 1 usable, -1 missing */
 static int hotlandVarsResolved; /* game_undertale_hotland.h: 0 not yet, 1 usable, -1 missing built-ins */
 static int writerVarsResolved; /* game_undertale_writer.h: 0 not yet, 1 usable, -1 the callees differ */
 #ifndef ENABLE_VM_TRACING
@@ -145,6 +146,7 @@ static void forgetNativeVm(void) {
     bulletVarsResolved = false;
     writerVarsResolved = 0;
     hotlandVarsResolved = 0;
+    pipeExactResolved = 0;
 #ifndef ENABLE_VM_TRACING
     flipeyeSkippedReady = false;
     mouthSkippedReady = false;
@@ -238,6 +240,7 @@ static bool readNativeNumber(Instance *instance, int32_t id, GMLReal *out) {
 #include "game_undertale_bullets.h"
 #include "game_undertale_writer.h"
 #include "game_undertale_hotland.h"
+#include "game_undertale_pipes.h"
 
 #ifndef ENABLE_VM_TRACING
 static const OfNativeScript g_nativeScripts[] = {
@@ -300,9 +303,9 @@ static const OfNativeCode g_natives[] = {
     { "gml_Object_obj_gigavine_Step_0", 540, 0x4097e114074c9429ull, floweyVineStep },
     { "gml_Object_obj_eyeshot_a_Step_0", 108, 0x18f12b40727b60b2ull, floweyEyeShotStep },
     { "gml_Object_obj_orangeparticle_Step_0", 392, 0x85cd9b4f052c0694ull, orangeParticleStep },
-    { "gml_Object_obj_floweypipetest_Draw_0", 2292, 0xd060939f37f20db1ull, floweyPipeDraw1 },
-    { "gml_Object_obj_floweypipetest_2_Draw_0", 2496, 0xc784a157fab0292eull, floweyPipeDraw2 },
-    { "gml_Object_obj_floweypipetest_3_Draw_0", 2148, 0x543e2f97612cf23cull, floweyPipeDraw3 },
+    { "gml_Object_obj_floweypipetest_Draw_0", 2292, 0xd060939f37f20db1ull, floweyPipeNative1 },
+    { "gml_Object_obj_floweypipetest_2_Draw_0", 2496, 0xc784a157fab0292eull, floweyPipeNative2 },
+    { "gml_Object_obj_floweypipetest_3_Draw_0", 2148, 0x543e2f97612cf23cull, floweyPipeNative3 },
     { "gml_Object_obj_flowey_bgdraw_Draw_0", 272, 0x746a6e5ff0305b36ull, floweyBackgroundMotion },
     { "gml_Object_obj_floweyarm_Draw_0", 1824, 0x92efb78232475f92ull, floweyIdleArm },
     { "gml_Object_obj_fleshface_Draw_0", 676, 0x8f63731ba96dfb2bull, floweyFleshFace },
