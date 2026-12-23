@@ -34,7 +34,7 @@ latest downloads are not external build inputs.
 |---|---|
 | Runner / Pocket platform / tools | Current clean `zenibako/butterscotch-pocket` checkout; actual full commit recorded in provenance |
 | SDK base | `openfpgaOS/openfpgaSDK` at `a408ddc12aed0dfaa4aa22c06af82f829db77126` |
-| Matched runtime and API source | `zenibako/openfpgaCore` at `0821fc9016bc60017e587caa3f7689c68fa73813`, published as `pocket-runtime-ad16c2c` |
+| Matched runtime and API source | `zenibako/openfpgaCore` at `e9353ce8dc27cccf5680f9a58f77aa125a638807`, published as `pocket-runtime-e9353ce` |
 | Core compiler | GCC 13.2.0, Ubuntu 24.04 package `gcc-riscv64-unknown-elf=13.2.0-11ubuntu1+12` |
 
 The checked-in `release/sdk.tar.gz` is the SDK snapshot used by this pipeline,
@@ -45,14 +45,18 @@ or runtime provenance mismatch. Historical SDK trees remain in the preserved rel
 repository; they are not active build inputs in this fork.
 
 This is the experimental os20 save-state runtime at 95 MHz from
-[pocket-runtime-ad16c2c](https://github.com/zenibako/openfpgaCore/releases/tag/pocket-runtime-ad16c2c)
+[pocket-runtime-e9353ce](https://github.com/zenibako/openfpgaCore/releases/tag/pocket-runtime-e9353ce)
 (seed 32), with -0.211 ns worst setup slack and +0.041 ns hold slack.
 It is upstream openfpgaOS core 1.0 (openfpgaCore PR #23: 95 MHz, a 128 KB
-os20 data cache) with the fork's save states. The release tag points at the
-PR #23 merge; the published artifacts were built from `0821fc9`, the same
-tree, which is the source revision in the release manifest. API 1.0.0 is
-additive over 0.9.1. This runtime supports app-declared scaler slots. It
-misses its setup timing target.
+os20 data cache) with the fork's save states, and it adds two OS fixes to
+`pocket-runtime-ad16c2c`. A display flip no longer hands out the buffer that
+has just gone on screen (openfpgaCore PR #30), and a Memory load that meets an
+unfinished file read is carried out instead of refused (openfpgaCore PR #32).
+The second fix changes the boot ROM inside the bitstream, so `os.bin` and
+`os20.rbf_r` must come from the same release. The API is still 1.0.0: the
+files in this release's SDK archive are the same as in `pocket-runtime-ad16c2c`'s,
+so `release/sdk.tar.gz` is still that one. This runtime supports app-declared
+scaler slots. It misses its setup timing target.
 The earlier `19d9d50` os20 build had a dual-issue CPU with a
 64 KB data cache; on the Pocket it ran both benchmarks 6 to 7% faster than
 the same release's os25. It drops only GPU span features Butterscotch does not
@@ -109,7 +113,7 @@ compiler and Python. Use a clean checkout of this repository:
 
 ```sh
 git clone https://github.com/zenibako/openfpgaCore.git src/openfpga/out/runtime-source
-git -C src/openfpga/out/runtime-source checkout --detach 0821fc9016bc60017e587caa3f7689c68fa73813
+git -C src/openfpga/out/runtime-source checkout --detach e9353ce8dc27cccf5680f9a58f77aa125a638807
 python3 src/openfpga/release/pipeline.py validate
 python3 -m unittest discover -s src/openfpga/release -p 'test_*.py'
 
