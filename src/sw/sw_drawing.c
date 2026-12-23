@@ -578,6 +578,13 @@ static void swrDrawHLineInt(Renderer* renderer, int dx, int dy, int dw, uintpixe
     if (color == color2)
     {
         uintpixel_t *line = &swr->fb[dy * swr->fbPitch + dx];
+#if PIXEL_SIZE == 32 || PIXEL_SIZE == 16
+        if (blendmode == bm_normal && alpha > 253) // alphaBlend would store the colour itself at every pixel
+        {
+            swrFillPixels(line, (size_t) dw, color);
+            return;
+        }
+#endif
 #ifdef SW_HAS_PREMUL_BLEND
         if (blendmode == bm_normal && swrIsPartialAlpha(alpha))
         {
@@ -4966,6 +4973,7 @@ static bool swrFillKnownTiles(SWRenderer* swr, int x1i, int y1i, int xd, int yd,
         uintpixel_t* line = &swr->fb[y * swr->fbPitch];
         uint32_t marked = before[y >> SWR_DIRTY_TILE_H_SHIFT];
         uint32_t span = swrDirtyMask(dx, end);
+        if ((marked & span) == 0 && !changes && !check) continue;
         if ((marked & span) == span) {
             swrDrawHLineInt((Renderer*) swr, dx, y, dw, color, color, alpha);
             continue;
@@ -5002,7 +5010,52 @@ static bool swrFillKnownTiles(SWRenderer* swr, int x1i, int y1i, int xd, int yd,
 }
 #endif
 
-static void swrTiledOwedFill(SWRenderer* swr, int x0, int y0, int x1, int y1);
+static bool swrTiledOwedFill(SWRenderer* swr, int x0, int y0, int x1, int y1);
+
+#ifdef SW_HAS_PREMUL_BLEND
+// Forgets what the main buffer's marks are about, if every tile has one, and has them be about `color` from here on
+// (see SWDirtyBuffer): a tile that is filled with it can then do without.
+static void swrDirtyAbout(SWRenderer* swr, uintpixel_t color)
+{
+    SWDirtyBuffer* d = swr->dirty;
+    if (d == NULL || d->fb != swr->mainFb || d->width != swr->mainWidth || d->height != swr->mainHeight ||
+        (swr->dirtyMark != NULL && swr->dirtyMark != d) || swr->baseMode != 0) return;
+    if (!d->known || d->color != color) {
+        uint32_t all = swrDirtyMask(0, d->width);
+        for (int r = (d->height - 1) >> SWR_DIRTY_TILE_H_SHIFT; r >= 0; r--)
+            if (((d->rows[r] | d->baseRows[r]) & all) != all) return;
+        for (int r = 0; r < SWR_DIRTY_MAX_ROWS; r++) { d->rows[r] |= d->baseRows[r]; d->baseRows[r] = 0; }
+        d->baseValid = false;
+        d->tilePicture.count = 0;
+        d->known = true;
+        d->color = color;
+    }
+    swr->dirtyMark = d;
+}
+
+// An opaque fill of columns x0 to x1 and rows y0 to y1 was made: where its colour is the one the main buffer's marks are
+// about, the tiles it covered hold only that again.
+static void swrDirtyFilled(SWRenderer* swr, int x0, int y0, int x1, int y1, uintpixel_t color)
+{
+    SWDirtyBuffer* d = swr->dirty;
+    if (d == NULL || swr->dirtyMark != d || !d->known || d->color != color || swr->baseMode != 0 ||
+        swr->fb != swr->mainFb || d->fb != swr->mainFb || swr->fbPitch != d->width || d->width != swr->mainWidth) return;
+    x0 = swrMax(swrMax(x0, swr->portX), 0); x1 = swrMin(swrMin(x1, swr->maxX), d->width);
+    y0 = swrMax(swrMax(y0, swr->portY), 0); y1 = swrMin(swrMin(y1, swr->maxY), d->height);
+    // The last tiles across and down end where the buffer does.
+    const int w = 1 << SWR_DIRTY_TILE_W_SHIFT, h = 1 << SWR_DIRTY_TILE_H_SHIFT;
+    if (x1 == d->width) x1 += w - 1;
+    if (y1 == d->height) y1 += h - 1;
+    x0 = (x0 + w - 1) & -w; x1 &= -w;
+    y0 = (y0 + h - 1) & -h; y1 &= -h;
+    if (x0 >= x1) return;
+    uint32_t covered = swrDirtyMask(x0, x1);
+    for (int r = y0 >> SWR_DIRTY_TILE_H_SHIFT; r < y1 >> SWR_DIRTY_TILE_H_SHIFT; r++) {
+        d->rows[r] &= ~covered;
+        d->baseRows[r] &= ~covered;
+    }
+}
+#endif
 
 void swrFillRectangle(Renderer* renderer, float x1, float y1, float x2, float y2, uintpixel_t pxcolor, float alpha)
 {
@@ -5064,7 +5117,7 @@ void swrFillRectangle(Renderer* renderer, float x1, float y1, float x2, float y2
         swr->clearHeld = true;
         swrClearSettle(swr);
     }
-    if (opaque) swrTiledOwedFill(swr, x1i, y1i, x1i + xd, y1i + yd + 1);
+    bool overOwed = opaque && swrTiledOwedFill(swr, x1i, y1i, x1i + xd, y1i + yd + 1);
     if (wholeBuffer && opaque && holdable) {
         swr->clearHeld = true;
         swr->clearHeldColor = pxcolor;
@@ -5073,13 +5126,22 @@ void swrFillRectangle(Renderer* renderer, float x1, float y1, float x2, float y2
         return;
     }
     
+    bool drawn = false;
 #ifdef SW_HAS_PREMUL_BLEND
+    // A panel over a background that is written every frame, its rows left out: the next time this buffer comes, what
+    // nothing was drawn on since is still the panel.
+    if (overOwed) swrDirtyAbout(swr, pxcolor);
     // (An opaque fill of the whole buffer goes the usual way below, which keeps it as the buffer's one colour.)
-    if ((!opaque || !wholeBuffer) && swrFillKnownTiles(swr, x1i, y1i, xd, yd, pxcolor, alphaInt)) return;
+    drawn = (!opaque || !wholeBuffer) && swrFillKnownTiles(swr, x1i, y1i, xd, yd, pxcolor, alphaInt);
+#else
+    (void) overOwed;
 #endif
-    for (int y = 0; y <= yd; y++) {
+    for (int y = 0; y <= yd && !drawn; y++) {
         swrDrawHLineInt(renderer, x1i, y1i + y, xd, pxcolor, pxcolor, alphaInt);
     }
+#ifdef SW_HAS_PREMUL_BLEND
+    if (opaque && swr->blendMode == bm_normal) swrDirtyFilled(swr, x1i, y1i, x1i + xd, y1i + yd + 1, pxcolor);
+#endif
     if (wholeBuffer && opaque) {
         swr->uniformValid = true;
         swr->uniformColor = pxcolor;
@@ -6316,6 +6378,8 @@ static void swrTiledRowsWrite(SWRenderer* swr, uintpixel_t color, int count, int
 //  - so does whatever reads the buffer, the end of the frame included.
 // The passes and fills they are worked out from stay in swrTiledHeld and
 // swrFillHeld until then. A wrong guess costs nothing but the bookkeeping.
+// Until they are written, the tiles in them still hold what was drawn there
+// the last time the buffer was used, and keep the marks they have from then.
 #define SWR_TILED_OWED_MIN 16 // fewer covered rows are not worth it
 static struct {
     int y0, y1;         // the rows owed; y0 == y1: none
@@ -6330,7 +6394,23 @@ static SWDirtyBuffer swrTiledOwedMark; // stands in for dirtyMark while rows are
 static void swrTiledOwedClear(SWRenderer* swr)
 {
     swrTiledOwed.y0 = swrTiledOwed.y1 = 0;
-    if (swr->dirtyMark == &swrTiledOwedMark) swr->dirtyMark = NULL; // all marked, as swrDirtyAll left it
+    if (swr->dirtyMark == &swrTiledOwedMark) swr->dirtyMark = swr->dirty;
+}
+
+// Marks everything but the tiles wholly in rows y0 to y1, about to be owed, which stay as they are.
+static void swrTiledOwedMarks(SWRenderer* swr, int y0, int y1)
+{
+    SWDirtyBuffer* d = swr->dirty;
+    if (d == NULL) return;
+    bool known = d->known && d->fb == swr->mainFb && d->width == swr->mainWidth && d->height == swr->mainHeight;
+    int first = (y0 + (1 << SWR_DIRTY_TILE_H_SHIFT) - 1) >> SWR_DIRTY_TILE_H_SHIFT;
+    int end = y1 >= d->height ? SWR_DIRTY_MAX_ROWS : y1 >> SWR_DIRTY_TILE_H_SHIFT;
+    for (int r = 0; r < SWR_DIRTY_MAX_ROWS; r++) {
+        d->rows[r] = known && r >= first && r < end ? d->rows[r] | d->baseRows[r] : ~0u;
+        d->baseRows[r] = 0;
+    }
+    d->baseValid = false;
+    d->tilePicture.count = 0;
 }
 
 static void swrTiledOwedWrite(SWRenderer* swr, int y0, int y1)
@@ -6343,6 +6423,7 @@ void swrTiledOwedSettle(SWRenderer* swr)
     if (swrTiledOwed.y0 == swrTiledOwed.y1) return;
     int y0 = swrTiledOwed.y0, y1 = swrTiledOwed.y1;
     swrTiledOwedClear(swr);
+    swrDirtyAll(swr);
     swrTiledOwedWrite(swr, y0, y1);
 }
 
@@ -6356,13 +6437,13 @@ NOINLINE void swrTiledOwedTouched(SWRenderer* swr, int y0, int y1)
     if (y0 < swrTiledOwed.y1 && y1 > swrTiledOwed.y0) swrTiledOwedSettle(swr);
 }
 
-// An opaque fill of columns x0 to x1 and rows y0 to y1 is about to be made.
-static void swrTiledOwedFill(SWRenderer* swr, int x0, int y0, int x1, int y1)
+// An opaque fill of columns x0 to x1 and rows y0 to y1 is about to be made. Returns whether it covers rows that were owed.
+static bool swrTiledOwedFill(SWRenderer* swr, int x0, int y0, int x1, int y1)
 {
     bool owed = swrTiledOwed.y0 != swrTiledOwed.y1;
-    if (!owed && !swrTiledOwed.watching) return;
-    if (swr->fb != swr->mainFb || swr->fbPitch != swr->mainWidth || swr->blendMode != bm_normal) return;
-    if (x0 > 0 || x1 < swr->mainWidth || swr->portX > 0 || swr->maxX < swr->mainWidth) return;
+    if (!owed && !swrTiledOwed.watching) return false;
+    if (swr->fb != swr->mainFb || swr->fbPitch != swr->mainWidth || swr->blendMode != bm_normal) return false;
+    if (x0 > 0 || x1 < swr->mainWidth || swr->portX > 0 || swr->maxX < swr->mainWidth) return false;
     if (y0 < swr->portY) y0 = swr->portY;
     if (y1 > swr->maxY) y1 = swr->maxY;
     if (y0 < 0) y0 = 0;
@@ -6375,18 +6456,22 @@ static void swrTiledOwedFill(SWRenderer* swr, int x0, int y0, int x1, int y1)
         swrTiledOwed.coverHeight = swr->mainHeight;
     }
     int from = swrTiledOwed.y0, to = swrTiledOwed.y1;
-    if (!owed || y0 >= to || y1 <= from) return;
+    if (!owed || y0 >= to || y1 <= from) return false;
     swrTiledOwedClear(swr);
+    swrDirtyRect(swr, 0, from, swr->mainWidth, y0);
     swrTiledOwedWrite(swr, from, y0);
+    swrDirtyRect(swr, 0, y1, swr->mainWidth, to);
     swrTiledOwedWrite(swr, y1, to);
+    return true;
 }
 #else
 void swrTiledOwedSettle(SWRenderer* swr) { (void) swr; }
 void swrTiledOwedDrop(SWRenderer* swr) { (void) swr; }
 void swrTiledOwedTouched(SWRenderer* swr, int y0, int y1) { (void) swr; (void) y0; (void) y1; }
-static void swrTiledOwedFill(SWRenderer* swr, int x0, int y0, int x1, int y1)
+static bool swrTiledOwedFill(SWRenderer* swr, int x0, int y0, int x1, int y1)
 {
     (void) swr; (void) x0; (void) y0; (void) x1; (void) y1;
+    return false;
 }
 #endif
 
@@ -6395,8 +6480,8 @@ static void swrTiledOwedFill(SWRenderer* swr, int x0, int y0, int x1, int y1)
 void swrTiledHeldWrite(SWRenderer* swr, uintpixel_t color)
 {
     swrTiledOwedDrop(swr); // everything is written again
-    swrDirtyAll(swr);
 #if PIXEL_SIZE != 16 || !defined SW_HAS_PREMUL_BLEND || defined SW_DITHERED_BLENDING
+    swrDirtyAll(swr);
     swrFillPixels(swr->mainFb, (size_t) swr->mainWidth * swr->mainHeight, color);
 #else
     static int off = -1, check;
@@ -6418,9 +6503,12 @@ void swrTiledHeldWrite(SWRenderer* swr, uintpixel_t color)
     swrTiledOwed.coverY0 = swrTiledOwed.coverY1 = 0;
     swrTiledOwed.watching = !off;
     if (y0 == y1) {
+        swrDirtyAll(swr);
         swrTiledRowsWrite(swr, color, count, fills, 0, height);
         return;
     }
+    if (check) swrDirtyAll(swr);
+    else swrTiledOwedMarks(swr, y0, y1);
     swrTiledRowsWrite(swr, color, count, fills, 0, y0);
     swrTiledRowsWrite(swr, color, count, fills, y1, height);
     // BS_CHECK_COVERED=1 (a desktop check): a draw that uses an owed row without saying so shows up as this colour.

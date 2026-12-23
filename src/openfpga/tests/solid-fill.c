@@ -822,6 +822,106 @@ static void checkCoveredMirror(void)
     swrFreeTexture(layer);
 }
 
+// Frames drawn into two buffers in turn, as a battle draws them: a grid, a plain clear or a picture, a panel over its
+// lower rows and things over that. What a buffer still holds from its last frame is left alone where that is known to be right,
+// and each frame has to come out as in a renderer that knows nothing of the one before.
+static void checkKeptPanel(void)
+{
+    enum { WIDTH = 160, HEIGHT = 104, SIDE = 25, FRAMES = 12000, GRID = 0, PLAIN = 1, PICTURE = 2 };
+    static uintpixel_t buffers[2][WIDTH * HEIGHT], expected[WIDTH * HEIGHT];
+    static SWDirtyBuffer dirty[2];
+    SWTexture* grid = swrCreateTextureEx(NULL, SIDE, SIDE, false);
+    SWTexture* sprite = swrCreateTextureEx(NULL, 24, 12, false);
+    SWTexture* picture = swrCreateTextureEx(NULL, 120, 80, false);
+    for (int i = 0; i < SIDE * SIDE; ++i) grid->buffer[i] = i % SIDE == 3 || i / SIDE == 5 ? 0xd00d : 0;
+    for (int i = 0; i < 24 * 12; ++i) sprite->buffer[i] = i % 5 == 0 ? 0 : i % 3 ? 0x8000 : (uintpixel_t) (0x8000 | i * 211);
+    for (int i = 0; i < 120 * 80; ++i) picture->buffer[i] = i % 120 / 20 + i / 120 / 20 == 4 ? (uintpixel_t) (0x8000 | i) : 0x8000;
+    grid->immutable = sprite->immutable = picture->immutable = true;
+    memset(&swrTiledOwed, 0, sizeof(swrTiledOwed));
+    for (int b = 0; b < 2; ++b) {
+        dirty[b].fb = buffers[b];
+        dirty[b].width = WIDTH;
+        dirty[b].height = HEIGHT;
+    }
+    unsigned seed = 175;
+    int panelTop = 60, panelBottom = HEIGHT, busy = 3, scene = GRID;
+    uintpixel_t panelColor = 0x8000;
+    unsigned long kept = 0;
+    for (int frame = 0; frame < FRAMES; ++frame) {
+        if (randomBelow(&seed, 60) == 0) { panelTop = randomBelow(&seed, HEIGHT); panelBottom = randomBelow(&seed, 3) ? HEIGHT : panelTop + randomBelow(&seed, 60); }
+        if (randomBelow(&seed, 200) == 0) panelColor = randomBelow(&seed, 3) ? 0x8000 : 0x9ce7;
+        if (randomBelow(&seed, 100) == 0) busy = 1 + randomBelow(&seed, 8);
+        if (randomBelow(&seed, 50) == 0) scene = randomBelow(&seed, 2) ? GRID : 1 + randomBelow(&seed, 2);
+        // Something else wrote into the buffer: nothing is known of it any more (swrFramebufferTouched).
+        if (randomBelow(&seed, 80) == 0) {
+            dirty[frame & 1].known = false;
+            dirty[frame & 1].tilePicture.count = 0;
+            for (int i = 0; i < WIDTH * HEIGHT; ++i) buffers[frame & 1][i] = (uintpixel_t) (0x8000 | i);
+        }
+        unsigned draws = seed;
+        static int nextY0, nextY1, nextWidth, nextHeight;
+        for (int whole = 0; whole < 2; ++whole) {
+            SWRenderer swr = {0};
+            swr.fb = swr.mainFb = whole ? expected : buffers[frame & 1];
+            swr.fbPitch = swr.width = swr.mainWidth = swr.portW = swr.maxX = WIDTH;
+            swr.height = swr.mainHeight = swr.portH = swr.maxY = HEIGHT;
+            swr.scaleX = swr.scaleY = 1.0f;
+            swr.blendMode = bm_normal;
+            if (!whole) swr.dirty = swr.dirtyMark = &dirty[frame & 1];
+            seed = draws;
+            swr.clearHeld = true;
+            swr.clearHeldColor = randomBelow(&seed, 10) ? 0x8000 : 0x9ce7;
+            for (int pass = 0; pass < 2 && scene == GRID; ++pass) {
+                int at = pass ? -frame / 2 % SIDE : frame % SIDE - SIDE;
+                if (!swrTiledHold(&swr, grid, 0, 0, SIDE, SIDE, at, at, SIDE, SIDE, 9, 7, 0xffffff, pass ? 0.5f : 1.0f)) exit(1);
+            }
+            if (scene == PICTURE) swrDrawSprite(&swr.base, 10, 5, 120, 80, picture, 0, 0, 120, 80, 0xffffff, 1.0f);
+            if (whole) swrTiledOwed.coverHeight = 0; // leaves nothing out
+            for (int d = randomBelow(&seed, busy + 1), panelAt = randomBelow(&seed, 3) ? d : randomBelow(&seed, d + 1); d >= 0; --d) {
+                swrClearSettle(&swr);
+                if (d == panelAt && randomBelow(&seed, 15) != 0) {
+                    if (!whole && swrTiledOwed.y0 != swrTiledOwed.y1 && dirty[frame & 1].known && dirty[frame & 1].color == panelColor)
+                        for (int r = panelTop / 16 + 1; r < panelBottom / 16; ++r) kept += 5 - swrBitCount(dirty[frame & 1].rows[r] & 31);
+                    swrFillRectangle(&swr.base, -3, (float) panelTop, WIDTH + 5, (float) panelBottom, panelColor, 1.0f);
+                } else {
+                    int x = randomBelow(&seed, WIDTH + 20) - 20, y = randomBelow(&seed, HEIGHT + 20) - 20;
+                    int right = x + 1 + randomBelow(&seed, 80), bottom = y + 1 + randomBelow(&seed, 50);
+                    switch (randomBelow(&seed, 8)) {
+                    case 0: case 1: swrFillRectangle(&swr.base, (float) x, (float) y, (float) right, (float) bottom, 0x8000, 1.0f); break;
+                    case 2: swrFillRectangle(&swr.base, (float) x, (float) y, (float) right, (float) bottom, 0xfc00, 1.0f); break;
+                    case 3: swrFillRectangle(&swr.base, (float) x, (float) y, (float) right, (float) bottom, 0x8000, 0.5f); break;
+                    case 4: swrDrawLine(&swr.base, (float) x, (float) y, (float) right, (float) bottom, 1.0f, 0xfe88, 0xfe88, 1.0f, SWR_LINE_ALIGN_CENTER); break;
+                    case 5: if (randomBelow(&seed, 6) == 0) swrFillRectangle(&swr.base, 0, 0, WIDTH, HEIGHT, 0x8000, 0.7f); break;
+                    default: swrDrawSprite(&swr.base, x, y, randomBelow(&seed, 4) ? 24 : -24, 12, sprite, 0, 0, 24, 12, 0xffffff, randomBelow(&seed, 3) ? 1.0f : 0.5f); break;
+                    }
+                }
+            }
+            swrOverlayFlush(&swr);
+            swrTiledOwedSettle(&swr);
+            // The whole drawing must not disturb what the other one learned.
+            if (!whole) {
+                nextY0 = swrTiledOwed.coverY0; nextY1 = swrTiledOwed.coverY1; nextWidth = swrTiledOwed.coverWidth; nextHeight = swrTiledOwed.coverHeight;
+            } else {
+                swrTiledOwed.coverY0 = nextY0; swrTiledOwed.coverY1 = nextY1; swrTiledOwed.coverWidth = nextWidth; swrTiledOwed.coverHeight = nextHeight;
+            }
+        }
+        for (int i = 0; i < WIDTH * HEIGHT; ++i) {
+            if (buffers[frame & 1][i] == expected[i]) continue;
+            fprintf(stderr, "FAIL: kept panel, frame %d at %d,%d: %04x, should be %04x\n", frame, i % WIDTH, i / WIDTH, buffers[frame & 1][i], expected[i]);
+            exit(1);
+        }
+        checks += WIDTH * HEIGHT;
+    }
+    if (kept < FRAMES) {
+        fprintf(stderr, "FAIL: hardly anything of a panel was kept (%lu tiles in %d frames)\n", kept, FRAMES);
+        exit(1);
+    }
+    memset(&swrTiledOwed, 0, sizeof(swrTiledOwed));
+    swrFreeTexture(grid);
+    swrFreeTexture(sprite);
+    swrFreeTexture(picture);
+}
+
 int main(int argc, char** argv)
 {
     (void) argv;
@@ -845,6 +945,7 @@ int main(int argc, char** argv)
     checkHalfBlend();
     checkCoveredRows();
     checkCoveredMirror();
+    checkKeptPanel();
     negativeControl = argc > 1;
     if (negativeControl) checkRow(1, 1, 133, 0x8000, 0);
     static const uintpixel_t colors[] = {0, 0x8000, 0xffff, 0xfc00, 0x83e0, 0x801f, 0x1234};
@@ -861,7 +962,7 @@ int main(int argc, char** argv)
         }
     }
     for (int offset = 1; offset <= 2; offset++)
-        for (int width = 0; width < 20; width++)
+        for (int width = 0; width < 40; width++)
             for (int alpha = 0; alpha <= 256; alpha++)
                 checkRow(offset, width, alpha, 0x8d67, 0x7ff0);
     for (int pitch = 23; pitch <= 24; pitch++)
