@@ -67,5 +67,8 @@ jobs:
           # The app token needs this to let Claude read CI runs and logs.
           additional_permissions: |
             actions: read
+          # The scrub covers commands Claude runs, not its own file tools, which
+          # run in the process that holds the token: keep them out of /proc.
           claude_args: |
             --max-turns 30
+            --disallowedTools "Read(//proc/**)" "Grep(//proc/**)" "Glob(//proc/**)"
