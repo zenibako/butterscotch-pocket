@@ -136,8 +136,8 @@ jobs:
       - name: Check exact sine, cosine and angle conversions
         working-directory: butterscotch/src/openfpga
         run: |
-          make exact-trig-fixture
-          ./undertale_pc_exact_trig_fixture
+          make exact-trig-fixture PC_BIN=bs_pc_trig
+          ./bs_pc_trig_exact_trig_fixture
 
       - name: Check save-state regressions with sanitizers
         working-directory: butterscotch/src/openfpga
