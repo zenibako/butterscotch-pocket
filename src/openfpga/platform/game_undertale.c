@@ -98,6 +98,7 @@ static bool backdropVarsResolved;
 static bool snowVarsResolved;
 static bool gradientVarsResolved;
 static bool bulletVarsResolved;
+static int hotlandVarsResolved; /* game_undertale_hotland.h: 0 not yet, 1 usable, -1 missing built-ins */
 static int writerVarsResolved; /* game_undertale_writer.h: 0 not yet, 1 usable, -1 the callees differ */
 #ifndef ENABLE_VM_TRACING
 static bool flipeyeSkippedReady;
@@ -130,6 +131,7 @@ static void forgetNativeVm(void) {
     gradientVarsResolved = false;
     bulletVarsResolved = false;
     writerVarsResolved = 0;
+    hotlandVarsResolved = 0;
 #ifndef ENABLE_VM_TRACING
     flipeyeSkippedReady = false;
     mouthSkippedReady = false;
@@ -222,6 +224,7 @@ static bool readNativeNumber(Instance *instance, int32_t id, GMLReal *out) {
 #include "game_undertale_flowey.h"
 #include "game_undertale_bullets.h"
 #include "game_undertale_writer.h"
+#include "game_undertale_hotland.h"
 
 #ifndef ENABLE_VM_TRACING
 static const OfNativeScript g_nativeScripts[] = {
@@ -229,6 +232,8 @@ static const OfNativeScript g_nativeScripts[] = {
     { "gml_Object_obj_gigavine_preview_Draw_0", FLOWEY_PREVIEW_DRAW_LENGTH, 0xc4b29d651d8f182full, floweyVinePreviewDraw },
     { "gml_Object_obj_floweyx_flipeye_Draw_0", FLOWEY_FLIPEYE_DRAW_LENGTH, 0x2ffb1453038ba855ull, floweyFlipeyeDraw },
     { "gml_Object_obj_floweyx_mouth_Draw_0", FLOWEY_MOUTH_DRAW_LENGTH, 0xee4dc253c9466abbull, floweyMouthDraw },
+    { "gml_Script_ossafe_fill_rectangle", 356, 0xb051b73858f42022ull, ossafeFillRectangle },
+    { "gml_Script_scr_true_lavawaver", 472, 0x3df3bc26eab106f0ull, trueLavawaver },
 };
 #endif
 
@@ -296,6 +301,7 @@ static const OfNativeCode g_natives[] = {
     { "gml_Object_obj_sinefire_asghelix_Step_0", 220, 0x34ec161a07d72856ull, asgoreHelixFireStep },
     { "gml_Object_obj_ultimatrail_Draw_0", 560, 0x65a2949cc271e155ull, ultimaTrailDraw },
     { "gml_Object_obj_base_writer_Draw_0", 9404, 0xc36549b7e68051f5ull, baseWriterDraw },
+    { "gml_Object_obj_true_antiwaver_Draw_0", 348, 0x233883e26b9e4358ull, trueAntiwaverDraw },
 };
 
 /* Save states (of_state_requests.c) are taken anywhere the runner can store

@@ -1,0 +1,192 @@
+/* Undertale's Hotland lava stand-ins (game_undertale_hotland.h) against the
+ * game's own bytecode, on the real data.win: obj_true_lavawaver's Draw (its
+ * scr_true_lavawaver), obj_true_antiwaver's Draw and ossafe_fill_rectangle
+ * called on its own. Each case runs once interpreted and once with the
+ * stand-ins, and must make the same built-in calls with the same arguments
+ * (types included) in the same order and leave the same self variables. Cases
+ * the stand-ins take must run no bytecode of their own (a stand-in that
+ * silently declines fails); cases they leave to the bytecode must decline
+ * before changing anything. */
+#ifdef NDEBUG
+#undef NDEBUG /* These executables must retain their behavioral checks. */
+#endif
+#include "../../vm.c"
+#include "of_native.h"
+#include "of_game.h"
+#include <assert.h>
+
+static const char *assetPath;
+static unsigned entries, calls;
+static bool observe;
+static uint64_t trace;
+enum { T_SIN, T_PART, T_RECT, T_ALPHA, T_COLOR, T_COUNT };
+static const char *builtins[T_COUNT] = {"sin", "draw_sprite_part", "draw_rectangle", "draw_set_alpha", "draw_set_color"};
+static BuiltinFunc originals[T_COUNT];
+__attribute__((no_instrument_function)) void __cyg_profile_func_enter(void *fn, void *caller) {
+    (void)caller;
+    if (observe && fn == (void *)executeBytecodeInstructions) ++entries;
+}
+__attribute__((no_instrument_function)) void __cyg_profile_func_exit(void *fn, void *caller) { (void)fn; (void)caller; }
+static void word(uint64_t x) { trace = (trace ^ x) * 1099511628211ULL; }
+static void value(RValue x) {
+    word(x.type);
+    if (x.type == RVALUE_STRING) {
+        for (const unsigned char *p = (const unsigned char *)x.string; *p; ++p) word(*p);
+        word(0);
+    } else if (x.type == RVALUE_INT32) word((uint32_t)x.int32);
+    else if (x.type == RVALUE_REAL) { GMLReal r = x.real; uint32_t bits; memcpy(&bits, &r, sizeof(bits)); word(bits); }
+    else word(0xdead);
+}
+static RValue traced(int which, VMContext *vm, RValue *args, int32_t n) {
+    ++calls; word(which); word(n);
+    for (int i = 0; i < n; ++i) value(args[i]);
+    RValue result = which == T_SIN ? originals[which](vm, args, n) : RValue_makeUndefined();
+    value(result); return result;
+}
+#define WRAP(n) static RValue trace##n(VMContext *vm, RValue *a, int32_t c) { return traced(n, vm, a, c); }
+WRAP(0) WRAP(1) WRAP(2) WRAP(3) WRAP(4)
+static BuiltinFunc wrappers[T_COUNT] = {trace0, trace1, trace2, trace3, trace4};
+static void set(VMContext *vm, Instance *inst, const char *name, RValue x) { Instance_setSelfVar(inst, VM_getOrAllocateVarID(vm, name), x); }
+static uint64_t stateHash(VMContext *vm, Instance *self) {
+    uint64_t saved = trace, state = 0;
+    for (uint32_t i = 0; i < self->selfVars.capacity; ++i) {
+        IntRValueEntry *e = &self->selfVars.entries[i]; if (e->key == INT_RVALUE_HASHMAP_EMPTY_KEY) continue;
+        trace = 1469598103934665603ULL;
+        for (const char *p = VM_getVariableNameByVarId(vm, e->key); *p; ++p) word((unsigned char)*p);
+        value(e->value); state ^= trace;
+    }
+    trace = saved; return state;
+}
+
+typedef struct { uint64_t commands, state; unsigned calls, entries; } Outcome;
+enum { K_LAVA, K_ANTI, K_RECT };
+static const char *const codeNames[] = {"gml_Object_obj_true_lavawaver_Draw_0", "gml_Object_obj_true_antiwaver_Draw_0", "gml_Script_ossafe_fill_rectangle"};
+static const char *const nativeNames[] = {"gml_Script_scr_true_lavawaver", "gml_Object_obj_true_antiwaver_Draw_0", "gml_Script_ossafe_fill_rectangle"};
+typedef struct { RValue a, b, c, siner, rect[4]; float x, y, xscale; } Case;
+static unsigned checks, failures;
+
+static Outcome run(int kind, const Case *k, bool native, bool decline) {
+    DataWinParserOptions opts = {0};
+    opts.parseGen8 = opts.parseScpt = opts.parseCode = opts.parseVari = opts.parseFunc = opts.parseStrg = true;
+    opts.parseSprt = opts.parseTpag = opts.parseTxtr = true;
+    DataWin *dw = DataWin_parse(assetPath, opts); assert(dw);
+    Runner r = {0}; Renderer renderer = {0}; r.dataWin = dw; r.mathEpsilon = GML_MATH_EPSILON;
+    r.renderer = &renderer; r.random = Random_create(7); r.pendingRoom = -1;
+    VMContext *vm = VM_create(dw); r.vmContext = vm; vm->runner = &r;
+    Instance *self = Instance_create(100001, 10, k->x, k->y); CallFrame caller = {0}; caller.self = self; vm->currentCallFrame = &caller;
+    Instance *global = Instance_create(0, STRUCT_OBJECT_INDEX, 0, 0); vm->globalScopeInstance = global;
+    self->spriteIndex = 5; self->imageIndex = 0; self->imageXscale = k->xscale; self->imageYscale = 1;
+    set(vm, self, "siner", k->siner); set(vm, self, "a", k->a); set(vm, self, "boff", k->b); set(vm, self, "coff", k->c);
+    for (int i = 0; i < T_COUNT; ++i) {
+        originals[i] = VM_findBuiltin(vm, builtins[i]); assert(originals[i]);
+        shput(vm->builtinMap, builtins[i], wrappers[i]);
+        for (uint32_t j = 0; j < dw->func.functionCount; ++j)
+            if (!strcmp(dw->func.functions[j].name, builtins[i])) vm->funcCallCache[j].builtin = (void *)wrappers[i];
+    }
+    if (native) {
+        unsetenv("BS_NO_NATIVE");
+        ofNativeInstall(&r);
+        for (int n = 0; n < 3; ++n) {
+            bool script = n != K_ANTI, found = false;
+            size_t count = script ? ofGame.nativeScriptCount : ofGame.nativeCount;
+            for (size_t i = 0; i < count; ++i) {
+                const char *name = script ? ofGame.nativeScripts[i].name : ofGame.natives[i].name;
+                if (strcmp(name, nativeNames[n])) continue;
+                found = true;
+                if (script) {
+                    const OfNativeScript *e = &ofGame.nativeScripts[i]; /* other bytecode keeps the interpreter */
+                    assert(!VM_setNativeScript(vm, e->name, e->length + 4, e->hash, e->native));
+                    assert(!VM_setNativeScript(vm, e->name, e->length, e->hash ^ 1, e->native));
+                    assert(VM_setNativeScript(vm, e->name, e->length, e->hash, e->native));
+                } else {
+                    const OfNativeCode *e = &ofGame.natives[i];
+                    assert(!VM_setNativeCode(vm, e->name, e->length + 4, e->hash, e->native));
+                    assert(!VM_setNativeCode(vm, e->name, e->length, e->hash ^ 1, e->native));
+                    assert(VM_setNativeCode(vm, e->name, e->length, e->hash, e->native));
+                }
+            }
+            assert(found);
+        }
+    }
+    trace = 1469598103934665603ULL; calls = entries = 0;
+    int code = findCodeIndexByName(vm, codeNames[kind]);
+    RValue rect[4]; memcpy(rect, k->rect, sizeof(rect));
+    observe = true;
+    if (decline) {
+        uint64_t before = stateHash(vm, self);
+        bool accepted;
+        if (kind == K_ANTI) accepted = vm->nativeCode[code](vm);
+        else {
+            RValue out = RValue_makeUndefined();
+            int target = kind == K_LAVA ? findCodeIndexByName(vm, nativeNames[K_LAVA]) : code;
+            RValue args[2] = {k->b, k->c};
+            accepted = vm->nativeScript[target](vm, kind == K_LAVA ? args : rect, kind == K_LAVA ? 2 : 4, &out);
+        }
+        assert(!accepted && calls == 0 && entries == 0 && stateHash(vm, self) == before);
+    } else if (kind == K_RECT) {
+        RValue result = VM_callCodeIndex(vm, code, rect, 4);
+        value(result); RValue_free(&result);
+    } else {
+        RValue result = VM_executeCode(vm, code, self, NULL, CODE_NOT_RELATED_TO_EVENTS, CODE_NOT_RELATED_TO_EVENTS, CODE_NOT_RELATED_TO_EVENTS, 0);
+        RValue_free(&result);
+    }
+    observe = false;
+    Outcome out = {.commands = trace, .calls = calls, .entries = entries};
+    out.state = stateHash(vm, self);
+    Instance_free(self); Instance_free(global); vm->currentCallFrame = NULL; vm->globalScopeInstance = NULL;
+    VM_free(vm); DataWin_free(dw); return out;
+}
+
+static void pair(int kind, const Case *k) {
+    Outcome a = run(kind, k, false, false), b = run(kind, k, true, false);
+    if (a.commands != b.commands || a.calls != b.calls || a.state != b.state)
+        fprintf(stderr, "DIFF %s case %u: calls %u/%u state %d\n", codeNames[kind], checks, a.calls, b.calls, a.state == b.state);
+    assert(a.commands == b.commands && a.calls == b.calls && a.state == b.state && a.calls > 0);
+    /* lavawaver's Draw stays bytecode, its script must not; the other two run no bytecode at all */
+    unsigned expected = kind == K_LAVA ? 1 : 0;
+    if (b.entries != expected) { fprintf(stderr, "INTERPRETED %s case %u (%u entries)\n", codeNames[kind], checks, b.entries); ++failures; }
+    ++checks;
+}
+
+#define I(v) RValue_makeInt32(v)
+#define R(v) RValue_makeReal((GMLReal)(v))
+int main(int argc, char **argv) {
+    assert(argc == 2); assetPath = argv[1];
+    const Case lava[] = {
+        {.a = R(0), .b = R(12), .c = R(3), .siner = R(0), .x = 0, .y = 400, .xscale = 1},
+        {.a = I(17), .b = I(10), .c = I(4), .siner = I(5), .x = 13.25f, .y = 380.5f, .xscale = 1},
+        {.a = R(1234.5), .b = R(-7.5), .c = R(-2.25), .siner = R(99), .x = -40, .y = 0, .xscale = 2},
+        {.a = I(2147483646), .b = I(9), .c = I(1), .siner = R(1), .x = 5, .y = 5, .xscale = -1}, /* a wraps as int32 */
+        {.a = R(3), .b = I(0), .c = R(2), .siner = R(1), .x = 5, .y = 5, .xscale = 1},            /* a / 0 */
+    };
+    const Case anti[] = {
+        {.siner = R(0), .x = 100, .y = 200, .xscale = 1},
+        {.siner = I(37), .x = 10.5f, .y = 33.75f, .xscale = 2.5f},
+        {.siner = R(-12.3), .x = -5, .y = 0, .xscale = -1},
+        {.siner = I(2147483647), .x = 1, .y = 1, .xscale = 1}, /* siner wraps */
+    };
+    const Case rect[] = {
+        {.rect = {R(0), R(0), R(320), R(240)}, .siner = R(0), .xscale = 1},
+        {.rect = {I(330), I(250), I(-10), I(-10)}, .siner = R(0), .xscale = 1},   /* both swapped, integers */
+        {.rect = {R(5.5), I(9), I(5), R(9.0000001)}, .siner = R(0), .xscale = 1}, /* within epsilon: no swap */
+        {.rect = {R(-1), R(7), R(-3), R(2)}, .siner = R(0), .xscale = 1},
+    };
+    for (size_t i = 0; i < sizeof(lava) / sizeof(lava[0]); ++i) pair(K_LAVA, &lava[i]);
+    for (size_t i = 0; i < sizeof(anti) / sizeof(anti[0]); ++i) pair(K_ANTI, &anti[i]);
+    for (size_t i = 0; i < sizeof(rect) / sizeof(rect[0]); ++i) pair(K_RECT, &rect[i]);
+    /* Left to the bytecode, with nothing changed first. */
+    const Case lavaDecline[] = {
+        {.a = RValue_makeString("3"), .b = R(12), .c = R(3), .siner = R(0), .xscale = 1},
+        {.a = R(0), .b = RValue_makeString("12"), .c = R(3), .siner = R(0), .xscale = 1},
+        {.a = R(NAN), .b = R(12), .c = R(3), .siner = R(0), .xscale = 1},
+        {.a = R(0), .b = R(12), .c = RValue_makeUndefined(), .siner = R(0), .xscale = 1},
+    };
+    const Case antiDecline[] = {{.siner = RValue_makeString("1"), .xscale = 1}, {.siner = R(INFINITY), .xscale = 1}};
+    const Case rectDecline[] = {{.rect = {RValue_makeString("0"), R(0), R(1), R(1)}, .siner = R(0), .xscale = 1},
+                                {.rect = {R(0), R(NAN), R(1), R(1)}, .siner = R(0), .xscale = 1}};
+    for (size_t i = 0; i < 4; ++i) { run(K_LAVA, &lavaDecline[i], true, true); ++checks; }
+    for (size_t i = 0; i < 2; ++i) { run(K_ANTI, &antiDecline[i], true, true); ++checks; }
+    for (size_t i = 0; i < 2; ++i) { run(K_RECT, &rectDecline[i], true, true); ++checks; }
+    if (failures) { fprintf(stderr, "FAIL: %u Hotland cases still interpreted\n", failures); return 1; }
+    printf("PASS: %u Hotland lava cases preserve calls, arguments and variables\n", checks); return 0;
+}
