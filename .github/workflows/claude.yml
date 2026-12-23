@@ -16,10 +16,6 @@ on:
 permissions:
   contents: read
 
-concurrency:
-  group: claude-${{ github.event.issue.number || github.event.pull_request.number }}
-  cancel-in-progress: false
-
 jobs:
   claude:
     if: |
@@ -37,6 +33,12 @@ jobs:
         (contains(github.event.issue.body, '@claude') || contains(github.event.issue.title, '@claude')))
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    # Under the filtered job, so ignored comments never enter the group and
+    # can't replace a pending owner request.
+    concurrency:
+      group: claude-${{ github.event.issue.number || github.event.pull_request.number }}
+      cancel-in-progress: false
+      queue: max # keep every pending owner request, up to 100
     permissions:
       contents: write
       pull-requests: write
@@ -53,5 +55,8 @@ jobs:
         uses: anthropics/claude-code-action@bbf0250c9672175517039bce8e01e0ec1dfc7b23
         with:
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          # The app token needs this to let Claude read CI runs and logs.
+          additional_permissions: |
+            actions: read
           claude_args: |
             --max-turns 30
