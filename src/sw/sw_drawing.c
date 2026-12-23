@@ -488,12 +488,27 @@ MAYBE_UNUSED static uint32_t swrCopyBackdropRuns(uintpixel_t* dst, const uintpix
 // multiplies per pixel. They hold exactly swrBlendPremultiplied's values and
 // are kept for as long as the colour and alpha stay the same: a fade or a
 // darkened screen fills hundreds of rows with them.
+// Making them costs as much as blending some 700 pixels directly, so that is
+// what happens until a colour and alpha have covered a few times as many: small
+// fills that each have an alpha of their own (the 144 shadows over Hotland's
+// lava) never make any.
+#define SWR_SOLID_TABLE_PIXELS 4096
 static uint16_t swrSolidLow[1024], swrSolidHigh[32];
 static uint32_t swrSolidKey[3] = { ~0u, ~0u, ~0u };
+static size_t swrSolidPixels; // blended with swrSolidKey so far; the tables are its once this reaches SWR_SOLID_TABLE_PIXELS
 
 static void swrBlendSolidRowTable(uintpixel_t* line, size_t count, uint32_t srcRedBlue, uint32_t srcGreen, uint32_t dstalpha)
 {
     if (swrSolidKey[0] != srcRedBlue || swrSolidKey[1] != srcGreen || swrSolidKey[2] != dstalpha) {
+        swrSolidKey[0] = srcRedBlue; swrSolidKey[1] = srcGreen; swrSolidKey[2] = dstalpha;
+        swrSolidPixels = 0;
+    }
+    if (swrSolidPixels < SWR_SOLID_TABLE_PIXELS) {
+        swrSolidPixels += count;
+        if (swrSolidPixels < SWR_SOLID_TABLE_PIXELS) {
+            swrBlendSolidRow(line, count, srcRedBlue, srcGreen, dstalpha);
+            return;
+        }
         uint32_t srcRed = srcRedBlue >> 16, srcBlue = srcRedBlue & 0xffffu;
         uint16_t blues[32], greens[32];
         for (uint32_t c = 0; c < 32; c++) {
@@ -504,7 +519,6 @@ static void swrBlendSolidRowTable(uintpixel_t* line, size_t count, uint32_t srcR
         for (uint32_t g = 0; g < 32; g++)
             for (uint32_t b = 0; b < 32; b++)
                 swrSolidLow[(g << 5) | b] = (uint16_t) (greens[g] | blues[b]);
-        swrSolidKey[0] = srcRedBlue; swrSolidKey[1] = srcGreen; swrSolidKey[2] = dstalpha;
     }
     const uint16_t* low = swrSolidLow;
     const uint16_t* high = swrSolidHigh;

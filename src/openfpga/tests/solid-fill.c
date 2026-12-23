@@ -848,11 +848,18 @@ int main(int argc, char** argv)
     negativeControl = argc > 1;
     if (negativeControl) checkRow(1, 1, 133, 0x8000, 0);
     static const uintpixel_t colors[] = {0, 0x8000, 0xffff, 0xfc00, 0x83e0, 0x801f, 0x1234};
-    /* Every 16-bit destination at every partial opacity, for each source. */
-    for (unsigned c = 0; c < sizeof(colors) / sizeof(colors[0]); c++)
-        for (int alpha = 4; alpha <= 253; alpha++)
-            for (unsigned first = 0; first < 65536; first += 256)
+    /* Every 16-bit destination at every partial opacity, for each source: blended directly, as a colour and alpha not
+     * used just before are, and then from the tables made once they have covered SWR_SOLID_TABLE_PIXELS. */
+    for (unsigned c = 0; c < sizeof(colors) / sizeof(colors[0]); c++) {
+        for (int alpha = 4; alpha <= 253; alpha++) {
+            for (unsigned first = 0; first < 65536; first += 256) {
+                swrSolidKey[2] = ~0u;
                 checkRow(2, 256, alpha, colors[c], first - 2);
+            }
+            for (unsigned first = 0; first < 65536 + SWR_SOLID_TABLE_PIXELS; first += 256)
+                checkRow(2, 256, alpha, colors[c], first - 2);
+        }
+    }
     for (int offset = 1; offset <= 2; offset++)
         for (int width = 0; width < 20; width++)
             for (int alpha = 0; alpha <= 256; alpha++)
