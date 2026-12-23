@@ -176,7 +176,7 @@ static bool pxBegin(VMContext *ctx, PxState *s, bool hasDebug) {
 #pragma clang fp contract(off)
 #endif
     Instance *self = ctx->currentCallFrame->self;
-    if (self == NULL || self->objectIndex == STRUCT_OBJECT_INDEX || ctx->globalScopeInstance == NULL ||
+    if (self == NULL || self->objectIndex == STRUCT_OBJECT_INDEX || ctx->globalScopeInstance == NULL || ctx->runner == NULL ||
         !isfinite(ctx->runner->mathEpsilon) || !pxResolve(ctx)) return false;
     s->self = self;
     RValue frozen = Instance_getSelfVar(self, pxVars[PX_FROZEN]);
