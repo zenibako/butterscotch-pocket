@@ -427,9 +427,11 @@ static bool writerDraw(VMContext *ctx) {
         ctx->currentCallFrame->self->alarm[0] = ctx->currentCallFrame->self->alarm[1] = -1;
         ctx->currentCallFrame->self->activeAlarmMask &= (uint16_t)~3u;
     }
-    /* siner and specfade stay as they are while the characters are drawn: the glow's three alphas, worked out once. */
+    /* siner and specfade stay as they are while the characters are drawn: the glow's three alphas, worked out once for a
+     * renderer that draws the nine draws in one pass. Any other makes the bytecode's own calls, sin for each character. */
+    bool oneGlow = glow && SWRenderer_drawsGlowingText(ctx->runner->renderer);
     GMLReal glowAlpha[3] = {0, 0, 0};
-    if (glow) {
+    if (oneGlow) {
         RValue angle = RValue_makeReal(RValue_toReal(writerGet(ctx,W_SINER)) / (GMLReal)14);
         RValue wave = fn[SIN](ctx,&angle,1);
         GMLReal fade = RValue_toReal(writerGet(ctx,W_SPECFADE));
@@ -476,14 +478,19 @@ static bool writerDraw(VMContext *ctx) {
             character = writerGet(ctx,W_CHAR);
         }
         if (glow && writerEqual(writerGet(ctx,W_ACCEPT),1,epsilon)) {
-            if (!writerDrawGlow(ctx,character.string,glowAlpha)) {
+            if (!oneGlow || !writerDrawGlow(ctx,character.string,glowAlpha)) {
                 /* draw_set_alpha(1 * specfade): 1 * x is x, of x's type. */
                 RValue fade = writerGet(ctx,W_SPECFADE);
                 writerDiscard(ctx,fn[ALPHA],&fade,1);
                 static const signed char around[9][2] = {{0,0},{1,0},{-1,0},{0,1},{0,-1},{1,1},{-1,-1},{-1,1},{1,-1}};
                 for (int k = 0; k < 9; ++k) {
                     if (k == 1 || k == 5) {
-                        RValue alpha = RValue_makeReal(glowAlpha[k == 1 ? 1 : 2]);
+                        RValue angle = RValue_makeReal(RValue_toReal(writerGet(ctx,W_SINER)) / (GMLReal)14);
+                        RValue wave = fn[SIN](ctx,&angle,1);
+                        GMLReal base = k == 1 ? (GMLReal)0.3 : (GMLReal)0.08, depth = k == 1 ? (GMLReal)0.1 : (GMLReal)0.04;
+                        GMLReal level = writerGlowAlpha(RValue_toReal(wave), depth, base, RValue_toReal(writerGet(ctx,W_SPECFADE)));
+                        RValue_free(&wave);
+                        RValue alpha = RValue_makeReal(level);
                         writerDiscard(ctx,fn[ALPHA],&alpha,1);
                     }
                     RValue text = fn[NEWLINE](ctx,&character,1);
