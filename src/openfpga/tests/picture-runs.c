@@ -1,6 +1,6 @@
 /* Pictures copied by their runs of opaque texels (swrOpaqueRuns), and rasters kept from turned draws (swrDrawNewRaster),
  * as Undertale's Photoshop Flowey needs them: big pictures drawn upright, mirrored or not and stretched in height only,
- * over a clear that is still held back and over each other; three background pipes at a time, two of them darkened and all
+ * over a clear that is still held back and over each other; three background pipes at a time, darkened or not and all
  * a little stretched (swrPipeLayerByRuns); and small parts and a vine turned to angles that come back. Two renderers draw the
  * same made-up frames into two display buffers in turn, one of them without any of this, and all of the buffer must agree at the
  * end of every frame: its textures may change, or with swrFavorSpeed, which only halves those that may not, it forgets what it
@@ -122,7 +122,7 @@ int main(int argc, char** argv)
     setUp();
     unsigned upright = 0, mirrored = 0, pipesByRuns = 0, pipesTinted = 0, kept = 0, shown = 0;
     int width = 320, height = 240, zoom = 1;
-    uint32_t dark = 0x999999;
+    uint32_t tints[3] = { 0x999999, 0x999999, 0xffffff }; /* of the background pipes */
     Pose poses[POSES];
     for (int frame = 0; frame < frames; frame++) {
         if (frame % 20 == 0) {
@@ -136,14 +136,18 @@ int main(int argc, char** argv)
                                     (below(3) ? 1.0f : 0.5f + fraction()) * (below(3) ? 1.0f : -1.0f),
                                     below(2) ? -1 : below(1000), below(2) ? -1 : below(1000) };
         }
-        if (below(8) == 0) dark = below(2) ? 0x999999 : (uint32_t) below(0x1000000);
+        if (below(8) == 0) {
+            tints[0] = below(2) ? 0x999999 : (uint32_t) below(0x1000000);
+            tints[1] = below(4) ? tints[0] : (uint32_t) below(0x1000000);
+            tints[2] = below(4) ? 0xffffff : below(2) ? tints[below(2)] : (uint32_t) below(0x1000000);
+        }
         Draw draws[MOST];
         int count = 0;
         for (int side = 0; side < 2 && below(8) != 0; side++) /* the three pipes on the right, then on the left */
             for (int i = 0; i < 3; i++)
                 draws[count++] = (Draw) { .item = PIPES, .x = (float) (side ? 170 - 25 * i : width * zoom - 210 + 30 * i), .y = (float) (below(30) - 26 + 9 * i),
                                           .scaleX = (below(3) ? 0.98f + 0.04f * fraction() : below(2) ? 1.0f : 0.7f + 0.6f * fraction()) * (side ? -1.0f : 1.0f),
-                                          .scaleY = below(3) ? 1.0f : 0.95f + 0.1f * fraction(), .alpha = 1.0f, .color = i < 2 ? dark : 0xffffff };
+                                          .scaleY = below(3) ? 1.0f : 0.95f + 0.1f * fraction(), .alpha = 1.0f, .color = tints[i] };
         for (int more = 2 + below(MOST - count - 2); more > 0; more--) {
             Draw d = { .alpha = below(12) ? 1.0f : fraction(), .color = below(5) ? 0xffffff : (uint32_t) below(0x1000000) };
             d.item = below(3) == 0 ? PART + below(3) : PICTURES + below(ITEMS - PICTURES);

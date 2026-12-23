@@ -326,22 +326,23 @@ FORCE_INLINE void swrCopyMirrored(uintpixel_t* dst, const uintpixel_t* src, int 
     while (count-- > 0) *dst++ = *--last;
 }
 
-// An immutable texture's texels in a tint, for draws by its runs. NULL while they have not wanted that tint since the frame
-// before: going through all of them costs as much as a draw that tints what it needs.
+// An immutable texture's texels in a tint, for draws by its runs. Only one tint is kept, and no other takes its place in a
+// frame that has asked for it: what is returned stays good for that long. NULL for the other tint then, and for one that no
+// earlier frame has asked for: going through all texels costs as much as a draw that tints what it needs.
 MAYBE_UNUSED static const uintpixel_t* swrTintedTexels(const SWRenderer* swr, SWTexture* texture, uintpixel_t tintColor)
 {
     if (!texture->immutable) return NULL;
+    bool asked = texture->tintedFrame == swr->frameCounter;
     if (texture->tintedAs != tintColor) {
+        if (asked) return NULL;
         free(texture->tinted);
         texture->tinted = NULL;
         texture->tintedAs = tintColor;
-        texture->tintedSince = swr->frameCounter;
-    }
-    size_t count = (size_t) texture->width * texture->height;
-    if (texture->tinted == NULL && texture->tintedSince != swr->frameCounter &&
-        (texture->tinted = (uintpixel_t*) malloc(count * sizeof(uintpixel_t))) != NULL) {
+    } else if (texture->tinted == NULL && !asked) {
+        size_t count = (size_t) texture->width * texture->height;
         uintpixel_t last = 0, color = 0;
-        for (size_t i = 0; i < count; i++) {
+        texture->tinted = (uintpixel_t*) malloc(count * sizeof(uintpixel_t));
+        for (size_t i = 0; texture->tinted != NULL && i < count; i++) {
             uintpixel_t texel = texture->buffer[i];
             if (texel != last) {
                 last = texel;
@@ -350,6 +351,7 @@ MAYBE_UNUSED static const uintpixel_t* swrTintedTexels(const SWRenderer* swr, SW
             texture->tinted[i] = color;
         }
     }
+    texture->tintedFrame = swr->frameCounter;
     return texture->tinted;
 }
 
