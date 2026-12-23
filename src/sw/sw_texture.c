@@ -47,6 +47,7 @@ SWTexture* swrCreateTextureEx(const void* srcBuffer, int width, int height, bool
     txt->spans = txt->halfSpans = txt->runs = NULL;
     txt->runsWanted = false;
     txt->tintedAs = 0;
+    txt->tintedSince = 0;
     txt->tinted = NULL;
     txt->immutable = false;
     txt->halfCoverage = NULL;

@@ -209,6 +209,7 @@ static SWTexture* loadFromPack(SWRenderer* swr, uint32_t pageId)
     texture->spans = texture->halfSpans = texture->runs = NULL;
     texture->runsWanted = false;
     texture->tintedAs = 0;
+    texture->tintedSince = 0;
     texture->tinted = NULL;
     texture->immutable = true;
     texture->halfCoverage = NULL;
@@ -419,6 +420,7 @@ static SWTexture* loadItem(SWRenderer* swr, const TexturePageItem* tpag, uint32_
     texture->spans = texture->halfSpans = texture->runs = NULL;
     texture->runsWanted = false;
     texture->tintedAs = 0;
+    texture->tintedSince = 0;
     texture->tinted = NULL;
     texture->immutable = true;
     texture->halfCoverage = NULL;
