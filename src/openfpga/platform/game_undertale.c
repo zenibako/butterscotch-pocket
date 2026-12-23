@@ -323,6 +323,7 @@ static const OfNativeCode g_natives[] = {
     { "gml_Object_obj_hotland_rededge_Draw_0", 400, 0xef418b7d0810b183ull, hotlandRedEdgeDraw },
     { "gml_Object_obj_bouncersteam_Step_0", 160, 0xaa3854a5bc18ddb1ull, bouncerSteamStep },
     { "gml_Object_obj_bounceright_Step_0", 1300, 0x5c4848169a0625edull, bounceRightStep },
+    { "gml_Object_obj_steamplume2_Step_0", 208, 0xb89ba253346d9257ull, steamPlumeStep },
 };
 
 /* Save states (of_state_requests.c) are taken anywhere the runner can store

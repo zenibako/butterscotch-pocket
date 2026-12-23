@@ -74,9 +74,9 @@ static uint64_t stateHash(VMContext *vm, Instance *self) {
 }
 
 typedef struct { uint64_t commands, state; unsigned calls, entries; } Outcome;
-enum { K_LAVA, K_ANTI, K_RECT, K_CONV, K_GLOW, K_FALL, K_COG, K_BOTTOM, K_RED, K_STEAM, K_PAD, K_KINDS };
-static const char *const codeNames[] = {"gml_Object_obj_true_lavawaver_Draw_0", "gml_Object_obj_true_antiwaver_Draw_0", "gml_Script_ossafe_fill_rectangle", "gml_Object_obj_conveyor_parent_Draw_0", "gml_Object_obj_glowparticle_1_Step_0", "gml_Object_obj_brightwaterfall_Draw_0", "gml_Object_obj_cogsmall_Draw_0", "gml_Object_obj_hotland_bottomedge_Draw_0", "gml_Object_obj_hotland_rededge_Draw_0", "gml_Object_obj_bouncersteam_Step_0", "gml_Object_obj_bounceright_Step_0"};
-static const char *const nativeNames[] = {"gml_Script_scr_true_lavawaver", "gml_Object_obj_true_antiwaver_Draw_0", "gml_Script_ossafe_fill_rectangle", "gml_Object_obj_conveyor_parent_Draw_0", "gml_Object_obj_glowparticle_1_Step_0", "gml_Object_obj_brightwaterfall_Draw_0", "gml_Object_obj_cogsmall_Draw_0", "gml_Object_obj_hotland_bottomedge_Draw_0", "gml_Object_obj_hotland_rededge_Draw_0", "gml_Object_obj_bouncersteam_Step_0", "gml_Object_obj_bounceright_Step_0"};
+enum { K_LAVA, K_ANTI, K_RECT, K_CONV, K_GLOW, K_FALL, K_COG, K_BOTTOM, K_RED, K_STEAM, K_PAD, K_PLUME, K_KINDS };
+static const char *const codeNames[] = {"gml_Object_obj_true_lavawaver_Draw_0", "gml_Object_obj_true_antiwaver_Draw_0", "gml_Script_ossafe_fill_rectangle", "gml_Object_obj_conveyor_parent_Draw_0", "gml_Object_obj_glowparticle_1_Step_0", "gml_Object_obj_brightwaterfall_Draw_0", "gml_Object_obj_cogsmall_Draw_0", "gml_Object_obj_hotland_bottomedge_Draw_0", "gml_Object_obj_hotland_rededge_Draw_0", "gml_Object_obj_bouncersteam_Step_0", "gml_Object_obj_bounceright_Step_0", "gml_Object_obj_steamplume2_Step_0"};
+static const char *const nativeNames[] = {"gml_Script_scr_true_lavawaver", "gml_Object_obj_true_antiwaver_Draw_0", "gml_Script_ossafe_fill_rectangle", "gml_Object_obj_conveyor_parent_Draw_0", "gml_Object_obj_glowparticle_1_Step_0", "gml_Object_obj_brightwaterfall_Draw_0", "gml_Object_obj_cogsmall_Draw_0", "gml_Object_obj_hotland_bottomedge_Draw_0", "gml_Object_obj_hotland_rededge_Draw_0", "gml_Object_obj_bouncersteam_Step_0", "gml_Object_obj_bounceright_Step_0", "gml_Object_obj_steamplume2_Step_0"};
 typedef struct { RValue a, b, c, siner, ap, rect[4]; float x, y, xscale, yscale, alpha, direction, speed; int room; } Case;
 static unsigned checks, failures;
 
@@ -96,6 +96,7 @@ static Outcome run(int kind, const Case *k, bool native, bool decline) {
     r.currentRoomIndex = k->room;
     if (kind == K_COG) { set(vm, self, "ck", k->ap); set(vm, self, "cogno", k->a); set(vm, self, "offx", k->b); set(vm, self, "offy", k->c); }
     if (kind == K_STEAM) { set(vm, self, "size", k->a); self->imageAlpha = k->alpha; self->imageAngle = k->direction; }
+    if (kind == K_PLUME) { set(vm, self, "t", k->a); set(vm, self, "aa", k->b); self->imageAlpha = k->alpha; self->imageAngle = k->direction; }
     if (kind == K_PAD) { set(vm, self, "btime", k->a); set(vm, self, "con", k->b); set(vm, self, "goldshift", k->c); }
     if (kind == K_GLOW) { set(vm, self, "ap", k->ap); self->direction = k->direction; self->speed = k->speed; self->imageAlpha = k->alpha; }
     for (int i = 0; i < T_COUNT; ++i) {
@@ -162,7 +163,7 @@ static void pair(int kind, const Case *k) {
     Outcome a = run(kind, k, false, false), b = run(kind, k, true, false);
     if (a.commands != b.commands || a.calls != b.calls || a.state != b.state)
         fprintf(stderr, "DIFF %s case %u: calls %u/%u state %d\n", codeNames[kind], checks, a.calls, b.calls, a.state == b.state);
-    assert(a.commands == b.commands && a.calls == b.calls && a.state == b.state && (a.calls > 0 || kind == K_CONV || kind == K_FALL || kind == K_BOTTOM || kind == K_RED || kind == K_STEAM || kind == K_PAD));
+    assert(a.commands == b.commands && a.calls == b.calls && a.state == b.state && (a.calls > 0 || kind == K_CONV || kind == K_FALL || kind == K_BOTTOM || kind == K_RED || kind == K_STEAM || kind == K_PAD || kind == K_PLUME));
     /* lavawaver's Draw stays bytecode, its script must not; the other two run no bytecode at all */
     unsigned expected = kind == K_LAVA ? 1 : 0;
     if (b.entries != expected) { fprintf(stderr, "INTERPRETED %s case %u (%u entries)\n", codeNames[kind], checks, b.entries); ++failures; }
@@ -258,6 +259,13 @@ int main(int argc, char **argv) {
         {.a = R(0), .b = R(1.5), .c = R(0.5), .xscale = 1},
     };
     for (size_t i = 0; i < sizeof(pad) / sizeof(pad[0]); ++i) pair(K_PAD, &pad[i]);
+    const Case plume[] = {  /* t, aa in .a, .b; image_angle in .direction */
+        {.a = R(0), .b = R(3), .alpha = 1, .direction = 10, .xscale = 0.5f, .yscale = 0.5f},
+        {.a = I(7), .b = I(-4), .alpha = 0.09f, .direction = 0, .xscale = 1, .yscale = 1},  /* fades and is destroyed */
+        {.a = R(6.5), .b = R(0.25), .alpha = 0.5f, .direction = 359.5f, .xscale = 2, .yscale = 1},
+        {.a = I(2147483647), .b = R(1), .alpha = 0.5f, .direction = 1, .xscale = 1, .yscale = 1}, /* t wraps */
+    };
+    for (size_t i = 0; i < sizeof(plume) / sizeof(plume[0]); ++i) pair(K_PLUME, &plume[i]);
     /* Left to the bytecode, with nothing changed first. */
     const Case lavaDecline[] = {
         {.a = RValue_makeString("3"), .b = R(12), .c = R(3), .siner = R(0), .xscale = 1},
@@ -284,6 +292,8 @@ int main(int argc, char **argv) {
     for (size_t i = 0; i < 2; ++i) { run(K_BOTTOM, &edgeDecline[i], true, true); run(K_RED, &edgeDecline[i], true, true); checks += 2; }
     const Case steamDecline[] = {{.a = RValue_makeString("1"), .alpha = 1, .xscale = 1}, {.a = RValue_makeUndefined(), .alpha = 1, .xscale = 1}};
     for (size_t i = 0; i < 2; ++i) { run(K_STEAM, &steamDecline[i], true, true); ++checks; }
+    const Case plumeDecline[] = {{.a = R(0), .b = RValue_makeString("2"), .alpha = 1, .xscale = 1}, {.a = RValue_makeUndefined(), .b = R(1), .alpha = 1, .xscale = 1}};
+    for (size_t i = 0; i < 2; ++i) { run(K_PLUME, &plumeDecline[i], true, true); ++checks; }
     /* A pad mid-bounce (con 1, 2, 4, 5, 6 or 8), one with goldshift == 1, and odd values: the bytecode's. */
     const Case padDecline[] = {
         {.a = R(0), .b = R(1), .c = R(0), .xscale = 1}, {.a = R(0), .b = I(2), .c = R(0), .xscale = 1}, {.a = R(0), .b = R(4), .c = R(0), .xscale = 1},

@@ -7,7 +7,7 @@
  * gml_script_ossafe_fill_rectangle, gml_object_obj_conveyor_parent_draw_0,
  * gml_object_obj_brightwaterfall_draw_0, gml_object_obj_glowparticle_1_step_0,
  * gml_object_obj_cogsmall_draw_0, gml_object_obj_hotland_bottomedge_draw_0,
- * gml_object_obj_hotland_rededge_draw_0, gml_object_obj_bouncersteam_step_0),
+ * gml_object_obj_hotland_rededge_draw_0, gml_object_obj_bouncersteam_step_0, gml_object_obj_steamplume2_step_0),
  * https://github.com/Project-Sunshine-Native/cinnamon-runner at 36d0a8f,
  * AGPL-3.0. Rewritten against this game's bytecode (BS_DISASM), which is the
  * reference: where Cinnamon draws through the renderer itself, here the same
@@ -21,7 +21,7 @@
  * one an ossafe_fill_rectangle call. */
 
 enum { HL_FN_SIN, HL_FN_SPRITE_PART, HL_FN_RECTANGLE, HL_FN_ALPHA, HL_FN_COLOR, HL_FN_SPRITE_EXT, HL_FN_RANDOM, HL_FN_DESTROY, HL_FN_SPRITE, HL_FN_CIRCLE_PRECISION, HL_FN_LENGTHDIR_X, HL_FN_LENGTHDIR_Y, HL_FN_CIRCLE, HL_FN_ABS, HL_FN_COUNT };
-enum { HL_A, HL_SINER, HL_I, HL_AP, HL_J, HL_CK, HL_COGNO, HL_OFFX, HL_OFFY, HL_SIZE, HL_BTIME, HL_CON, HL_GOLDSHIFT, HL_VAR_COUNT };
+enum { HL_A, HL_SINER, HL_I, HL_AP, HL_J, HL_CK, HL_COGNO, HL_OFFX, HL_OFFY, HL_SIZE, HL_BTIME, HL_CON, HL_GOLDSHIFT, HL_T, HL_AA, HL_VAR_COUNT };
 static BuiltinFunc hlFn[HL_FN_COUNT];
 static int32_t hlVars[HL_VAR_COUNT];
 
@@ -29,7 +29,7 @@ static bool hlResolve(VMContext *ctx) {
     if (hotlandVarsResolved != 0) return hotlandVarsResolved > 0;
     hotlandVarsResolved = -1;
     static const char *const functions[HL_FN_COUNT] = { "sin", "draw_sprite_part", "draw_rectangle", "draw_set_alpha", "draw_set_color", "draw_sprite_ext", "random", "instance_destroy", "draw_sprite", "draw_set_circle_precision", "lengthdir_x", "lengthdir_y", "draw_circle", "abs" };
-    static const char *const names[HL_VAR_COUNT] = { "a", "siner", "i", "ap", "j", "ck", "cogno", "offx", "offy", "size", "btime", "con", "goldshift" };
+    static const char *const names[HL_VAR_COUNT] = { "a", "siner", "i", "ap", "j", "ck", "cogno", "offx", "offy", "size", "btime", "con", "goldshift", "t", "aa" };
     for (int i = 0; i < HL_FN_COUNT; i++) if ((hlFn[i] = VM_findBuiltin(ctx, functions[i])) == NULL) return false;
     for (int i = 0; i < HL_VAR_COUNT; i++) if ((hlVars[i] = utScopedVarID(ctx, names[i], INSTANCE_SELF)) < 0) return false;
     hotlandVarsResolved = 1;
@@ -641,5 +641,47 @@ static bool bounceRightStep(VMContext *ctx) {
         if (uwCompare(ctx, con, RValue_makeInt32(active[k])) == 0) return false;
     if (uwCompare(ctx, goldshift, RValue_makeInt32(1)) == 0) return false;
     hlStore(self, HL_BTIME, uwSub(btime, RValue_makeInt32(1)));
+    return true;
+}
+
+/* obj_steamplume2's Step (the plumes over Hotland's vents):
+ *
+ *     image_xscale += 0.1; image_yscale += 0.1
+ *     t += 1
+ *     if (t > 7) image_alpha -= 0.08
+ *     if (image_alpha <= 0.02) instance_destroy()
+ *     image_angle += aa
+ *
+ * Built-ins are read back after each store, as the bytecode reads them. */
+#if defined(__GNUC__) && !defined(__clang__)
+__attribute__((optimize("fp-contract=off")))
+#endif
+static bool steamPlumeStep(VMContext *ctx) {
+#ifdef __clang__
+#pragma clang fp contract(off)
+#endif
+    Instance *self = ctx->currentCallFrame->self;
+    if (self == NULL || self->objectIndex == STRUCT_OBJECT_INDEX || !hlResolve(ctx) || !isfinite(ctx->runner->mathEpsilon)) return false;
+    RValue t = Instance_getSelfVar(self, hlVars[HL_T]);
+    RValue aa = Instance_getSelfVar(self, hlVars[HL_AA]);
+    if (!hlNumber(t) || !hlNumber(aa)) return false;
+    RValue tenth = RValue_makeReal((GMLReal) 0.1);
+    RValue v = VMBuiltins_getVariable(ctx, self, BUILTIN_VAR_IMAGE_XSCALE, "image_xscale", -1);
+    VMBuiltins_setVariable(ctx, self, BUILTIN_VAR_IMAGE_XSCALE, "image_xscale", uwAdd(v, tenth), -1);
+    v = VMBuiltins_getVariable(ctx, self, BUILTIN_VAR_IMAGE_YSCALE, "image_yscale", -1);
+    VMBuiltins_setVariable(ctx, self, BUILTIN_VAR_IMAGE_YSCALE, "image_yscale", uwAdd(v, tenth), -1);
+    t = uwAdd(t, RValue_makeInt32(1));
+    hlStore(self, HL_T, t);
+    if (uwCompare(ctx, t, RValue_makeInt32(7)) > 0) {
+        v = VMBuiltins_getVariable(ctx, self, BUILTIN_VAR_IMAGE_ALPHA, "image_alpha", -1);
+        VMBuiltins_setVariable(ctx, self, BUILTIN_VAR_IMAGE_ALPHA, "image_alpha", uwSub(v, RValue_makeReal((GMLReal) 0.08)), -1);
+    }
+    v = VMBuiltins_getVariable(ctx, self, BUILTIN_VAR_IMAGE_ALPHA, "image_alpha", -1);
+    if (uwCompare(ctx, v, RValue_makeReal((GMLReal) 0.02)) <= 0) {
+        RValue result = hlFn[HL_FN_DESTROY](ctx, NULL, 0);
+        RValue_free(&result);
+    }
+    v = VMBuiltins_getVariable(ctx, self, BUILTIN_VAR_IMAGE_ANGLE, "image_angle", -1);
+    VMBuiltins_setVariable(ctx, self, BUILTIN_VAR_IMAGE_ANGLE, "image_angle", uwAdd(v, aa), -1);
     return true;
 }
