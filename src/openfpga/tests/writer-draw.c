@@ -94,6 +94,9 @@ static Outcome run(const char *text, int pos, int scenario, bool native) {
     if (scenario == 5) set(vm, self, "shake", RValue_makeReal(1));
     if (scenario == 6) set(vm, self, "myfont", RValue_makeReal(11));
     if (scenario == 7) set(vm, self, "wxskip", RValue_makeReal(1));
+    if (scenario == 26) set(vm, self, "myfont", RValue_makeReal(6)); /* dialogue outside battle */
+    if (scenario == 27) set(vm, self, "myfont", RValue_makeInt32(4));
+    if (scenario == 28) set(vm, self, "myfont", RValue_makeReal(11.0000001)); /* font 11 within epsilon: kerning, bytecode */
     if (scenario == 8) set(vm, self, "skippable", RValue_makeReal(0));
     if (scenario == 9) {
         set(vm, self, "automash_timer", RValue_makeReal(1));
@@ -189,6 +192,9 @@ int main(int argc, char **argv) {
     for (int s = 1; s <= 9; ++s) pair("* A plain sentence.",8,s,s != 5 && s != 6);
     pair("* A plain sentence.",8,5,false);
     pair("* A plain sentence.",8,6,false);
+    for (int pos = 1; pos <= 45; ++pos) pair("* A necklace of Rudinns blocks&||your path.",pos,26,true);
+    pair("* A plain sentence.",8,27,true);
+    pair("* wimmy",8,28,false);
     pair("* Control^1text",8,0,false);
     pair("* First&||second",16,7,true);
     pair("",1,0,true); pair("",2,0,true);

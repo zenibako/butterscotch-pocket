@@ -299,12 +299,17 @@ static bool writerDraw(VMContext *ctx) {
         writerResolved = 1;
     }
     if (writerResolved < 0) return false;
-    static const int fields[] = {W_FORMATTED,W_FONT,W_SPECIAL,W_SHAKE,W_HALT,W_COLOR};
-    static const GMLReal values[] = {1,5,1,0,0,16777215};
-    for (int i = 0; i < 6; ++i) {
+    static const int fields[] = {W_FORMATTED,W_SPECIAL,W_SHAKE,W_HALT,W_COLOR};
+    static const GMLReal values[] = {1,1,0,0,16777215};
+    for (int i = 0; i < 5; ++i) {
         RValue value = writerGet(ctx, fields[i]);
         if (!writerFinite(value) || RValue_toReal(value) != values[i]) return false;
     }
+    /* myfont only reaches draw_set_font, apart from the English kerning the
+     * bytecode applies to font 11 (w, m, i... nudged); so any other font,
+     * such as the dialogue's 6 and 4 outside battle, takes this same path. */
+    RValue font = writerGet(ctx, W_FONT);
+    if (!writerFinite(font) || writerEqual(font, 11, ctx->runner->mathEpsilon)) return false;
     RValue language = writerGet(ctx, W_LANG), string = writerGet(ctx, W_STRING);
     if (language.type != RVALUE_STRING || language.string == NULL || strcmp(language.string,"en") ||
         string.type != RVALUE_STRING || string.string == NULL) return false;
