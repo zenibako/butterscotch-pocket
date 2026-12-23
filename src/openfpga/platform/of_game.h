@@ -190,6 +190,14 @@ typedef struct {
     int bridgeJumpCount;
     const OfBenchSection *bridgeSections;
     int bridgeSectionCount;
+    /* Optional busy-room stand-ins ("--bench-hotland"): Undertale's lava rooms 148 and 144, then
+     * Waterfall's glowing room 97. A build with OF_BENCH_ROOM_HOTLAND runs it for "--bench-room". */
+    const char *hotlandTitle;
+    const char *hotlandScript;
+    const OfJump *hotlandJumps;
+    int hotlandJumpCount;
+    const OfBenchSection *hotlandSections;
+    int hotlandSectionCount;
     /* The SD read tests read megabyte n of the audio pack as n / ioDivisor, and the
      * async ones megabyte ioAsyncBase + i * ioAsyncStep, to stay inside a smaller pack. */
     uint32_t ioDivisor;

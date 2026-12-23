@@ -34,6 +34,7 @@ bool ofBenchStartTown(void);
 /* "--bench-bridge": the game's bridge walk, if it has one, with the frame limit on (see OfGame.bridgeScript).
  * Section times then include the limiter's waits; the slowest frames and the loads are the measure. */
 bool ofBenchStartBridge(void);
+bool ofBenchStartHotland(void);
 /* Whether the run keeps the frame limit on (a live-paced tour or the bridge walk). */
 bool ofBenchPaced(void);
 bool ofBenchLivePacing(void);
