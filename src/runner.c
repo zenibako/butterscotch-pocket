@@ -664,7 +664,7 @@ typedef struct {
 static DrawKey drawableKey(const Drawable* d) {
     DrawKey k = { d->depth, d->type, 0, d->layerOrder, d->elementOrder };
     switch (d->type) {
-        case DRAWABLE_TILE: k.order = d->tileIndex; break;
+        case DRAWABLE_TILES: break; // the room's tiles have an order of their own (tileOrder)
         case DRAWABLE_INSTANCE: k.order = (int32_t) d->instance->instanceId;  break;
         case DRAWABLE_LAYER: k.order = d->runtimeLayerId; break;
         case DRAWABLE_PARTICLE_SYSTEM: k.order = d->particleSystemId; break;
@@ -684,10 +684,7 @@ static int compareDrawKeys(const DrawKey* a, const DrawKey* b) {
     }
 
     if (a->type  != b->type)
-        return a->type  < b->type  ? -1 : 1; // tiles before instances
-
-    if (a->type == DRAWABLE_TILE)
-        return (a->order > b->order) - (a->order < b->order); // tiles: higher index later
+        return a->type  < b->type  ? -1 : 1; // instances before layers before particle systems
 
     if (a->type == DRAWABLE_INSTANCE)
         return (a->order > b->order) - (a->order < b->order); // instances: newer (higher id) on top
@@ -1098,18 +1095,212 @@ static bool rebuildLegacyInstanceDrawables(Runner* runner) {
     return true;
 }
 
-// The tiles and offsets of a run of tile drawables, gathered for drawTileRun,
-// kept for the next frame: a room draws the same runs frame after frame, and
-// gathering one (and the renderer comparing it with the last) costs a step per
-// tile of the room, in view or not. A kept run is used again only while the
-// drawables it came from, the room's tiles (RoomTile_generation) and the
-// layers it looked up (visibility and offsets) are all unchanged.
+// Something to put in draw order: at one depth tiles come first, then instances, then particle systems.
+typedef struct {
+    int32_t depth;
+    int32_t type;               // DrawableType
+    int32_t order;              // among those of its type at its depth, ascending
+    Instance* instance;         // nullptr if it isn't one
+} DrawOrderEntry;
+
+static inline bool isInDrawOrder(const DrawOrderEntry* a, const DrawOrderEntry* b) {
+    if (a->depth != b->depth) return a->depth > b->depth;
+    if (a->type != b->type) return a->type < b->type;
+    return a->order <= b->order;
+}
+
+// Sorts what is mostly in order already: merges the stretches that are, two by two, until there is only one.
+// `entries` needs room for twice as many. Returns where the sorted ones are, which can be behind the first `count`.
+static const DrawOrderEntry* sortDrawOrder(DrawOrderEntry* entries, int32_t count) {
+    if (1 >= count) return entries;
+    DrawOrderEntry* from = entries;
+    DrawOrderEntry* to = entries + count;
+    while (true) {
+        int32_t start = 0, merges = 0;
+        while (count > start) {
+            int32_t middle = start + 1;
+            while (count > middle && isInDrawOrder(&from[middle - 1], &from[middle])) middle++;
+            if (start == 0 && middle == count) return from;
+            int32_t end = middle;
+            if (count > end) end++;
+            while (count > end && isInDrawOrder(&from[end - 1], &from[end])) end++;
+            int32_t a = start, b = middle;
+            for (int32_t out = start; end > out; out++)
+                to[out] = b == end || (middle > a && isInDrawOrder(&from[a], &from[b])) ? from[a++] : from[b++];
+            start = end;
+            merges++;
+        }
+        DrawOrderEntry* merged = to;
+        to = from;
+        from = merged;
+        if (merges == 1) return from;
+    }
+}
+
+// The room's tiles in draw order. A room has hundreds of them and their depths hardly ever change, so the order is kept
+// for as long as they don't, and the draw list only names the places in it that its runs of tiles take up.
+typedef struct { int32_t depth, end; } TileDepth;
+static struct {
+    const Room* room;
+    uint32_t tileCount;
+    uint32_t generation;        // RoomTile_generation
+    uint32_t stamp;             // another one for every order
+    int32_t* tiles;             // their indices in the room (stb array)
+    TileDepth* depths;          // the deepest first, with the place where the tiles of each one end (stb array)
+} tileOrder;
+
+static bool tileOrderStillHolds(const Room* room) {
+    if (tileOrder.room != room || tileOrder.tileCount != room->tileCount) return false;
+    if (tileOrder.generation == RoomTile_generation) return true;
+    int32_t place = 0;
+    repeat(arrlen(tileOrder.depths), i) {
+        for (; tileOrder.depths[i].end > place; place++) {
+            if (room->tiles[tileOrder.tiles[place]].tileDepth != tileOrder.depths[i].depth) return false;
+        }
+    }
+    return true;
+}
+
+static void refreshTileOrder(const Room* room) {
+    if (!tileOrderStillHolds(room)) {
+        int32_t count = (int32_t) room->tileCount;
+        DrawOrderEntry* entries = nullptr;
+        arrsetlen(entries, (size_t) count * 2);
+        repeat(count, i) {
+            DrawOrderEntry entry = { room->tiles[i].tileDepth, DRAWABLE_TILES, i, nullptr };
+            entries[i] = entry;
+        }
+        const DrawOrderEntry* sorted = sortDrawOrder(entries, count);
+        arrsetlen(tileOrder.tiles, count);
+        arrsetlen(tileOrder.depths, 0);
+        repeat(count, i) {
+            tileOrder.tiles[i] = sorted[i].order;
+            if (i == 0 || sorted[i].depth != sorted[i - 1].depth) {
+                TileDepth next = { sorted[i].depth, 0 };
+                arrput(tileOrder.depths, next);
+            }
+            arrlast(tileOrder.depths).end = i + 1;
+        }
+        arrfree(entries);
+        tileOrder.room = room;
+        tileOrder.tileCount = room->tileCount;
+        tileOrder.stamp++;
+    }
+    tileOrder.generation = RoomTile_generation;
+}
+
+// How many tiles are drawn before anything else that has this depth
+static int32_t countTilesDownTo(int32_t depth) {
+    int32_t count = 0;
+    repeat(arrlen(tileOrder.depths), i) {
+        if (depth > tileOrder.depths[i].depth) break;
+        count = tileOrder.depths[i].end;
+    }
+    return count;
+}
+
+// The draw list of an older game's room: its instances and particle systems in draw order, and the runs of tiles between
+// them. They are sorted from the order they had the last time, which is still theirs but for a few.
+static void rebuildLegacyDrawables(Runner* runner, bool structureChanged) {
+    static DrawOrderEntry* entries = nullptr; // stb arrays
+    static Instance** ranked = nullptr;
+    int32_t count = 0;
+    if (structureChanged) {
+        int32_t instanceCount = (int32_t) arrlen(runner->instances), systemCount = (int32_t) arrlen(runner->particleSystemPool);
+        arrsetlen(entries, (size_t) (instanceCount + systemCount) * 2);
+        // The instances that had a place, in that order (arrlen(ranked) is still how many had one)
+        int32_t rankCount = (int32_t) arrlen(ranked);
+        repeat(rankCount, i) ranked[i] = nullptr;
+        repeat(instanceCount, i) {
+            Instance* inst = runner->instances[i];
+            if (inst->drawRankStamp == drawRankStamp && (uint32_t) rankCount > (uint32_t) inst->drawRank) ranked[inst->drawRank] = inst;
+        }
+        repeat(rankCount, i) {
+            if (ranked[i] == nullptr) continue;
+            DrawOrderEntry entry = { ranked[i]->depth, DRAWABLE_INSTANCE, (int32_t) ranked[i]->instanceId, ranked[i] };
+            entries[count++] = entry;
+        }
+        // Then the new ones
+        repeat(instanceCount, i) {
+            Instance* inst = runner->instances[i];
+            if (inst->drawRankStamp == drawRankStamp && (uint32_t) rankCount > (uint32_t) inst->drawRank && ranked[inst->drawRank] == inst) continue;
+            DrawOrderEntry entry = { inst->depth, DRAWABLE_INSTANCE, (int32_t) inst->instanceId, inst };
+            entries[count++] = entry;
+        }
+        // Particle systems are not room-scoped: a system created in one room keeps running until the game destroys it.
+        // Of two at the same depth the one with the higher ID comes first.
+        for (int32_t i = systemCount - 1; i >= 0; i--) {
+            const ParticleSystem* system = &runner->particleSystemPool[i];
+            if (!system->used || !system->automaticDraw) continue;
+            DrawOrderEntry entry = { system->depth, DRAWABLE_PARTICLE_SYSTEM, -1 - i, nullptr };
+            entries[count++] = entry;
+        }
+    } else {
+        // The same ones as in the list, some of them at other depths
+        arrsetlen(entries, arrlen(runner->cachedDrawables) * 2);
+        repeat(arrlen(runner->cachedDrawables), i) {
+            const Drawable* d = &runner->cachedDrawables[i];
+            if (d->type == DRAWABLE_TILES) continue;
+            DrawOrderEntry entry = { d->depth, d->type, 0, nullptr };
+            if (d->type == DRAWABLE_INSTANCE) {
+                entry.depth = d->instance->depth;
+                entry.order = (int32_t) d->instance->instanceId;
+                entry.instance = d->instance;
+            } else {
+                const ParticleSystem* system = Particles_systemGet(runner, d->particleSystemId);
+                if (system != nullptr) entry.depth = system->depth;
+                entry.order = -1 - d->particleSystemId;
+            }
+            entries[count++] = entry;
+        }
+    }
+    const DrawOrderEntry* sorted = sortDrawOrder(entries, count);
+
+    if (++drawRankStamp == 0) drawRankStamp = 1;
+    arrsetlen(ranked, count);
+    int32_t depthCount = (int32_t) arrlen(tileOrder.depths), depthsListed = 0, tilesListed = 0, length = 0;
+    arrsetlen(runner->cachedDrawables, count + (count + 1 > depthCount ? depthCount : count + 1));
+    for (int32_t i = 0; count >= i; i++) {
+        // The tiles that come before it; behind the last one, those that are left
+        int32_t depth = depthCount > depthsListed ? tileOrder.depths[depthsListed].depth : 0, tilesEnd = tilesListed;
+        while (depthCount > depthsListed && (i == count || tileOrder.depths[depthsListed].depth >= sorted[i].depth)) tilesEnd = tileOrder.depths[depthsListed++].end;
+        if (tilesEnd > tilesListed) {
+            Drawable* d = &runner->cachedDrawables[length++];
+            ZERO_STRUCT(*d);
+            d->type = DRAWABLE_TILES;
+            d->depth = depth;
+            d->tiles.first = tilesListed;
+            d->tiles.count = tilesEnd - tilesListed;
+            tilesListed = tilesEnd;
+        }
+        if (i == count) break;
+        Drawable* d = &runner->cachedDrawables[length++];
+        ZERO_STRUCT(*d);
+        d->type = (DrawableType) sorted[i].type;
+        d->depth = sorted[i].depth;
+        if (sorted[i].instance != nullptr) {
+            d->instance = sorted[i].instance;
+            d->instance->drawRank = i;
+            d->instance->drawRankStamp = drawRankStamp;
+        } else {
+            d->particleSystemId = -1 - sorted[i].order;
+        }
+    }
+    arrsetlen(runner->cachedDrawables, length);
+}
+
+// The tiles and offsets of a run of tiles, gathered for drawTileRun, kept for
+// the next frame: a room draws the same runs frame after frame, and gathering
+// one (and the renderer comparing it with the last) costs a step per tile of
+// the room, in view or not. A kept run is used again only while the order of
+// the tiles, the tiles themselves (RoomTile_generation) and the layers it
+// looked up (visibility and offsets) are all unchanged.
 #define TILE_RUN_GATHERS 6
 #define TILE_RUN_GATHER_LAYERS 4
 typedef struct {
     Room* room;                 // nullptr: unused
-    int32_t start, end;         // the drawables, [start, end)
-    int32_t* tileIndices;       // their tile indices (stb array)
+    int32_t first, count;       // places in tileOrder
+    uint32_t orderStamp;        // and which order it was
     RoomTile** tiles;           // what was handed over (stb arrays)
     float* offsets;
     int32_t layerCount;         // -1: too many layers to check, not kept
@@ -1122,13 +1313,9 @@ typedef struct {
 static TileRunGather tileRunGathers[TILE_RUN_GATHERS];
 static uint32_t tileRunGatherStamp, tileRunGatherClock;
 
-static bool tileRunGatherStillHolds(Runner* runner, const TileRunGather* g, Room* room, int32_t start, int32_t drawableCount) {
-    if (g->room != room || g->start != start || g->generation != RoomTile_generation || g->layerCount < 0) return false;
-    if (g->end > drawableCount || (g->end < drawableCount && runner->cachedDrawables[g->end].type == DRAWABLE_TILE)) return false;
-    for (int32_t k = start; k < g->end; k++) {
-        const Drawable* d = &runner->cachedDrawables[k];
-        if (d->type != DRAWABLE_TILE || d->tileIndex != g->tileIndices[k - start]) return false;
-    }
+static bool tileRunGatherStillHolds(Runner* runner, const TileRunGather* g, Room* room, int32_t first, int32_t count) {
+    if (g->room != room || g->first != first || g->count != count || g->orderStamp != tileOrder.stamp) return false;
+    if (g->generation != RoomTile_generation || g->layerCount < 0) return false;
     for (int32_t l = 0; l < g->layerCount; l++) {
         ptrdiff_t idx = hmgeti(runner->tileLayerMap, g->layerDepth[l]);
         if ((idx >= 0) != g->layerFound[l]) return false;
@@ -1140,13 +1327,13 @@ static bool tileRunGatherStillHolds(Runner* runner, const TileRunGather* g, Room
     return true;
 }
 
-// The run of tile drawables from `start`: one kept from an earlier frame if it still holds, else gathered afresh.
-static TileRunGather* tileRunGather(Runner* runner, Room* room, int32_t start, int32_t drawableCount) {
+// The run of `count` tiles from place `first` on: one kept from an earlier frame if it still holds, else gathered afresh.
+static TileRunGather* tileRunGather(Runner* runner, Room* room, int32_t first, int32_t count) {
     ++tileRunGatherClock;
     TileRunGather* spare = &tileRunGathers[0];
     for (int32_t e = 0; e < TILE_RUN_GATHERS; e++) {
         TileRunGather* g = &tileRunGathers[e];
-        if (tileRunGatherStillHolds(runner, g, room, start, drawableCount)) {
+        if (tileRunGatherStillHolds(runner, g, room, first, count)) {
             g->lastUsed = tileRunGatherClock;
             return g;
         }
@@ -1154,24 +1341,22 @@ static TileRunGather* tileRunGather(Runner* runner, Room* room, int32_t start, i
     }
     TileRunGather* g = spare;
     g->room = room;
-    g->start = start;
+    g->first = first;
+    g->count = count;
+    g->orderStamp = tileOrder.stamp;
     g->generation = RoomTile_generation;
     g->lastUsed = tileRunGatherClock;
     g->layerCount = 0;
     if (++tileRunGatherStamp == 0) tileRunGatherStamp = 1;
     g->stamp = tileRunGatherStamp;
-    arrsetlen(g->tileIndices, 0);
     arrsetlen(g->tiles, 0);
     arrsetlen(g->offsets, 0);
     // A run's tiles mostly share a depth: look its layer up once per change.
     bool haveRunDepth = false;
     int32_t runDepth = 0;
     ptrdiff_t runLayerIdx = -1;
-    int32_t runEnd = start;
-    while (drawableCount > runEnd && runner->cachedDrawables[runEnd].type == DRAWABLE_TILE) {
-        int32_t tileIndex = runner->cachedDrawables[runEnd++].tileIndex;
-        RoomTile* runTile = &room->tiles[tileIndex];
-        arrput(g->tileIndices, tileIndex);
+    repeat(count, i) {
+        RoomTile* runTile = &room->tiles[tileOrder.tiles[first + i]];
         if (!haveRunDepth || runTile->tileDepth != runDepth) {
             runLayerIdx = hmgeti(runner->tileLayerMap, runTile->tileDepth);
             runDepth = runTile->tileDepth;
@@ -1204,8 +1389,68 @@ static TileRunGather* tileRunGather(Runner* runner, Room* room, int32_t start, i
         arrput(g->offsets, runOffsetX);
         arrput(g->offsets, runOffsetY);
     }
-    g->end = runEnd;
     return g;
+}
+
+// Draws the `count` tiles from place `first` on in the room's draw order of tiles.
+static void drawRoomTiles(Runner* runner, Room* room, int32_t first, int32_t count) {
+    if (runner->renderer == nullptr) return;
+
+    // Hand them to the renderer in one go if it can take them.
+    bool tracingTiles = false;
+#ifdef ENABLE_VM_TRACING
+    tracingTiles = shlen(runner->vmContext->tilesToBeTraced) > 0;
+#endif
+    if (runner->renderer->vtable->drawTileRun != nullptr && !tracingTiles) {
+        TileRunGather* gathered = tileRunGather(runner, room, first, count);
+        runner->renderer->tileRunGeneration = RoomTile_generation;
+        runner->renderer->tileRunStamp = gathered->stamp;
+        bool runDrawn = runner->renderer->vtable->drawTileRun(runner->renderer, gathered->tiles, gathered->offsets, (int32_t) arrlen(gathered->tiles));
+        runner->renderer->tileRunGeneration = 0;
+        runner->renderer->tileRunStamp = 0;
+        if (runDrawn) return;
+    }
+
+    repeat(count, i) {
+        int32_t tileIndex = tileOrder.tiles[first + i];
+        RoomTile* tile = &room->tiles[tileIndex];
+        // Skip tiles whose layer was hidden via tile_layer_hide(). Filtered here (not in the cache) so toggling layer visibility doesn't invalidate.
+        ptrdiff_t layerIdx = hmgeti(runner->tileLayerMap, tile->tileDepth);
+        if (layerIdx >= 0 && !runner->tileLayerMap[layerIdx].value.visible) continue;
+        float offsetX = 0.0f, offsetY = 0.0f;
+        if (layerIdx >= 0) {
+            offsetX = runner->tileLayerMap[layerIdx].value.offsetX;
+            offsetY = runner->tileLayerMap[layerIdx].value.offsetY;
+        }
+
+#ifdef ENABLE_VM_TRACING
+        // Trace tile drawing if requested
+        if (tracingTiles) {
+            DataWin* dataWin = runner->dataWin;
+            const char* bgName = (tile->backgroundDefinition >= 0 && dataWin->bgnd.count > (uint32_t) tile->backgroundDefinition) ? dataWin->bgnd.backgrounds[tile->backgroundDefinition].name : "<none>";
+            const char* roomName = room->name;
+
+            bool shouldTrace = shgeti(runner->vmContext->tilesToBeTraced, "*") != -1 || shgeti(runner->vmContext->tilesToBeTraced, bgName) != -1 || shgeti(runner->vmContext->tilesToBeTraced, roomName) != -1;
+
+            if (shouldTrace) {
+                int32_t tpagIndex = Renderer_resolveObjectTPAGIndex(dataWin, tile);
+                if (tpagIndex >= 0) {
+                    TexturePageItem* tpag = &dataWin->tpag.items[tpagIndex];
+                    logInfo("Runner: [%s] Drawing tile #%d bg=%s(%d) tpag(srcX=%d srcY=%d srcW=%d srcH=%d tgtX=%d tgtY=%d bndW=%d bndH=%d page=%d) tile(srcX=%d srcY=%d w=%u h=%u) at pos=(%d,%d) depth=%d\n", roomName, tileIndex, bgName, tile->backgroundDefinition, tpag->sourceX, tpag->sourceY, tpag->sourceWidth, tpag->sourceHeight, tpag->targetX, tpag->targetY, tpag->boundingWidth, tpag->boundingHeight, tpag->texturePageId, tile->sourceX, tile->sourceY, tile->width, tile->height, tile->x, tile->y, tile->tileDepth);
+
+                    // Warn if tile source rect exceeds TPAG content bounds
+                    if ((uint32_t) (tile->sourceX + tile->width) > (uint32_t) tpag->sourceWidth || (uint32_t) (tile->sourceY + tile->height) > (uint32_t) tpag->sourceHeight) {
+                        logWarn("Runner: [%s] Tile #%d source rect (%d,%d %ux%u) exceeds TPAG content bounds (%dx%d)\n", roomName, tileIndex, tile->sourceX, tile->sourceY, tile->width, tile->height, tpag->sourceWidth, tpag->sourceHeight);
+                    }
+                } else {
+                    logInfo("Runner: [%s] Drawing tile #%d bg=%s(%d) tpag=UNRESOLVED tile(srcX=%d srcY=%d w=%u h=%u) at pos=(%d,%d) depth=%d\n", roomName, tileIndex, bgName, tile->backgroundDefinition, tile->sourceX, tile->sourceY, tile->width, tile->height, tile->x, tile->y, tile->tileDepth);
+                }
+            }
+        }
+#endif
+
+        Renderer_drawTile(runner->renderer, tile, offsetX, offsetY);
+    }
 }
 
 // The tiles of a room layer of assets (GameMaker 2 rooms), gathered for drawTileRun, kept for the next
@@ -1301,6 +1546,8 @@ static void layerTileGatherNoteLayer(Runner* runner, LayerTileGather* g, int32_t
 }
 
 static void rebuildDrawableCacheIfDirty(Runner* runner) {
+    if (!runner->drawableListStructureDirty && !runner->drawableListSortDirty) return;
+    bool legacy = !DataWin_isVersionAtLeast(runner->dataWin, 2, 0, 0, 0);
     if (runner->drawableListStructureDirty) {
         arrsetlen(runner->cachedDrawables, 0);
         Room* room = runner->currentRoom;
@@ -1310,15 +1557,16 @@ static void rebuildDrawableCacheIfDirty(Runner* runner) {
             return;
         }
 
-        bool legacy = !DataWin_isVersionAtLeast(runner->dataWin, 2, 0, 0, 0);
-        if (legacy && room->tileCount == 0 && rebuildLegacyInstanceDrawables(runner)) {
+        if (legacy) {
+            refreshTileOrder(room);
+            if (room->tileCount != 0 || !rebuildLegacyInstanceDrawables(runner)) rebuildLegacyDrawables(runner, true);
             runner->drawableListStructureDirty = false;
             runner->drawableListSortDirty = false;
             return;
         }
 
         int32_t instanceCount = (int32_t) arrlen(runner->instances);
-        elementPlacesGathered = !legacy && instanceCount >= 32;
+        elementPlacesGathered = instanceCount >= 32;
         if (elementPlacesGathered) elementPlacesGathered = gatherElementPlaces(runner);
         repeat(instanceCount, i) {
             Instance* inst = runner->instances[i];
@@ -1327,33 +1575,21 @@ static void rebuildDrawableCacheIfDirty(Runner* runner) {
             d.type = DRAWABLE_INSTANCE;
             d.depth = inst->depth;
             d.instance = inst;
-            if (!legacy) refreshDrawableLayerOrder(runner, &d);
+            refreshDrawableLayerOrder(runner, &d);
             arrput(runner->cachedDrawables, d);
         }
         elementPlacesGathered = false;
 
-        if (legacy) {
-            repeat(room->tileCount, i) {
-                RoomTile* tile = &room->tiles[i];
-                Drawable d;
-                ZERO_STRUCT(d);
-                d.type = DRAWABLE_TILE;
-                d.depth = tile->tileDepth;
-                d.tileIndex = (int32_t) i;
-                arrput(runner->cachedDrawables, d);
-            }
-        } else {
-            size_t runtimeLayersCount = arrlenu(runner->runtimeLayers);
-            repeat(runtimeLayersCount, i) {
-                RuntimeLayer* runtimeLayer = &runner->runtimeLayers[i];
-                Drawable d;
-                ZERO_STRUCT(d);
-                d.type = DRAWABLE_LAYER;
-                d.depth = runtimeLayer->depth;
-                d.runtimeLayerId = (int32_t) runtimeLayer->id;
-                refreshDrawableLayerOrder(runner, &d);
-                arrput(runner->cachedDrawables, d);
-            }
+        size_t runtimeLayersCount = arrlenu(runner->runtimeLayers);
+        repeat(runtimeLayersCount, i) {
+            RuntimeLayer* runtimeLayer = &runner->runtimeLayers[i];
+            Drawable d;
+            ZERO_STRUCT(d);
+            d.type = DRAWABLE_LAYER;
+            d.depth = runtimeLayer->depth;
+            d.runtimeLayerId = (int32_t) runtimeLayer->id;
+            refreshDrawableLayerOrder(runner, &d);
+            arrput(runner->cachedDrawables, d);
         }
 
         // Particle systems are not room-scoped: a system created in one room keeps running until the
@@ -1380,14 +1616,39 @@ static void rebuildDrawableCacheIfDirty(Runner* runner) {
         return;
     }
 
-    if (runner->drawableListSortDirty) {
+    if (legacy) {
+        rebuildLegacyDrawables(runner, false);
+    } else {
         int32_t count = (int32_t) arrlen(runner->cachedDrawables);
         refreshDrawableDepths(runner, runner->cachedDrawables, count);
         if (count > 1 && !isDrawableArraySorted(runner->cachedDrawables, count)) {
             sortDrawables(runner->cachedDrawables, count);
         }
-        runner->drawableListSortDirty = false;
     }
+    runner->drawableListSortDirty = false;
+}
+
+// Where drawing goes on in a list that was rebuilt in the middle of it: at the first drawable that comes after the last one
+// that was processed, and in a run of tiles at the first tile that does.
+static bool findNextDrawable(Runner* runner, const DrawKey* last, int32_t* next, int32_t* tilesDrawn) {
+    int32_t tilesBefore = countTilesDownTo(last->depth);
+    repeat(arrlen(runner->cachedDrawables), i) {
+        Drawable* drawable = &runner->cachedDrawables[i];
+        if (drawable->type == DRAWABLE_TILES) {
+            int32_t drawn = tilesBefore - drawable->tiles.first;
+            if (drawn >= drawable->tiles.count) continue;
+            *next = (int32_t) i;
+            *tilesDrawn = drawn > 0 ? drawn : 0;
+            return true;
+        }
+
+        DrawKey drawKey = drawableKey(drawable);
+        int result = compareDrawKeys(&drawKey, last);
+        if (0 > result) continue;
+        *next = result == 0 ? (int32_t) i + 1 : (int32_t) i; // Skip an exact match because we DON'T WANT to redraw something that was already drawn
+        return true;
+    }
+    return false;
 }
 
 void Runner_drawInstance(Runner* runner, Instance* inst) {
@@ -1416,118 +1677,34 @@ void Runner_draw(Runner* runner) {
     // Draw interleaved tiles and instances
     int32_t i = 0;
     DrawKey lastProcessedDrawKey;
-    // Tiles before this index belong to a run the renderer declined to draw as one (see drawTileRun).
-    int32_t tileRunDeclinedUntil = 0;
+    ZERO_STRUCT(lastProcessedDrawKey);
+    int32_t tilesDrawn = 0; // how many of the tiles at the cursor were drawn before the list changed
 
     while (true) {
         if (runner->drawableListSortDirty || runner->drawableListStructureDirty) {
             rebuildDrawableCacheIfDirty(runner);
-            tileRunDeclinedUntil = 0;
+            drawableCount = (int32_t) arrlen(runner->cachedDrawables);
+            tilesDrawn = 0;
 
-            if (i != 0) {
-                // Something created things during draw events! Figure out the new cursor position...
-                // lastProcessedDrawKey WILL already be set here, because this code will ONLY execute if we have at least processed at least ONE drawable
-                bool foundSomething = false;
-
-                repeat(arrlen(runner->cachedDrawables), j) {
-                    Drawable* drawable = &runner->cachedDrawables[j];
-
-                    DrawKey drawKey = drawableKey(drawable);
-
-                    int result = compareDrawKeys(&drawKey, &lastProcessedDrawKey);
-
-                    if (result == 0) {
-                        // Found exact match
-                        i = (int32_t) j + 1; // Skip one because we DON'T WANT to redraw something that was already drawn
-                        foundSomething = true;
-                        break;
-                    }
-
-                    if (result == 1) {
-                        // New key order is HIGHER than the current one, so we want to continue processing from here
-                        i = (int32_t) j;
-                        foundSomething = true;
-                        break;
-                    }
-                }
-
-                if (!foundSomething) {
-                    // We haven't found anything, we don't have anything more to draw, so bail!
-                    break;
-                }
-            }
-
-            drawableCount = arrlen(runner->cachedDrawables);
+            // If something created things during draw events, figure out the new cursor position. lastProcessedDrawKey WILL
+            // already be set here, because only a drawable that was processed can have done that.
+            // If we haven't found anything, we don't have anything more to draw, so bail!
+            if (i != 0 && !findNextDrawable(runner, &lastProcessedDrawKey, &i, &tilesDrawn)) break;
         }
 
         if (i >= drawableCount)
             break;
 
         Drawable* d = &runner->cachedDrawables[i++];
+        if (d->type == DRAWABLE_TILES) {
+            // Drawing tiles runs no game code, so the list can't change right after them.
+            drawRoomTiles(runner, room, d->tiles.first + tilesDrawn, d->tiles.count - tilesDrawn);
+            tilesDrawn = 0;
+            continue;
+        }
         lastProcessedDrawKey = drawableKey(d);
 
-        if (d->type == DRAWABLE_TILE) {
-            // Hand a run of consecutive tiles to the renderer in one go if it can take them. Drawing a tile runs no game code, so the list cannot change under the run.
-            bool tracingTiles = false;
-#ifdef ENABLE_VM_TRACING
-            tracingTiles = shlen(runner->vmContext->tilesToBeTraced) > 0;
-#endif
-            if (runner->renderer != nullptr && runner->renderer->vtable->drawTileRun != nullptr && i > tileRunDeclinedUntil && !tracingTiles) {
-                TileRunGather* gathered = tileRunGather(runner, room, i - 1, drawableCount);
-                int32_t runEnd = gathered->end;
-                runner->renderer->tileRunGeneration = RoomTile_generation;
-                runner->renderer->tileRunStamp = gathered->stamp;
-                bool runDrawn = runner->renderer->vtable->drawTileRun(runner->renderer, gathered->tiles, gathered->offsets, (int32_t) arrlen(gathered->tiles));
-                runner->renderer->tileRunGeneration = 0;
-                runner->renderer->tileRunStamp = 0;
-                if (runDrawn) {
-                    i = runEnd;
-                    lastProcessedDrawKey = drawableKey(&runner->cachedDrawables[runEnd - 1]);
-                    continue;
-                }
-                tileRunDeclinedUntil = runEnd;
-            }
-
-            if (runner->renderer != nullptr) {
-                RoomTile* tile = &room->tiles[d->tileIndex];
-                // Skip tiles whose layer was hidden via tile_layer_hide(). Filtered here (not in the cache) so toggling layer visibility doesn't invalidate.
-                ptrdiff_t layerIdx = hmgeti(runner->tileLayerMap, tile->tileDepth);
-                if (layerIdx >= 0 && !runner->tileLayerMap[layerIdx].value.visible) continue;
-                float offsetX = 0.0f, offsetY = 0.0f;
-                if (layerIdx >= 0) {
-                    offsetX = runner->tileLayerMap[layerIdx].value.offsetX;
-                    offsetY = runner->tileLayerMap[layerIdx].value.offsetY;
-                }
-
-#ifdef ENABLE_VM_TRACING
-                // Trace tile drawing if requested
-                if (shlen(runner->vmContext->tilesToBeTraced) > 0) {
-                    DataWin* dataWin = runner->dataWin;
-                    const char* bgName = (tile->backgroundDefinition >= 0 && dataWin->bgnd.count > (uint32_t) tile->backgroundDefinition) ? dataWin->bgnd.backgrounds[tile->backgroundDefinition].name : "<none>";
-                    const char* roomName = room->name;
-
-                    bool shouldTrace = shgeti(runner->vmContext->tilesToBeTraced, "*") != -1 || shgeti(runner->vmContext->tilesToBeTraced, bgName) != -1 || shgeti(runner->vmContext->tilesToBeTraced, roomName) != -1;
-
-                    if (shouldTrace) {
-                        int32_t tpagIndex = Renderer_resolveObjectTPAGIndex(dataWin, tile);
-                        if (tpagIndex >= 0) {
-                            TexturePageItem* tpag = &dataWin->tpag.items[tpagIndex];
-                            logInfo("Runner: [%s] Drawing tile #%d bg=%s(%d) tpag(srcX=%d srcY=%d srcW=%d srcH=%d tgtX=%d tgtY=%d bndW=%d bndH=%d page=%d) tile(srcX=%d srcY=%d w=%u h=%u) at pos=(%d,%d) depth=%d\n", roomName, d->tileIndex, bgName, tile->backgroundDefinition, tpag->sourceX, tpag->sourceY, tpag->sourceWidth, tpag->sourceHeight, tpag->targetX, tpag->targetY, tpag->boundingWidth, tpag->boundingHeight, tpag->texturePageId, tile->sourceX, tile->sourceY, tile->width, tile->height, tile->x, tile->y, tile->tileDepth);
-
-                            // Warn if tile source rect exceeds TPAG content bounds
-                            if ((uint32_t) (tile->sourceX + tile->width) > (uint32_t) tpag->sourceWidth || (uint32_t) (tile->sourceY + tile->height) > (uint32_t) tpag->sourceHeight) {
-                                logWarn("Runner: [%s] Tile #%d source rect (%d,%d %ux%u) exceeds TPAG content bounds (%dx%d)\n", roomName, d->tileIndex, tile->sourceX, tile->sourceY, tile->width, tile->height, tpag->sourceWidth, tpag->sourceHeight);
-                            }
-                        } else {
-                            logInfo("Runner: [%s] Drawing tile #%d bg=%s(%d) tpag=UNRESOLVED tile(srcX=%d srcY=%d w=%u h=%u) at pos=(%d,%d) depth=%d\n", roomName, d->tileIndex, bgName, tile->backgroundDefinition, tile->sourceX, tile->sourceY, tile->width, tile->height, tile->x, tile->y, tile->tileDepth);
-                        }
-                    }
-                }
-#endif
-
-                Renderer_drawTile(runner->renderer, tile, offsetX, offsetY);
-            }
-        } else if (d->type == DRAWABLE_INSTANCE) {
+        if (d->type == DRAWABLE_INSTANCE) {
             Instance* inst = d->instance;
             if (d->layerOrder != 0) continue;
             // Filter inactive/invisible instances at draw time so the cache doesn't need invalidation when those flags toggle.
@@ -1693,14 +1870,14 @@ void Runner_draw(Runner* runner) {
                                 int32_t tpagIndex = Renderer_resolveObjectTPAGIndex(dataWin, tile);
                                 if (tpagIndex >= 0) {
                                     TexturePageItem* tpag = &dataWin->tpag.items[tpagIndex];
-                                    logInfo("Runner: [%s] Drawing tile #%d bg=%s(%d) tpag(srcX=%d srcY=%d srcW=%d srcH=%d tgtX=%d tgtY=%d bndW=%d bndH=%d page=%d) tile(srcX=%d srcY=%d w=%u h=%u) at pos=(%d,%d) depth=%d\n", roomName, d->tileIndex, bgName, tile->backgroundDefinition, tpag->sourceX, tpag->sourceY, tpag->sourceWidth, tpag->sourceHeight, tpag->targetX, tpag->targetY, tpag->boundingWidth, tpag->boundingHeight, tpag->texturePageId, tile->sourceX, tile->sourceY, tile->width, tile->height, tile->x, tile->y, tile->tileDepth);
+                                    logInfo("Runner: [%s] Drawing tile #%d bg=%s(%d) tpag(srcX=%d srcY=%d srcW=%d srcH=%d tgtX=%d tgtY=%d bndW=%d bndH=%d page=%d) tile(srcX=%d srcY=%d w=%u h=%u) at pos=(%d,%d) depth=%d\n", roomName, (int) j, bgName, tile->backgroundDefinition, tpag->sourceX, tpag->sourceY, tpag->sourceWidth, tpag->sourceHeight, tpag->targetX, tpag->targetY, tpag->boundingWidth, tpag->boundingHeight, tpag->texturePageId, tile->sourceX, tile->sourceY, tile->width, tile->height, tile->x, tile->y, tile->tileDepth);
 
                                     // Warn if tile source rect exceeds TPAG content bounds
                                     if ((uint32_t) (tile->sourceX + tile->width) > (uint32_t) tpag->sourceWidth || (uint32_t) (tile->sourceY + tile->height) > (uint32_t) tpag->sourceHeight) {
-                                        logWarn("Runner: [%s] Tile #%d source rect (%d,%d %ux%u) exceeds TPAG content bounds (%dx%d)\n", roomName, d->tileIndex, tile->sourceX, tile->sourceY, tile->width, tile->height, tpag->sourceWidth, tpag->sourceHeight);
+                                        logWarn("Runner: [%s] Tile #%d source rect (%d,%d %ux%u) exceeds TPAG content bounds (%dx%d)\n", roomName, (int) j, tile->sourceX, tile->sourceY, tile->width, tile->height, tpag->sourceWidth, tpag->sourceHeight);
                                     }
                                 } else {
-                                    logInfo("Runner: [%s] Drawing tile #%d bg=%s(%d) tpag=UNRESOLVED tile(srcX=%d srcY=%d w=%u h=%u) at pos=(%d,%d) depth=%d\n", roomName, d->tileIndex, bgName, tile->backgroundDefinition, tile->sourceX, tile->sourceY, tile->width, tile->height, tile->x, tile->y, tile->tileDepth);
+                                    logInfo("Runner: [%s] Drawing tile #%d bg=%s(%d) tpag=UNRESOLVED tile(srcX=%d srcY=%d w=%u h=%u) at pos=(%d,%d) depth=%d\n", roomName, (int) j, bgName, tile->backgroundDefinition, tile->sourceX, tile->sourceY, tile->width, tile->height, tile->x, tile->y, tile->tileDepth);
                                 }
                             }
                         }

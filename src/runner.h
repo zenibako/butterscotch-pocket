@@ -277,7 +277,8 @@ typedef struct {
 
 // A single entry in the depth-sorted draw list. Cached on Runner and rebuilt lazily based on Runner.drawableListStructureDirty / drawableListSortDirty.
 // Filtering on instance->active/visible and runtimeLayer->visible happens at draw time so toggling those does not require invalidating the cache.
-typedef enum { DRAWABLE_TILE, DRAWABLE_INSTANCE, DRAWABLE_LAYER, DRAWABLE_PARTICLE_SYSTEM } DrawableType;
+// The tiles of an older game's room are not entries of their own: all those that nothing comes between are one.
+typedef enum { DRAWABLE_TILES, DRAWABLE_INSTANCE, DRAWABLE_LAYER, DRAWABLE_PARTICLE_SYSTEM } DrawableType;
 
 typedef struct {
     DrawableType type;
@@ -286,7 +287,7 @@ typedef struct {
     int32_t elementOrder;
     union {
         Instance* instance;
-        int32_t tileIndex;
+        struct { int32_t first, count; } tiles; // places in the room's draw order of tiles (tileOrder in runner.c)
         // Stored as an ID (resolved via Runner_findRuntimeLayerById) instead of a pointer, because layer_create can call arrput on runner->runtimeLayers mid-draw and realloc the array, invalidating any cached pointers.
         int32_t runtimeLayerId;
         // Same reasoning as runtimeLayerId: part_system_create during a draw event can realloc the pool.

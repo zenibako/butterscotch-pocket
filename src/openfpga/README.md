@@ -109,6 +109,7 @@ make deltarune-button-prompts-fixture  # builds generated-label and fallback che
 make string-reads-fixture    # builds the asset-free string read/ownership regression
 make collision-work-fixture  # builds asset-free collision order/mutation checks
 make drawable-order-fixture  # checks legacy drawable ordering and guarded fallback without game data
+make room-draw-order-fixture WADS="16 17" # checks what older games' rooms draw next, through random changes
 make collision-precise-fixture GAME=undertale WADS=16 # checks precise pairs against scalar sampling
 make collision-precise-fixture GAME=deltarune WADS=17 # checks the Chapter 1 configuration
 make font-sampling-fixture   # checks doubled fonts and unchanged fallback filters
@@ -185,6 +186,12 @@ the actual runner and layer builtins. Use a separate object directory per game.
 The drawable-order fixture is `./<game>_pc_drawable_order_fixture`. Run it
 without arguments to compare legacy draw ordering with independent ranks and
 check insertion sorting, bounded fallback, and unsupported-room guards.
+
+The room draw order fixture is `./<game>_pc_room_draw_order_fixture [games]
+[first game]`. It plays random games with an older room's tiles, instances and
+particle systems, which change between frames and in the middle of one, and
+checks for each thing drawn that nothing else should have come first. Build it
+with `WADS="16 17"`: it is a GameMaker: Studio 1 room.
 
 The VM call fixture is `./<game>_pc_vm_call_args_fixture`. It exercises actual
 CALL bytecode and WAD17 CALLV bytecode, stack/heap argument boundaries, value

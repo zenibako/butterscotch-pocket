@@ -429,6 +429,11 @@ collision-work-fixture: $(PC_OBJS)
 drawable-order-fixture: $(PC_OBJS)
 	$(PC_CC) $(ALL_PC_CFLAGS) $(PC_SDL_CFLAGS) tests/drawable-order.c $(filter-out $(PC_OBJ_DIR)/main.o $(PC_OBJ_DIR)/up/runner.o $(filter %/src/runner.o,$(PC_OBJS)),$(PC_OBJS)) $(PC_SDL_LIBS) $(PC_EXTRA_CFLAGS) -lm -o $(PC_BIN)_drawable_order_fixture
 
+# Asset-free: what an older game's room draws, and in which order, through changes between and during frames.
+.PHONY: room-draw-order-fixture
+room-draw-order-fixture: $(PC_OBJS)
+	$(PC_CC) $(ALL_PC_CFLAGS) $(PC_SDL_CFLAGS) tests/room-draw-order.c $(filter-out $(PC_OBJ_DIR)/main.o $(PC_OBJ_DIR)/up/runner.o $(filter %/src/runner.o,$(PC_OBJS)),$(PC_OBJS)) $(PC_SDL_LIBS) $(PC_EXTRA_CFLAGS) -lm -o $(PC_BIN)_room_draw_order_fixture
+
 # Asset-free spatial membership/recovery and bounded-update-work checks.
 .PHONY: opword-size-fixture
 opword-size-fixture:
