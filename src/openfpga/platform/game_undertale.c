@@ -98,6 +98,19 @@ static bool backdropVarsResolved;
 static bool snowVarsResolved;
 static bool gradientVarsResolved;
 static bool bulletVarsResolved;
+/* The id an event's own instructions use for a variable of this scope (self
+ * or global): many names (i, j, xx...) are also some script's locals, whose
+ * ids differ, so look them up in VARI by scope rather than by name alone.
+ * -1 when the game has no such variable. */
+static int32_t utScopedVarID(VMContext *ctx, const char *name, int32_t scope) {
+    for (uint32_t v = 0; v < ctx->dataWin->vari.variableCount; v++) {
+        const Variable *variable = &ctx->dataWin->vari.variables[v];
+        if (variable->instanceType == scope && variable->varID >= 0 && variable->name != NULL && strcmp(variable->name, name) == 0)
+            return variable->varID;
+    }
+    return -1;
+}
+
 static int hotlandVarsResolved; /* game_undertale_hotland.h: 0 not yet, 1 usable, -1 missing built-ins */
 static int writerVarsResolved; /* game_undertale_writer.h: 0 not yet, 1 usable, -1 the callees differ */
 #ifndef ENABLE_VM_TRACING
@@ -302,6 +315,9 @@ static const OfNativeCode g_natives[] = {
     { "gml_Object_obj_ultimatrail_Draw_0", 560, 0x65a2949cc271e155ull, ultimaTrailDraw },
     { "gml_Object_obj_base_writer_Draw_0", 9404, 0xc36549b7e68051f5ull, baseWriterDraw },
     { "gml_Object_obj_true_antiwaver_Draw_0", 348, 0x233883e26b9e4358ull, trueAntiwaverDraw },
+    { "gml_Object_obj_conveyor_parent_Draw_0", 256, 0x058fd204046e62cfull, conveyorParentDraw },
+    { "gml_Object_obj_glowparticle_1_Step_0", 268, 0xc7f35d3f3bfc82b2ull, glowParticleStep },
+    { "gml_Object_obj_brightwaterfall_Draw_0", 1532, 0xb8da3b95213f236bull, brightWaterfallDraw },
 };
 
 /* Save states (of_state_requests.c) are taken anywhere the runner can store

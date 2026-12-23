@@ -15,18 +15,18 @@
  * lava strip, and each obj_true_antiwaver's eight translucent bands, each
  * one an ossafe_fill_rectangle call. */
 
-enum { HL_FN_SIN, HL_FN_SPRITE_PART, HL_FN_RECTANGLE, HL_FN_ALPHA, HL_FN_COLOR, HL_FN_COUNT };
-enum { HL_A, HL_SINER, HL_I, HL_VAR_COUNT };
+enum { HL_FN_SIN, HL_FN_SPRITE_PART, HL_FN_RECTANGLE, HL_FN_ALPHA, HL_FN_COLOR, HL_FN_SPRITE_EXT, HL_FN_RANDOM, HL_FN_DESTROY, HL_FN_SPRITE, HL_FN_COUNT };
+enum { HL_A, HL_SINER, HL_I, HL_AP, HL_J, HL_VAR_COUNT };
 static BuiltinFunc hlFn[HL_FN_COUNT];
 static int32_t hlVars[HL_VAR_COUNT];
 
 static bool hlResolve(VMContext *ctx) {
     if (hotlandVarsResolved != 0) return hotlandVarsResolved > 0;
     hotlandVarsResolved = -1;
-    static const char *const functions[HL_FN_COUNT] = { "sin", "draw_sprite_part", "draw_rectangle", "draw_set_alpha", "draw_set_color" };
-    static const char *const names[HL_VAR_COUNT] = { "a", "siner", "i" };
+    static const char *const functions[HL_FN_COUNT] = { "sin", "draw_sprite_part", "draw_rectangle", "draw_set_alpha", "draw_set_color", "draw_sprite_ext", "random", "instance_destroy", "draw_sprite" };
+    static const char *const names[HL_VAR_COUNT] = { "a", "siner", "i", "ap", "j" };
     for (int i = 0; i < HL_FN_COUNT; i++) if ((hlFn[i] = VM_findBuiltin(ctx, functions[i])) == NULL) return false;
-    for (int i = 0; i < HL_VAR_COUNT; i++) hlVars[i] = VM_getOrAllocateVarID(ctx, names[i]);
+    for (int i = 0; i < HL_VAR_COUNT; i++) if ((hlVars[i] = utScopedVarID(ctx, names[i], INSTANCE_SELF)) < 0) return false;
     hotlandVarsResolved = 1;
     return true;
 }
@@ -202,3 +202,195 @@ static bool trueAntiwaverDraw(VMContext *ctx) {
     return true;
 }
 
+/* obj_conveyor_parent's Draw (Hotland's conveyor belts, a 20x20 sprite tiled
+ * image_xscale by image_yscale times):
+ *
+ *     for (i = 0; i < image_yscale; i += 1)
+ *         for (j = 0; j < image_xscale; j += 1)
+ *             draw_sprite_ext(sprite_index, image_index, x + j * 20, y + i * 20, 1, 1, 0, 16777215, image_alpha)
+ *
+ * A belt longer than 4096 tiles is left to the bytecode. */
+#if defined(__GNUC__) && !defined(__clang__)
+__attribute__((optimize("fp-contract=off")))
+#endif
+static bool conveyorParentDraw(VMContext *ctx) {
+#ifdef __clang__
+#pragma clang fp contract(off)
+#endif
+    Instance *self = ctx->currentCallFrame->self;
+    if (self == NULL || self->objectIndex == STRUCT_OBJECT_INDEX || !hlResolve(ctx) || !isfinite(ctx->runner->mathEpsilon)) return false;
+    RValue xscale = VMBuiltins_getVariable(ctx, self, BUILTIN_VAR_IMAGE_XSCALE, "image_xscale", -1);
+    RValue yscale = VMBuiltins_getVariable(ctx, self, BUILTIN_VAR_IMAGE_YSCALE, "image_yscale", -1);
+    RValue alpha = VMBuiltins_getVariable(ctx, self, BUILTIN_VAR_IMAGE_ALPHA, "image_alpha", -1);
+    RValue x = VMBuiltins_getVariable(ctx, self, BUILTIN_VAR_X, "x", -1);
+    RValue y = VMBuiltins_getVariable(ctx, self, BUILTIN_VAR_Y, "y", -1);
+    RValue image = VMBuiltins_getVariable(ctx, self, BUILTIN_VAR_IMAGE_INDEX, "image_index", -1);
+    RValue sprite = VMBuiltins_getVariable(ctx, self, BUILTIN_VAR_SPRITE_INDEX, "sprite_index", -1);
+    if (!hlNumber(xscale) || !hlNumber(yscale) || !hlNumber(alpha) || !hlNumber(x) || !hlNumber(y) || !hlNumber(image) || !hlNumber(sprite)) return false;
+    if (RValue_toReal(xscale) * RValue_toReal(yscale) > 4096) return false;
+    for (RValue i = RValue_makeReal(0); uwCompare(ctx, i, yscale) < 0; i = uwAdd(i, RValue_makeInt32(1))) {
+        for (RValue j = RValue_makeReal(0); uwCompare(ctx, j, xscale) < 0; j = uwAdd(j, RValue_makeInt32(1))) {
+            RValue call[9] = {
+                sprite, image, uwAdd(x, uwMul(j, RValue_makeInt32(20))), uwAdd(y, uwMul(i, RValue_makeInt32(20))),
+                RValue_makeInt32(1), RValue_makeInt32(1), RValue_makeInt32(0), RValue_makeInt32(16777215), alpha,
+            };
+            hlDiscard(ctx, HL_FN_SPRITE_EXT, call, 9);
+        }
+    }
+    return true;
+}
+
+/* obj_glowparticle_1's Step (Waterfall's drifting glow, dozens at once):
+ *
+ *     if (ap == 0) image_alpha += 0.25
+ *     if (image_alpha > 0.6) ap = 1
+ *     direction += random(6) - 3
+ *     speed += random(0.04) - 0.02
+ *     image_alpha -= 0.01
+ *     if (image_alpha < 0.02) instance_destroy()
+ *
+ * The built-in variables go through the runner's own setters (direction and
+ * speed set hspeed and vspeed) and are read back after each store. */
+#if defined(__GNUC__) && !defined(__clang__)
+__attribute__((optimize("fp-contract=off")))
+#endif
+static bool glowParticleStep(VMContext *ctx) {
+#ifdef __clang__
+#pragma clang fp contract(off)
+#endif
+    Instance *self = ctx->currentCallFrame->self;
+    if (self == NULL || self->objectIndex == STRUCT_OBJECT_INDEX || !hlResolve(ctx) || !isfinite(ctx->runner->mathEpsilon)) return false;
+    RValue ap = Instance_getSelfVar(self, hlVars[HL_AP]);
+    RValue alpha = VMBuiltins_getVariable(ctx, self, BUILTIN_VAR_IMAGE_ALPHA, "image_alpha", -1);
+    RValue direction = VMBuiltins_getVariable(ctx, self, BUILTIN_VAR_DIRECTION, "direction", -1);
+    RValue speed = VMBuiltins_getVariable(ctx, self, BUILTIN_VAR_SPEED, "speed", -1);
+    if (!hlNumber(ap) || !hlNumber(alpha) || !hlNumber(direction) || !hlNumber(speed)) return false;
+    if (uwCompare(ctx, ap, RValue_makeInt32(0)) == 0) {
+        VMBuiltins_setVariable(ctx, self, BUILTIN_VAR_IMAGE_ALPHA, "image_alpha", uwAdd(alpha, RValue_makeReal((GMLReal) 0.25)), -1);
+        alpha = VMBuiltins_getVariable(ctx, self, BUILTIN_VAR_IMAGE_ALPHA, "image_alpha", -1);
+    }
+    if (uwCompare(ctx, alpha, RValue_makeReal((GMLReal) 0.6)) > 0) {
+        RValue one = RValue_makeReal(1);
+        one.gmlStackType = GML_TYPE_VARIABLE;
+        Instance_setSelfVar(self, hlVars[HL_AP], one);
+    }
+    RValue range = RValue_makeInt32(6);
+    RValue r = hlCall(ctx, HL_FN_RANDOM, &range, 1);
+    VMBuiltins_setVariable(ctx, self, BUILTIN_VAR_DIRECTION, "direction", uwAdd(direction, uwSub(r, RValue_makeInt32(3))), -1);
+    RValue_free(&r);
+    speed = VMBuiltins_getVariable(ctx, self, BUILTIN_VAR_SPEED, "speed", -1); /* direction's setter keeps it, read it as the bytecode would */
+    range = RValue_makeReal((GMLReal) 0.04);
+    r = hlCall(ctx, HL_FN_RANDOM, &range, 1);
+    VMBuiltins_setVariable(ctx, self, BUILTIN_VAR_SPEED, "speed", uwAdd(speed, uwSub(r, RValue_makeReal((GMLReal) 0.02))), -1);
+    RValue_free(&r);
+    alpha = VMBuiltins_getVariable(ctx, self, BUILTIN_VAR_IMAGE_ALPHA, "image_alpha", -1);
+    VMBuiltins_setVariable(ctx, self, BUILTIN_VAR_IMAGE_ALPHA, "image_alpha", uwSub(alpha, RValue_makeReal((GMLReal) 0.01)), -1);
+    alpha = VMBuiltins_getVariable(ctx, self, BUILTIN_VAR_IMAGE_ALPHA, "image_alpha", -1);
+    if (uwCompare(ctx, alpha, RValue_makeReal((GMLReal) 0.02)) < 0) {
+        RValue result = hlFn[HL_FN_DESTROY](ctx, NULL, 0);
+        RValue_free(&result);
+    }
+    return true;
+}
+
+static void hlStore(Instance *self, int var, RValue value) {
+    value.gmlStackType = GML_TYPE_VARIABLE;
+    Instance_setSelfVar(self, hlVars[var], value);
+}
+
+static void hlSprite(VMContext *ctx, int32_t sprite, RValue image, RValue x, RValue y) {
+    RValue call[4] = { RValue_makeInt32(sprite), image, x, y };
+    hlDiscard(ctx, HL_FN_SPRITE, call, 4);
+}
+
+/* obj_brightwaterfall's Draw (Waterfall's glowing falls), a 20-pixel tile
+ * frame around image_xscale by image_yscale cells, its frame siner / 5:
+ *
+ *     siner += 1
+ *     if (image_xscale == 1) draw_sprite(1034, siner / 5, x, y)
+ *     if (image_xscale > 1) {
+ *         draw_sprite(1038, siner / 5, x, y)
+ *         for (i = 1; i < image_xscale + 1; i += 1)
+ *             if (i < image_xscale) draw_sprite(1036, siner / 5, x + i * 20, y)
+ *             else { draw_sprite(1037, siner / 5, x + i * 20 - 20, y); break }
+ *     }
+ *     if (image_yscale > 1 && image_xscale == 1)
+ *         for (i = 1; i <= image_yscale; i += 1) draw_sprite(1041, siner / 5, x, y + i * 20)
+ *     if (image_yscale > 1 && image_xscale > 1)
+ *         for (j = 1; j <= image_yscale; j += 1) {
+ *             if (j < image_yscale) draw_sprite(1039, siner / 5, x, y + j * 20)
+ *             if (j == image_yscale) draw_sprite(1044, siner / 5, x, y + j * 20 - 20)
+ *             for (i = 1; i <= image_xscale; i += 1) {
+ *                 if (j < image_yscale) draw_sprite(i == image_xscale ? 1040 : 1041, siner / 5,
+ *                                                   x + i * 20 - (i == image_xscale ? 20 : 0), y + j * 20)
+ *                 if (j == image_yscale) draw_sprite(i == image_xscale ? 1043 : 1042, siner / 5,
+ *                                                    x + i * 20 - (i == image_xscale ? 20 : 0), y + j * 20 - 20)
+ *             }
+ *         }
+ *
+ * i and j are the instance's own variables, stored as the bytecode stores
+ * them. Falls of more than 4096 cells are left to the bytecode. */
+#if defined(__GNUC__) && !defined(__clang__)
+__attribute__((optimize("fp-contract=off")))
+#endif
+static bool brightWaterfallDraw(VMContext *ctx) {
+#ifdef __clang__
+#pragma clang fp contract(off)
+#endif
+    Instance *self = ctx->currentCallFrame->self;
+    if (self == NULL || self->objectIndex == STRUCT_OBJECT_INDEX || !hlResolve(ctx) || !isfinite(ctx->runner->mathEpsilon)) return false;
+    RValue siner = Instance_getSelfVar(self, hlVars[HL_SINER]);
+    RValue xscale = VMBuiltins_getVariable(ctx, self, BUILTIN_VAR_IMAGE_XSCALE, "image_xscale", -1);
+    RValue yscale = VMBuiltins_getVariable(ctx, self, BUILTIN_VAR_IMAGE_YSCALE, "image_yscale", -1);
+    RValue x = VMBuiltins_getVariable(ctx, self, BUILTIN_VAR_X, "x", -1);
+    RValue y = VMBuiltins_getVariable(ctx, self, BUILTIN_VAR_Y, "y", -1);
+    if (!hlNumber(siner) || !hlNumber(xscale) || !hlNumber(yscale) || !hlNumber(x) || !hlNumber(y)) return false;
+    if (fabs((double) RValue_toReal(xscale) * (double) RValue_toReal(yscale)) > 4096) return false;
+    siner = uwAdd(siner, RValue_makeInt32(1));
+    hlStore(self, HL_SINER, siner);
+    RValue frame = uwDiv(siner, RValue_makeReal(5));
+    RValue one = RValue_makeInt32(1), twenty = RValue_makeInt32(20);
+    if (uwCompare(ctx, xscale, one) == 0) hlSprite(ctx, 1034, frame, x, y);
+    if (uwCompare(ctx, xscale, one) > 0) {
+        hlSprite(ctx, 1038, frame, x, y);
+        RValue i = RValue_makeReal(1);
+        hlStore(self, HL_I, i);
+        while (uwCompare(ctx, i, uwAdd(xscale, one)) < 0) {
+            if (uwCompare(ctx, i, xscale) < 0) hlSprite(ctx, 1036, frame, uwAdd(x, uwMul(i, twenty)), y);
+            else { hlSprite(ctx, 1037, frame, uwSub(uwAdd(x, uwMul(i, twenty)), twenty), y); break; }
+            i = uwAdd(i, one);
+            hlStore(self, HL_I, i);
+        }
+    }
+    if (uwCompare(ctx, yscale, one) > 0 && uwCompare(ctx, xscale, one) == 0) {
+        RValue i = RValue_makeReal(1);
+        hlStore(self, HL_I, i);
+        while (uwCompare(ctx, i, yscale) <= 0) {
+            hlSprite(ctx, 1041, frame, x, uwAdd(y, uwMul(i, twenty)));
+            i = uwAdd(i, one);
+            hlStore(self, HL_I, i);
+        }
+    }
+    if (uwCompare(ctx, yscale, one) > 0 && uwCompare(ctx, xscale, one) > 0) {
+        RValue j = RValue_makeReal(1);
+        hlStore(self, HL_J, j);
+        while (uwCompare(ctx, j, yscale) <= 0) {
+            RValue row = uwAdd(y, uwMul(j, twenty));
+            if (uwCompare(ctx, j, yscale) < 0) hlSprite(ctx, 1039, frame, x, row);
+            if (uwCompare(ctx, j, yscale) == 0) hlSprite(ctx, 1044, frame, x, uwSub(row, twenty));
+            RValue i = RValue_makeReal(1);
+            hlStore(self, HL_I, i);
+            while (uwCompare(ctx, i, xscale) <= 0) {
+                RValue column = uwAdd(x, uwMul(i, twenty));
+                bool last = uwCompare(ctx, i, xscale) == 0;
+                if (uwCompare(ctx, j, yscale) < 0) hlSprite(ctx, last ? 1040 : 1041, frame, last ? uwSub(column, twenty) : column, row);
+                if (uwCompare(ctx, j, yscale) == 0) hlSprite(ctx, last ? 1043 : 1042, frame, last ? uwSub(column, twenty) : column, uwSub(row, twenty));
+                i = uwAdd(i, one);
+                hlStore(self, HL_I, i);
+            }
+            j = uwAdd(j, one);
+            hlStore(self, HL_J, j);
+        }
+    }
+    return true;
+}
