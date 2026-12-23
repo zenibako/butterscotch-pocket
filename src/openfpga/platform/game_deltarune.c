@@ -36,6 +36,7 @@ static bool isNumber(RValue value) {
 
 #include "game_deltarune_sentry.h"
 #include "game_deltarune_charbox.h"
+#include "game_deltarune_selection.h"
 #include "game_deltarune_caterpillar.h"
 #include "game_deltarune_lightfairy.h"
 #include "game_deltarune_scissordancer.h"
@@ -640,6 +641,7 @@ static const OfNativeScript g_nativeScripts[] = {
     { "gml_Script___view_get", 1260, 0xeff822f793176fb9ull, viewGet },
     { "gml_Script_scr_84_get_sprite", 84, 0x4121b98b835bc977ull, get84Sprite },
     { "gml_Script_scr_charbox", 6068, 0xec4aea6e9712d70aull, charboxScript },
+    { "gml_Script_scr_selectionmatrix", 868, 0xf266a3a114d01cb5ull, selectionMatrixScript },
 };
 
 static const OfNativeCode g_natives[] = {
@@ -657,6 +659,7 @@ static void forgetVm(void) {
     sentryResolved = false;
     writerResolved = 0;
     charboxResolved = 0;
+    selectionResolved = 0;
     caterpillarResolved = 0;
     lightFairyResolved = false;
     scissorDancerResolved = false;
