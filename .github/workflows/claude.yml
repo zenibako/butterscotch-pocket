@@ -51,10 +51,19 @@ jobs:
           fetch-depth: 1
 
       - name: Run Claude Code
+        env:
+          # Scrub the OAuth token and Actions/GitHub secrets from the commands
+          # Claude runs, so steered text can't read them from the environment.
+          CLAUDE_CODE_SUBPROCESS_ENV_SCRUB: "1"
         # v1
         uses: anthropics/claude-code-action@bbf0250c9672175517039bce8e01e0ec1dfc7b23
         with:
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          # The repository is public: anyone can comment on an owner's issue or
+          # PR, and those comments would reach the prompt. Pass only the owner's
+          # and the review bots' comments to Claude.
+          include_comments_by_actor: >-
+            zenibako,claude[bot],zenibako-pr-agent[bot],chatgpt-codex-connector[bot],coderabbitai[bot]
           # The app token needs this to let Claude read CI runs and logs.
           additional_permissions: |
             actions: read
