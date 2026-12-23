@@ -365,6 +365,11 @@ solid-fill-fixture: $(PC_OBJS)
 waved-picture-fixture: $(PC_OBJS)
 	$(PC_CC) $(ALL_PC_CFLAGS) $(PC_SDL_CFLAGS) tests/waved-picture.c $(filter-out $(PC_OBJ_DIR)/main.o $(filter %/sw_renderer.o,$(PC_OBJS)),$(PC_OBJS)) $(PC_SDL_LIBS) $(PC_EXTRA_CFLAGS) -lm -o $(PC_BIN)_waved_picture_fixture
 
+# Asset-free: stacks of mirrored layers against the same draws made one by one.
+.PHONY: mirrored-layers-fixture
+mirrored-layers-fixture: $(PC_OBJS)
+	$(PC_CC) $(ALL_PC_CFLAGS) $(PC_SDL_CFLAGS) tests/mirrored-layers.c $(filter-out $(PC_OBJ_DIR)/main.o $(filter %/sw_renderer.o,$(PC_OBJS)),$(PC_OBJS)) $(PC_SDL_LIBS) $(PC_EXTRA_CFLAGS) -lm -o $(PC_BIN)_mirrored_layers_fixture
+
 # Asset-free check that gathered layer-batch parts keep their place under whatever is drawn after them.
 .PHONY: layer-batch-fixture
 layer-batch-fixture: $(PC_OBJS)

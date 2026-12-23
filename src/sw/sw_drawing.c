@@ -1090,6 +1090,7 @@ static void swrDrawSpriteInternal(
 
 #ifdef SW_HAS_PREMUL_BLEND
 #define SW_MIRROR_MIN_PIXELS 4096
+#define SWR_MIRROR_MAX_W 320 // columns of a quarter; a multiple of 16
 
 typedef struct SWPipeLayer {
     const uintpixel_t* pixels;
@@ -1128,105 +1129,243 @@ static void swrMirrorFillRows(SWRenderer* swr, int x, int y, int w, int h, uintp
         swrDrawHLineInt((Renderer*) swr, x, y + row, w, color, color, alpha);
 }
 
-// Works a whole stack out for the unflipped quarter in one pass and writes
-// each pixel to all four quarters. Layer by layer it does the arithmetic the
-// ordinary draws would have done. What lies under the stack is either one
-// known colour, so the buffer is not read at all, or (readUnder) the same in
-// all four quarters and read from the unflipped one. `step` is 1, or 2 to work
-// out every second pixel each way and repeat it (swrFavorSpeed).
+// One layer of a mirrored stack while swrMirrorCompose works the stack out.
+typedef struct {
+    const uintpixel_t* source;  // the first texel the quarter shows, NULL for a solid fill
+    int texWidth, ystep;
+    uintpixel_t tintColor;
+    uint32_t alpha;
+    int sourceRow;              // the source row whose texels are in the blocks, counted from `source`; -1 for none
+    bool opaque;                // whether all of those are
+    const uint16_t* columns;    // how many bytes from the start of the row to the texel that each column shows
+} SWMirrorPass;
+
+FORCE_INLINE uintpixel_t swrMirrorTexel(const uintpixel_t* row, uint32_t offset)
+{
+    return *(const uintpixel_t*) ((const char*) row + offset);
+}
+
+// Rows are worked out in blocks of eight columns. For each two of them there are three words, their reds, their greens
+// and their blues, one pixel's in each half of a word. A block starts with those twelve words for what is under the
+// layers, and goes on with thirteen for each layer: 256 less its opacity, and the twelve times its opacity.
+enum { SWR_MIRROR_UNDER = 12, SWR_MIRROR_LAYER = 13 };
+#define SWR_MIRROR_LANES 0x001F001Fu
+
+#ifdef IS_BIG_ENDIAN
+#define SWR_FIRST_SHIFT 16 // of the first of the two pixels in a word
+#else
+#define SWR_FIRST_SHIFT 0
+#endif
+FORCE_INLINE uint32_t swrPixelPair(uintpixel_t first, uintpixel_t second)
+{
+    return (uint32_t) first << SWR_FIRST_SHIFT | (uint32_t) second << (16 - SWR_FIRST_SHIFT);
+}
+
+// The three words for two pixels, times the opacity. With `under` (three such words, times 256 less the opacity) they
+// are blended over that.
+FORCE_INLINE void swrMirrorSplit(uint32_t* words, uint32_t pair, uint32_t alpha, const uint32_t* under)
+{
+    uint32_t red = ((pair >> 10) & SWR_MIRROR_LANES) * alpha;
+    uint32_t green = ((pair >> 5) & SWR_MIRROR_LANES) * alpha;
+    uint32_t blue = (pair & SWR_MIRROR_LANES) * alpha;
+    words[0] = under == NULL ? red : ((red + under[0]) >> 8) & SWR_MIRROR_LANES;
+    words[1] = under == NULL ? green : ((green + under[1]) >> 8) & SWR_MIRROR_LANES;
+    words[2] = under == NULL ? blue : ((blue + under[2]) >> 8) & SWR_MIRROR_LANES;
+}
+
+// Splits up the texels of a source row that the columns show, to `words` in the first block and `stride` words on in
+// each next. Returns false if any of them is see-through.
+FORCE_INLINE bool swrMirrorSample(uint32_t* words, int blocks, int stride, const uintpixel_t* row, const uint16_t* columns,
+                                  uint32_t alpha, const uint32_t* under)
+{
+    uint32_t opaque = 0x80008000u;
+    for (; blocks > 0; blocks--, words += stride, columns += 8) {
+        uint32_t pair0 = swrPixelPair(swrMirrorTexel(row, columns[0]), swrMirrorTexel(row, columns[1]));
+        uint32_t pair1 = swrPixelPair(swrMirrorTexel(row, columns[2]), swrMirrorTexel(row, columns[3]));
+        uint32_t pair2 = swrPixelPair(swrMirrorTexel(row, columns[4]), swrMirrorTexel(row, columns[5]));
+        uint32_t pair3 = swrPixelPair(swrMirrorTexel(row, columns[6]), swrMirrorTexel(row, columns[7]));
+        opaque &= pair0 & pair1 & pair2 & pair3;
+        swrMirrorSplit(words, pair0, alpha, under);
+        swrMirrorSplit(words + 3, pair1, alpha, under);
+        swrMirrorSplit(words + 6, pair2, alpha, under);
+        swrMirrorSplit(words + 9, pair3, alpha, under);
+    }
+    return opaque == 0x80008000u;
+}
+static NOINLINE bool swrMirrorSampleLayer(uint32_t* words, int blocks, int stride, const uintpixel_t* row, const uint16_t* columns,
+                                          uint32_t alpha)
+{
+    return swrMirrorSample(words, blocks, stride, row, columns, alpha, NULL);
+}
+static NOINLINE bool swrMirrorSampleOver(uint32_t* words, int blocks, int stride, const uintpixel_t* row, const uint16_t* columns,
+                                         uint32_t alpha, const uint32_t* under)
+{
+    const uint32_t over[3] = { under[0], under[1], under[2] };
+    return swrMirrorSample(words, blocks, stride, row, columns, alpha, over);
+}
+
+// Stores a pair of pixels `i` pairs from the middle of a row, and its mirror image as far from it on the other side.
+FORCE_INLINE void swrMirrorStore(uint32_t* middle, int i, uint32_t pair)
+{
+    middle[i] = pair;
+    middle[-1 - i] = pair << 16 | pair >> 16;
+}
+
+// Takes each block through all of its layers, so that nothing in between goes to memory. The arithmetic is
+// swrBlendPremultiplied's; a channel times an opacity has 13 bits, so the two pixels in a word stay apart.
+static NOINLINE void swrMirrorBlend(uint32_t* middle, const uint32_t* block, int blocks, int layers)
+{
+    const uint32_t lanes = SWR_MIRROR_LANES;
+    for (int i = 0; i < 4 * blocks; i += 4) {
+        uint32_t r0 = block[0], g0 = block[1], b0 = block[2], r1 = block[3], g1 = block[4], b1 = block[5];
+        uint32_t r2 = block[6], g2 = block[7], b2 = block[8], r3 = block[9], g3 = block[10], b3 = block[11];
+        block += SWR_MIRROR_UNDER;
+        for (const uint32_t* end = block + layers * SWR_MIRROR_LAYER; block != end; block += SWR_MIRROR_LAYER) {
+            uint32_t keep = block[0];
+            r0 = ((r0 * keep + block[1]) >> 8) & lanes;
+            g0 = ((g0 * keep + block[2]) >> 8) & lanes;
+            b0 = ((b0 * keep + block[3]) >> 8) & lanes;
+            r1 = ((r1 * keep + block[4]) >> 8) & lanes;
+            g1 = ((g1 * keep + block[5]) >> 8) & lanes;
+            b1 = ((b1 * keep + block[6]) >> 8) & lanes;
+            r2 = ((r2 * keep + block[7]) >> 8) & lanes;
+            g2 = ((g2 * keep + block[8]) >> 8) & lanes;
+            b2 = ((b2 * keep + block[9]) >> 8) & lanes;
+            r3 = ((r3 * keep + block[10]) >> 8) & lanes;
+            g3 = ((g3 * keep + block[11]) >> 8) & lanes;
+            b3 = ((b3 * keep + block[12]) >> 8) & lanes;
+        }
+        swrMirrorStore(middle, i, 0x80008000u | r0 << 10 | g0 << 5 | b0);
+        swrMirrorStore(middle, i + 1, 0x80008000u | r1 << 10 | g1 << 5 | b1);
+        swrMirrorStore(middle, i + 2, 0x80008000u | r2 << 10 | g2 << 5 | b2);
+        swrMirrorStore(middle, i + 3, 0x80008000u | r3 << 10 | g3 << 5 | b3);
+    }
+}
+
+// One pixel through the stack, for a row in which some layer has a see-through texel.
+static uintpixel_t swrMirrorBlendPixel(uintpixel_t color, const SWMirrorPass* passes, int layers, int column)
+{
+    for (const SWMirrorPass* pass = passes; pass != passes + layers; pass++) {
+        uintpixel_t pixel = pass->tintColor;
+        if (pass->source != NULL) {
+            pixel = swrMirrorTexel(pass->source + pass->sourceRow * pass->texWidth, pass->columns[column]);
+            if (!swrIsOpaque(pixel)) continue;
+            pixel = tint(pass->tintColor, pixel);
+        }
+        color = swrBlendPremultiplied(color, swrSpreadRedBlue(pixel) * pass->alpha, swrGreen(pixel) * pass->alpha, 256 - pass->alpha);
+    }
+    return color;
+}
+
+// Works a whole stack out for the unflipped quarter, row by row, and copies each row to all four quarters. What lies
+// under the stack is either one known colour, so the buffer is not read at all, or (readUnder) the same in all four
+// quarters and read from the unflipped one. `step` is 1, or 2 to work out every second pixel each way and repeat it
+// (swrFavorSpeed).
 static void swrMirrorCompose(SWRenderer* swr, int layers, int step, bool readUnder)
 {
-    typedef struct {
-        const uintpixel_t* buffer;
-        const uintpixel_t* srcline;
-        int texWidth, sx, sy, xstep, ystep;
-        uintpixel_t tintColor;
-        uint32_t alpha, dstalpha, srcRedBlue, srcGreen, lastPixel;
-        bool solid;
-    } Active;
-    Active active[SW_MIRROR_MAX_LAYERS];
-    int count = 0;
+    static uint32_t blockWords[SWR_MIRROR_MAX_W / 8 * (SWR_MIRROR_UNDER + SW_MIRROR_MAX_LAYERS * SWR_MIRROR_LAYER)];
+    static uint32_t line[SWR_MIRROR_MAX_W];       // a row of both halves together
+    static uintpixel_t tinted[SWR_MIRROR_MAX_W];  // a source row
+    static uint16_t layerColumns[SW_MIRROR_MAX_LAYERS][SWR_MIRROR_MAX_W], underColumns[SWR_MIRROR_MAX_W];
+    const int fp_prec = 14, pixelBytes = (int) sizeof(uintpixel_t);
+    int cx = swr->mirrorCx, cy = swr->mirrorCy, w = swr->mirrorW, h = swr->mirrorH;
+    int columns = (w + step - 1) / step, blocks = (columns + 7) / 8; // the last block is filled up with the last column
+    uint32_t* middle = line + SWR_MIRROR_MAX_W / 2;
+    // Over one colour, the lowest layer (always a picture: a fill only joins a stack) is blended when it is sampled, and
+    // takes the place of what is under the others.
+    int first = readUnder ? 0 : 1, stride = SWR_MIRROR_UNDER + (layers - first) * SWR_MIRROR_LAYER;
     
+    SWMirrorPass passes[SW_MIRROR_MAX_LAYERS];
     for (int layer = 0; layer < layers; layer++)
     {
         const SWMirrorLayer* held = &swr->mirrorStack[layer];
         const SWSpriteCall* call = &held->calls[0];
-        Active* a = &active[count];
-        a->solid = held->solid;
-        a->alpha = (uint32_t) call->alpha;
-        a->dstalpha = 256 - a->alpha;
-        a->tintColor = call->tintColor;
-        if (held->solid) {
-            a->srcRedBlue = swrSpreadRedBlue(call->tintColor) * a->alpha;
-            a->srcGreen = swrGreen(call->tintColor) * a->alpha;
-        } else {
-            if (call->alpha < swrMirrorFaintAlpha) continue;
-            a->buffer = call->texture->buffer;
-            a->texWidth = call->texture->width;
-            a->sx = held->sx; a->sy = held->sy;
-            a->xstep = held->xstep; a->ystep = held->ystep;
-            a->lastPixel = 0xFFFFFFFF;
-            a->srcRedBlue = a->srcGreen = 0;
+        SWMirrorPass* pass = &passes[layer];
+        memset(pass, 0, sizeof(*pass));
+        pass->tintColor = call->tintColor;
+        pass->alpha = (uint32_t) call->alpha;
+        pass->opaque = true;
+        pass->sourceRow = -1;
+        if (!held->solid) {
+            pass->source = &call->texture->buffer[held->sy * call->texture->width + held->sx];
+            pass->texWidth = call->texture->width;
+            pass->ystep = held->ystep;
+            pass->columns = layerColumns[layer];
+            for (int i = 0; i < 8 * blocks; i++)
+                layerColumns[layer][i] = (uint16_t) (((int32_t) (swrMin(i, columns - 1) * step * held->xstep) >> fp_prec) * pixelBytes);
         }
-        count++;
+        if (layer < first) continue;
+        uint32_t* words = blockWords + SWR_MIRROR_UNDER + (layer - first) * SWR_MIRROR_LAYER;
+        for (int block = 0; block < blocks; block++, words += stride) {
+            words[0] = 256 - pass->alpha;
+            for (int pair = 0; held->solid && pair < 4; pair++)
+                swrMirrorSplit(words + 1 + 3 * pair, swrPixelPair(pass->tintColor, pass->tintColor), pass->alpha, NULL);
+        }
     }
-    
-    const int fp_prec = 14;
-    int cx = swr->mirrorCx, cy = swr->mirrorCy, w = swr->mirrorW, h = swr->mirrorH;
-    uintpixel_t under = swr->mirrorUnder;
-    swrDirtyRect(swr, cx - w - 1, cy - h - 1, cx + w + 1, cy + h + 1); // mirrored both ways; a step of 2 can reach one past
+    uint32_t under[3];
+    swrMirrorSplit(under, swrPixelPair(swr->mirrorUnder, swr->mirrorUnder), 256 - passes[0].alpha, NULL);
+    for (int i = 0; i < 8 * blocks; i++) underColumns[i] = (uint16_t) (swrMin(i, columns - 1) * step * pixelBytes);
+    swrDirtyRect(swr, cx - w, cy - h, cx + w, cy + h);
     
     for (int y = 0; y < h; y += step)
     {
-        for (int i = 0; i < count; i++) {
-            Active* a = &active[i];
-            if (!a->solid)
-                a->srcline = &a->buffer[(a->sy + (int) (((int32_t) y * a->ystep) >> fp_prec)) * a->texWidth + a->sx];
-        }
-        uintpixel_t* below = &swr->fb[(cy + y) * swr->fbPitch + cx];
-        uintpixel_t* above = &swr->fb[(cy - 1 - y) * swr->fbPitch + cx];
-        bool second = step == 2 && y + 1 < h;
-        uintpixel_t* below2 = below + swr->fbPitch;
-        uintpixel_t* above2 = above - swr->fbPitch;
-        
-        for (int x = 0; x < w; x += step)
+        const uintpixel_t* below = &swr->fb[(cy + y) * swr->fbPitch + cx];
+        bool changed = readUnder, opaque = true;
+        if (readUnder) swrMirrorSampleLayer(blockWords, blocks, stride, below, underColumns, 1);
+        for (int layer = 0; layer < layers; layer++)
         {
-            uintpixel_t color = readUnder ? below[x] : under;
-            for (int i = 0; i < count; i++)
+            SWMirrorPass* pass = &passes[layer];
+            if (pass->source == NULL) continue;
+            int sourceRow = (int) (((int32_t) y * pass->ystep) >> fp_prec);
+            if (sourceRow != pass->sourceRow)
             {
-                Active* a = &active[i];
-                if (!a->solid) {
-                    uintpixel_t pixel = a->srcline[(int) (((int32_t) x * a->xstep) >> fp_prec)];
-                    if (!swrIsOpaque(pixel)) continue;
-                    if (pixel != a->lastPixel) {
-                        uintpixel_t tinted = tint(a->tintColor, pixel);
-                        a->srcRedBlue = swrSpreadRedBlue(tinted) * a->alpha;
-                        a->srcGreen = swrGreen(tinted) * a->alpha;
-                        a->lastPixel = pixel;
-                    }
+                const uintpixel_t* texels = pass->source + sourceRow * pass->texWidth;
+                if ((pass->tintColor & 0x7FFF) != 0x7FFF) {
+                    for (int i = pass->columns[columns - 1] / pixelBytes; i >= 0; i--) tinted[i] = tint(pass->tintColor, texels[i]);
+                    texels = tinted;
                 }
-                color = swrBlendPremultiplied(color, a->srcRedBlue, a->srcGreen, a->dstalpha);
+                if (layer < first)
+                    pass->opaque = swrMirrorSampleOver(blockWords, blocks, stride, texels, pass->columns, pass->alpha, under);
+                else
+                    pass->opaque = swrMirrorSampleLayer(blockWords + SWR_MIRROR_UNDER + (layer - first) * SWR_MIRROR_LAYER + 1, blocks, stride,
+                                                        texels, pass->columns, pass->alpha);
+                pass->sourceRow = sourceRow;
+                changed = true;
             }
-            
-            below[x] = color; below[-1 - x] = color;
-            above[x] = color; above[-1 - x] = color;
-            if (step == 2) {
-                bool wide = x + 1 < w;
-                if (wide) {
-                    below[x + 1] = color; below[-2 - x] = color;
-                    above[x + 1] = color; above[-2 - x] = color;
-                }
-                if (second) {
-                    below2[x] = color; below2[-1 - x] = color;
-                    above2[x] = color; above2[-1 - x] = color;
-                    if (wide) {
-                        below2[x + 1] = color; below2[-2 - x] = color;
-                        above2[x + 1] = color; above2[-2 - x] = color;
-                    }
-                }
+            opaque = opaque && pass->opaque;
+        }
+        if (changed) // else it is the row above again
+        {
+            if (opaque)
+                swrMirrorBlend(middle, blockWords, blocks, layers - first);
+            else for (int i = 0; i < 4 * blocks; i++) {
+                int left = swrMin(2 * i, columns - 1), right = swrMin(2 * i + 1, columns - 1);
+                uintpixel_t leftColor = swrMirrorBlendPixel(readUnder ? below[left * step] : swr->mirrorUnder, passes, layers, left);
+                uintpixel_t rightColor = swrMirrorBlendPixel(readUnder ? below[right * step] : swr->mirrorUnder, passes, layers, right);
+                swrMirrorStore(middle, i, swrPixelPair(leftColor, rightColor));
             }
+            for (int i = 4 * blocks - 1; i >= 0 && step == 2; i--) { // each column twice, from the far end so that none is lost
+                uint32_t pair = middle[i];
+                swrMirrorStore(middle, 2 * i, ((pair >> SWR_FIRST_SHIFT) & 0xFFFF) * 0x10001u);
+                swrMirrorStore(middle, 2 * i + 1, ((pair >> (16 - SWR_FIRST_SHIFT)) & 0xFFFF) * 0x10001u);
+            }
+        }
+        for (int row = y; row < y + step && row < h; row++) {
+            memcpy(&swr->fb[(cy + row) * swr->fbPitch + cx - w], (uintpixel_t*) middle - w, (size_t) (2 * w * pixelBytes));
+            memcpy(&swr->fb[(cy - 1 - row) * swr->fbPitch + cx - w], (uintpixel_t*) middle - w, (size_t) (2 * w * pixelBytes));
         }
     }
+}
+
+// A held stack over one known colour writes every pixel of its area, and quarters half the main buffer's size cover all
+// of it: a clear that is still held need not be written first.
+static void swrMirrorTakeClear(SWRenderer* swr)
+{
+    if (swr->mirrorLayers == 0 || !swr->mirrorUnderKnown || !swr->clearHeld ||
+        2 * swr->mirrorW != swr->mainWidth || 2 * swr->mirrorH != swr->mainHeight) return;
+    swrHeldUnderDiscard(swr);
+    swr->clearHeld = false;
+    swrTiledOwedDrop(swr);
 }
 
 // Mirrored layers. Deltarune's character creation screens draw a small image
@@ -1242,6 +1381,7 @@ static void swrMirrorFlush(SWRenderer* swr)
 {
     int layers = swr->mirrorLayers, stage = swr->mirrorStage;
     if (layers == 0 && stage == 0) return;
+    swrMirrorTakeClear(swr);
     swrTileRunsFlush(swr); // tile pictures and a clear still held are older than the layers
     swrClearSettle(swr);
     swr->mirrorLayers = 0;
@@ -1291,7 +1431,6 @@ static void swrMirrorFlush(SWRenderer* swr)
                 swrMirrorFillRows(swr, cx - w, cy - h, 2 * w, 2 * h, held->calls[0].tintColor, held->calls[0].alpha);
                 continue;
             }
-            if (held->calls[0].alpha < swrMirrorFaintAlpha) continue;
             for (int quarter = 0; quarter < 4; quarter++)
                 swrMirrorReplay(swr, &held->calls[quarter]);
             swrOverlayFlushHeld(swr);
@@ -1327,7 +1466,7 @@ static bool swrMirrorHold(SWRenderer* swr, const SWSpriteCall* call, int dx, int
 {
     if (swrGridHeld()) return false; // nothing is held over a held grid (see SWRenderer_drawSpriteGrid)
     bool eligible = swrMirrorMerge && swr->blendMode == bm_normal && swrIsPartialAlpha(call->alpha) &&
-                    dw * dh >= SW_MIRROR_MIN_PIXELS && xstep <= unit && ystep <= unit;
+                    dw * dh >= SW_MIRROR_MIN_PIXELS && dw <= SWR_MIRROR_MAX_W && xstep <= unit && ystep <= unit;
     if (!eligible) {
         // A draw too faint to change anything (alphaBlend skips it) is no reason to let a stack out.
         bool invisible = swr->blendMode == bm_normal && call->alpha < 4;
@@ -1353,7 +1492,7 @@ static bool swrMirrorHold(SWRenderer* swr, const SWSpriteCall* call, int dx, int
         if (match) {
             held->calls[stage] = *call;
             if (stage == 3) {
-                swr->mirrorLayers++;
+                if (call->alpha >= swrMirrorFaintAlpha) swr->mirrorLayers++; // else it is left out
                 swr->mirrorStage = 0;
             } else
                 swr->mirrorStage = stage + 1;
@@ -2827,6 +2966,7 @@ void swrOverlayFlush(SWRenderer* swr)
     // A held grid lies between the two. With anything else held as well, all of it goes.
     bool othersHeld = swr->mirrorLayers != 0 || swr->mirrorStage != 0 || swr->overlayCount != 0 || swr->pipeCount != 0;
     if (!swr->tileRunEntering || othersHeld) {
+        swrMirrorTakeClear(swr);
         swrTileRunsFlush(swr);
         swrGridFlush(swr);
         swrClearSettle(swr);
