@@ -117,6 +117,7 @@ make battle-contrast-fixture # checks shared speech, battle labels and buttons
 make solid-fill-fixture      # builds exact RGB555 fill/blending and boundary checks
 make bench-scene-fixture     # builds asset-free benchmark room/live-object checks
 make spatial-grid-fixture    # builds asset-free grid recovery/update checks
+make exact-trig-fixture      # checks exact_trig.h against musl's sinf/cosf (pass "all" to the binary for every float)
 make layer-lookup-fixture    # checks layer lookup order, mutation and repeated work
 make layer-batch-fixture     # checks that gathered layer-batch parts stay under whatever is drawn after them
 make vm-call-args-fixture    # checks argument bounds, ownership and nested calls

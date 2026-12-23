@@ -429,9 +429,11 @@ drawable-order-fixture: $(PC_OBJS)
 opword-size-fixture:
 	$(PC_CC) $(ALL_PC_CFLAGS) tests/opword-size.c -o $(PC_BIN)_opword_size_fixture
 
-.PHONY: trig-cache-fixture
-trig-cache-fixture: $(PC_OBJS)
-	$(PC_CC) $(ALL_PC_CFLAGS) $(PC_SDL_CFLAGS) tests/trig-cache.c $(filter-out $(PC_OBJ_DIR)/main.o,$(PC_OBJS)) $(PC_SDL_LIBS) $(PC_EXTRA_CFLAGS) -lm -o $(PC_BIN)_trig_cache_fixture
+# Asset-free check of exact_trig.h against musl's sinf/cosf and the double angle conversions
+# (every 251st float; pass "all" for all 2^32).
+.PHONY: exact-trig-fixture
+exact-trig-fixture:
+	$(PC_CC) $(ALL_PC_CFLAGS) tests/exact-trig.c -lm -o $(PC_BIN)_exact_trig_fixture
 
 .PHONY: spatial-grid-fixture
 spatial-grid-fixture: $(PC_OBJS)

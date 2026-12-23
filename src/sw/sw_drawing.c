@@ -3754,8 +3754,14 @@ static SWRotation swrSpriteRotation(SWRenderer* swr, float angleDeg)
     SWRotation* entry = &swr->rotationCache[hash >> 26];
     if (key != 0 && entry->angleBits == key) return *entry;
 
-    float radians = -angleDeg * M_PI / 180.0f;
+    float radians = GMLReal_radians(-angleDeg);
+#if defined(OF_FAST_LOOP) && !defined(OF_PC) && defined(USE_FLOAT_REALS)
+    float sine, cosine;
+    exactSinCosf(radians, &sine, &cosine); /* musl's sinf and cosf, bit for bit */
+    SWRotation result = { key, cosine, sine };
+#else
     SWRotation result = { key, cosf(radians), sinf(radians) };
+#endif
     *entry = result;
     return result;
 }

@@ -32,20 +32,28 @@ typedef float GMLReal;
 // With speed favoured (gmlFastTrig, which the platform sets from the player's speed/accuracy choice), GML's sin and
 // cos (sin, cos, dsin, dcos, lengthdir_*, an instance's direction into hspeed and vspeed, paths, rotated collision
 // boxes) are done in single precision (fast_trig.h, #120): not always musl's last bit, which on the Pocket is
-// double maths in software. Accuracy keeps musl's.
+// double maths in software. Accuracy keeps musl's answers, on the Pocket through exact_trig.h: the same bits
+// worked out in 32-bit fixed point (tests/exact-trig.c checks every float). The desktop's libm is not musl, so
+// there Accuracy calls its own sinf and cosf.
 #include <stdbool.h>
 #include "fast_trig.h"
 extern bool gmlFastTrig;
-// Accuracy's sinf and cosf go through a small cache (runner.c): the rooms that call them most ask for the same
-// arguments over and over (Waterfall's glowing water: 620 calls a frame, a third of them distinct), and musl's
-// single-precision functions are double maths in software on the Pocket. Keyed on the argument's bits, so the
-// answer is musl's own, -0 included. Speed's fastSinf/fastCosf neither read nor fill it.
-float gmlSinCached(float x);
-float gmlCosCached(float x);
-// A NaN skips the cache and is answered here, where the call always was: which NaN comes back can depend on how
-// the calling file was compiled.
-static inline float GMLReal_sinChosen(float x) { return gmlFastTrig ? fastSinf(x) : x != x ? sinf(x) : gmlSinCached(x); }
-static inline float GMLReal_cosChosen(float x) { return gmlFastTrig ? fastCosf(x) : x != x ? cosf(x) : gmlCosCached(x); }
+#ifdef OF_FAST_LOOP
+#include "exact_trig.h"
+// GML's degree-to-radian conversions as the double expressions gave them, without software doubles.
+#define GMLReal_radians(x) exactRadiansf(x)
+#define GMLReal_degrees(x) exactDegreesf(x)
+#else
+#define GMLReal_radians(x) ((x) * (M_PI / 180.0))
+#define GMLReal_degrees(x) ((x) * (180.0 / M_PI))
+#endif
+#if defined(OF_FAST_LOOP) && !defined(OF_PC)
+static inline float GMLReal_sinChosen(float x) { return gmlFastTrig ? fastSinf(x) : exactSinf(x); }
+static inline float GMLReal_cosChosen(float x) { return gmlFastTrig ? fastCosf(x) : exactCosf(x); }
+#else
+static inline float GMLReal_sinChosen(float x) { return gmlFastTrig ? fastSinf(x) : sinf(x); }
+static inline float GMLReal_cosChosen(float x) { return gmlFastTrig ? fastCosf(x) : cosf(x); }
+#endif
 #define GMLReal_sin GMLReal_sinChosen
 #define GMLReal_cos GMLReal_cosChosen
 #define GMLReal_tan tanf
@@ -74,6 +82,8 @@ typedef double GMLReal;
 
 #define GMLReal_sin sin
 #define GMLReal_cos cos
+#define GMLReal_radians(x) ((x) * (M_PI / 180.0))
+#define GMLReal_degrees(x) ((x) * (180.0 / M_PI))
 #define GMLReal_tan tan
 #define GMLReal_acos acos
 #define GMLReal_asin asin

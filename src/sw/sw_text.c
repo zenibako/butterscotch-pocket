@@ -221,9 +221,13 @@ void swrDrawText(SWRenderer* swr, const char* text, float x, float y, float xsca
     bool mustRotate = swrMustRotateSensitive(angleDeg);
     if (UNLIKELY(mustRotate))
     {
-        angleRad = -angleDeg * M_PI / 180.0f;
+        angleRad = GMLReal_radians(-angleDeg);
+#if defined(OF_FAST_LOOP) && !defined(OF_PC) && defined(USE_FLOAT_REALS)
+        exactSinCosf(angleRad, &sinA, &cosA); /* musl's sinf and cosf, bit for bit */
+#else
         cosA = cosf(angleRad);
         sinA = sinf(angleRad);
+#endif
     }
     
     int textLen = (int) strlen(text);

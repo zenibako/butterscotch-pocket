@@ -54,7 +54,7 @@ static inline CollisionRotation Collision_rotation(Runner* runner, GMLReal angle
 #else
     (void)runner;
 #endif
-    GMLReal radians = angle * M_PI / 180.0;
+    GMLReal radians = GMLReal_radians(angle);
     CollisionRotation rotation = {angle, GMLReal_cos(radians), GMLReal_sin(radians)};
 #if defined(OF_FAST_LOOP) && defined(USE_FLOAT_REALS)
     if (isfinite(angle)) *entry = rotation;
@@ -452,7 +452,7 @@ static inline bool Collision_pointInInstance(Sprite* spr, Instance* inst, GMLRea
 
     // Inverse of CW rotation is standard CCW rotation (positive angle)
     if (GMLReal_fabs(inst->imageAngle) > GML_ANGLE_EPSILON) {
-        GMLReal rad = inst->imageAngle * M_PI / 180.0;
+        GMLReal rad = GMLReal_radians(inst->imageAngle);
         GMLReal cs = GMLReal_cos(rad);
         GMLReal sn = GMLReal_sin(rad);
         GMLReal rx = cs * dx - sn * dy;

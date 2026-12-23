@@ -2,38 +2,6 @@
 
 // See real_type.h.
 bool gmlFastTrig = false;
-#ifdef USE_FLOAT_REALS
-#include <string.h>
-// Direct-mapped, 1024 entries each. An entry is valid once its key has been stored with its value; until then a
-// key of 0 (+0.0) holds sinf(+0) = +0 and cosf(+0) = 1, which are exact, so every hit is musl's answer.
-#define GML_TRIG_CACHE_BITS 10
-static uint32_t gmlSinKeys[1u << GML_TRIG_CACHE_BITS];
-static float gmlSinValues[1u << GML_TRIG_CACHE_BITS];
-static uint32_t gmlCosKeys[1u << GML_TRIG_CACHE_BITS];
-static float gmlCosValues[1u << GML_TRIG_CACHE_BITS];
-static bool gmlCosReady;
-static inline uint32_t gmlTrigSlot(uint32_t bits) { return (bits * 2654435761u) >> (32 - GML_TRIG_CACHE_BITS); }
-float gmlSinCached(float x) {
-    uint32_t bits; memcpy(&bits, &x, sizeof(bits));
-    uint32_t slot = gmlTrigSlot(bits);
-    if (gmlSinKeys[slot] == bits) return gmlSinValues[slot];
-    float value = sinf(x);
-    gmlSinKeys[slot] = bits; gmlSinValues[slot] = value;
-    return value;
-}
-float gmlCosCached(float x) {
-    if (!gmlCosReady) {
-        for (uint32_t i = 0; i < (1u << GML_TRIG_CACHE_BITS); i++) gmlCosValues[i] = 1.0f;
-        gmlCosReady = true;
-    }
-    uint32_t bits; memcpy(&bits, &x, sizeof(bits));
-    uint32_t slot = gmlTrigSlot(bits);
-    if (gmlCosKeys[slot] == bits) return gmlCosValues[slot];
-    float value = cosf(x);
-    gmlCosKeys[slot] = bits; gmlCosValues[slot] = value;
-    return value;
-}
-#endif
 #include "vm_builtins.h"
 #include "physics/physics.h"
 #include "data_win.h"
@@ -4092,7 +4060,7 @@ static bool adaptPath(Runner* runner, Instance* inst) {
 
     bool atPathEnd = false;
 
-    GMLReal orient = inst->pathOrientation * M_PI / 180.0;
+    GMLReal orient = GMLReal_radians(inst->pathOrientation);
 
     // Get current position's speed factor
     PathPositionResult cur = GamePath_getPosition(path, inst->pathPosition);
@@ -5563,7 +5531,7 @@ void Runner_step(Runner* runner) {
             inst->hspeed += (float) (inst->gravity * gravCos);
             inst->vspeed -= (float) (inst->gravity * gravSin);
 #else
-            GMLReal gravDirRad = inst->gravityDirection * (M_PI / 180.0);
+            GMLReal gravDirRad = GMLReal_radians(inst->gravityDirection);
             inst->hspeed += (float) (inst->gravity * clampFloat(GMLReal_cos(gravDirRad)));
             inst->vspeed -= (float) (inst->gravity * clampFloat(GMLReal_sin(gravDirRad)));
 #endif

@@ -133,6 +133,12 @@ jobs:
           make GAME=deltarune deltarune-button-prompts-fixture-build
           ./deltarune_pc_button_names_fixture
 
+      - name: Check exact sine, cosine and angle conversions
+        working-directory: butterscotch/src/openfpga
+        run: |
+          make exact-trig-fixture
+          ./undertale_pc_exact_trig_fixture
+
       - name: Check save-state regressions with sanitizers
         working-directory: butterscotch/src/openfpga
         env:
