@@ -1247,6 +1247,7 @@ static void swrMirrorFlush(SWRenderer* swr)
     else if (layers > 0)
     {
         swrOverlayFlushHeld(swr); // anything held before the layers lies under them
+        if (swr->fb == swr->mainFb) swrTiledOwedTouched(swr, cy - h, cy + h); // read here before anything marks it
         
         bool symmetric = true;
         for (int y = 0; y < h && symmetric; y++)
@@ -4782,6 +4783,7 @@ bool swrSwitchToSurface(Renderer* renderer, int32_t targetSurfaceId, bool restor
         return false;
     }
     
+    swrTiledOwedSettle(swr);
     if (!swr->drawingToSurface)
     {
         // back up the original framebuffer
@@ -4980,6 +4982,8 @@ static bool swrFillKnownTiles(SWRenderer* swr, int x1i, int y1i, int xd, int yd,
 }
 #endif
 
+static void swrTiledOwedFill(SWRenderer* swr, int x0, int y0, int x1, int y1);
+
 void swrFillRectangle(Renderer* renderer, float x1, float y1, float x2, float y2, uintpixel_t pxcolor, float alpha)
 {
     SWRenderer* swr = (SWRenderer*) renderer;
@@ -5040,6 +5044,7 @@ void swrFillRectangle(Renderer* renderer, float x1, float y1, float x2, float y2
         swr->clearHeld = true;
         swrClearSettle(swr);
     }
+    if (opaque) swrTiledOwedFill(swr, x1i, y1i, x1i + xd, y1i + yd + 1);
     if (wholeBuffer && opaque && holdable) {
         swr->clearHeld = true;
         swr->clearHeldColor = pxcolor;
@@ -5852,6 +5857,7 @@ bool swrTiledHold(SWRenderer* swr, SWTexture* texture, int sx, int sy, int sw, i
 #else
     if (swr->tiledHeldCount >= SWR_TILED_HELD_MAX || swr->fb != swr->mainFb || swr->fbPitch != swr->mainWidth) return false;
     if (swrFillHeldCount > 0) return false; // it would go under the fills held over the earlier passes
+    swrTiledOwedSettle(swr); // owed rows are worked out from the passes about to be replaced
     SWTiledPass* pass = &swrTiledHeld[swr->tiledHeldCount];
     if (!swrTiledPassSetUp(swr, texture, sx, sy, sw, sh, firstX, firstY, tileW, tileH, countX, countY, color, alphaf, pass)) return false;
     pass->ref = NULL;
@@ -6066,9 +6072,9 @@ FORCE_INLINE void swrTiledPassPattern(const SWTiledPass* pass, int y, uintpixel_
 }
 #endif
 
-// Writes the held clear's colour over the whole main buffer, the tiled passes
-// held over it and the fills held over those, a row at a time. Leaves none
-// held. With fills, the buffer's row is filled with what they make of the
+// Writes rows y0 to y1 of the main buffer: the held clear's colour, the first
+// `count` tiled passes held over it and the first `fills` fills held over
+// those, a row at a time. With fills, the buffer's row is filled with what they make of the
 // clear's colour, and the passes work on a copy of the row without the fills
 // (a pass over another reads what is under it), putting each pixel they
 // write into the buffer as the fills leave it: per pixel only where a pass
@@ -6080,15 +6086,10 @@ FORCE_INLINE void swrTiledPassPattern(const SWTiledPass* pass, int y, uintpixel_
 // the row is instead worked out for one stretch of `step` pixels, with the
 // fills, and the stretch is laid along a row in ordinary memory and copied
 // out. Every pixel comes out as the copies would have left it.
-void swrTiledHeldWrite(SWRenderer* swr, uintpixel_t color)
+#if PIXEL_SIZE == 16 && defined SW_HAS_PREMUL_BLEND && !defined SW_DITHERED_BLENDING
+static void swrTiledRowsWrite(SWRenderer* swr, uintpixel_t color, int count, int fills, int y0, int y1)
 {
-    swrDirtyAll(swr);
-#if PIXEL_SIZE != 16 || !defined SW_HAS_PREMUL_BLEND || defined SW_DITHERED_BLENDING
-    swrFillPixels(swr->mainFb, (size_t) swr->mainWidth * swr->mainHeight, color);
-#else
-    int count = swr->tiledHeldCount, fills = swrFillHeldCount;
-    swr->tiledHeldCount = 0;
-    swrFillHeldCount = 0;
+    if (y0 >= y1) return;
     SWTiledMemo memos[SWR_TILED_HELD_MAX] = { 0 };
     int period;
     if (count > 0 && swrTiledHeldRepeats(swr, count, &period)) {
@@ -6108,7 +6109,7 @@ void swrTiledHeldWrite(SWRenderer* swr, uintpixel_t color)
             if (swrTiledHeld[p].height > SWR_TILED_OWN_SIDE) idsKnown = false;
             else swrTiledRowIds(&swrTiledHeld[p], rowIds[p]);
         }
-        for (int y = 0; y < swr->mainHeight; y++) {
+        for (int y = y0; y < y1; y++) {
             bool same = laid && idsKnown;
             for (int p = 0; p < count; p++) {
                 int source = swrTiledPassSourceRow(&swrTiledHeld[p], y);
@@ -6140,7 +6141,7 @@ void swrTiledHeldWrite(SWRenderer* swr, uintpixel_t color)
         return;
     }
     if (fills == 0) {
-        for (int y = 0; y < swr->mainHeight; y++) {
+        for (int y = y0; y < y1; y++) {
             uintpixel_t* dstline = &swr->mainFb[y * swr->mainWidth];
             swrFillPixels(dstline, (size_t) swr->mainWidth, color);
             for (int p = 0; p < count; p++) swrTiledPassRow(&swrTiledHeld[p], y, dstline, &memos[p], NULL, 0, NULL);
@@ -6150,12 +6151,140 @@ void swrTiledHeldWrite(SWRenderer* swr, uintpixel_t color)
     uintpixel_t row[SWR_HELD_ROW_MAX]; // swrFillHold has checked that a row fits
     SWFilledMemo filledMemo = { 0 };
     uintpixel_t filledColor = swrFilled(&filledMemo, fills, color);
-    for (int y = 0; y < swr->mainHeight; y++) {
+    for (int y = y0; y < y1; y++) {
         uintpixel_t* dstline = &swr->mainFb[y * swr->mainWidth];
         swrFillPixels(dstline, (size_t) swr->mainWidth, filledColor);
         swrFillPixels(row, (size_t) swr->mainWidth, color);
         for (int p = 0; p < count; p++) swrTiledPassRow(&swrTiledHeld[p], y, row, &memos[p], dstline, fills, &filledMemo);
     }
+}
+
+// Rows of the last held background still owed to the main buffer. A battle
+// writes its grid over the whole screen and then an opaque panel over the
+// bottom third of it. Memory takes every write at the same slow rate, so when
+// the last background was covered like that, the rows that were covered are
+// left out of this one until something needs them:
+//  - an opaque fill across the buffer drops the rows it covers;
+//  - a draw that marks any of them (swrDirtyRow, swrDirtyRect), as every draw
+//    does before it touches the buffer, has them written first;
+//  - so does whatever reads the buffer, the end of the frame included.
+// The passes and fills they are worked out from stay in swrTiledHeld and
+// swrFillHeld until then. A wrong guess costs nothing but the bookkeeping.
+#define SWR_TILED_OWED_MIN 16 // fewer covered rows are not worth it
+static struct {
+    int y0, y1;         // the rows owed; y0 == y1: none
+    int count, fills;
+    uintpixel_t color;
+    // The rows the first tall opaque fill after the last background covered, in a buffer of this size.
+    int coverY0, coverY1, coverWidth, coverHeight;
+    bool watching;      // that fill has not come yet
+} swrTiledOwed;
+static SWDirtyBuffer swrTiledOwedMark; // stands in for dirtyMark while rows are owed; its height stays 0
+
+static void swrTiledOwedClear(SWRenderer* swr)
+{
+    swrTiledOwed.y0 = swrTiledOwed.y1 = 0;
+    if (swr->dirtyMark == &swrTiledOwedMark) swr->dirtyMark = NULL; // all marked, as swrDirtyAll left it
+}
+
+static void swrTiledOwedWrite(SWRenderer* swr, int y0, int y1)
+{
+    swrTiledRowsWrite(swr, swrTiledOwed.color, swrTiledOwed.count, swrTiledOwed.fills, y0, y1);
+}
+
+void swrTiledOwedSettle(SWRenderer* swr)
+{
+    if (swrTiledOwed.y0 == swrTiledOwed.y1) return;
+    int y0 = swrTiledOwed.y0, y1 = swrTiledOwed.y1;
+    swrTiledOwedClear(swr);
+    swrTiledOwedWrite(swr, y0, y1);
+}
+
+void swrTiledOwedDrop(SWRenderer* swr)
+{
+    if (swrTiledOwed.y0 != swrTiledOwed.y1) swrTiledOwedClear(swr);
+}
+
+NOINLINE void swrTiledOwedTouched(SWRenderer* swr, int y0, int y1)
+{
+    if (y0 < swrTiledOwed.y1 && y1 > swrTiledOwed.y0) swrTiledOwedSettle(swr);
+}
+
+// An opaque fill of columns x0 to x1 and rows y0 to y1 is about to be made.
+static void swrTiledOwedFill(SWRenderer* swr, int x0, int y0, int x1, int y1)
+{
+    bool owed = swrTiledOwed.y0 != swrTiledOwed.y1;
+    if (!owed && !swrTiledOwed.watching) return;
+    if (swr->fb != swr->mainFb || swr->fbPitch != swr->mainWidth || swr->blendMode != bm_normal) return;
+    if (x0 > 0 || x1 < swr->mainWidth || swr->portX > 0 || swr->maxX < swr->mainWidth) return;
+    if (y0 < swr->portY) y0 = swr->portY;
+    if (y1 > swr->maxY) y1 = swr->maxY;
+    if (y0 < 0) y0 = 0;
+    if (y1 > swr->mainHeight) y1 = swr->mainHeight;
+    if (swrTiledOwed.watching && y1 - y0 >= SWR_TILED_OWED_MIN) {
+        swrTiledOwed.watching = false;
+        swrTiledOwed.coverY0 = y0;
+        swrTiledOwed.coverY1 = y1;
+        swrTiledOwed.coverWidth = swr->mainWidth;
+        swrTiledOwed.coverHeight = swr->mainHeight;
+    }
+    int from = swrTiledOwed.y0, to = swrTiledOwed.y1;
+    if (!owed || y0 >= to || y1 <= from) return;
+    swrTiledOwedClear(swr);
+    swrTiledOwedWrite(swr, from, y0);
+    swrTiledOwedWrite(swr, y1, to);
+}
+#else
+void swrTiledOwedSettle(SWRenderer* swr) { (void) swr; }
+void swrTiledOwedDrop(SWRenderer* swr) { (void) swr; }
+void swrTiledOwedTouched(SWRenderer* swr, int y0, int y1) { (void) swr; (void) y0; (void) y1; }
+static void swrTiledOwedFill(SWRenderer* swr, int x0, int y0, int x1, int y1)
+{
+    (void) swr; (void) x0; (void) y0; (void) x1; (void) y1;
+}
+#endif
+
+// Writes the held clear, tiled passes and fills to the main buffer and leaves
+// none held, except for rows expected to be covered (see swrTiledOwed).
+void swrTiledHeldWrite(SWRenderer* swr, uintpixel_t color)
+{
+    swrTiledOwedDrop(swr); // everything is written again
+    swrDirtyAll(swr);
+#if PIXEL_SIZE != 16 || !defined SW_HAS_PREMUL_BLEND || defined SW_DITHERED_BLENDING
+    swrFillPixels(swr->mainFb, (size_t) swr->mainWidth * swr->mainHeight, color);
+#else
+    static int off = -1, check;
+    if (off < 0) {
+        off = getenv("BS_NO_COVERED_SKIP") != NULL;
+        check = getenv("BS_CHECK_COVERED") != NULL;
+    }
+    int count = swr->tiledHeldCount, fills = swrFillHeldCount, height = swr->mainHeight;
+    swr->tiledHeldCount = 0;
+    swrFillHeldCount = 0;
+    int y0 = 0, y1 = 0;
+    if (!off && swrTiledOwed.coverWidth == swr->mainWidth && swrTiledOwed.coverHeight == height) {
+        y0 = swrTiledOwed.coverY0;
+        y1 = swrTiledOwed.coverY1;
+    }
+    // A pass that reads its texture (`ref`) cannot wait: the texture may be let go.
+    for (int p = 0; p < count; p++)
+        if (swrTiledHeld[p].ref != NULL) y0 = y1 = 0;
+    swrTiledOwed.coverY0 = swrTiledOwed.coverY1 = 0;
+    swrTiledOwed.watching = !off;
+    if (y0 == y1) {
+        swrTiledRowsWrite(swr, color, count, fills, 0, height);
+        return;
+    }
+    swrTiledRowsWrite(swr, color, count, fills, 0, y0);
+    swrTiledRowsWrite(swr, color, count, fills, y1, height);
+    // BS_CHECK_COVERED=1 (a desktop check): a draw that uses an owed row without saying so shows up as this colour.
+    if (check) swrFillPixels(&swr->mainFb[y0 * swr->mainWidth], (size_t) (y1 - y0) * swr->mainWidth, 0xFC1F);
+    swrTiledOwed.y0 = y0;
+    swrTiledOwed.y1 = y1;
+    swrTiledOwed.count = count;
+    swrTiledOwed.fills = fills;
+    swrTiledOwed.color = color;
+    swr->dirtyMark = &swrTiledOwedMark;
 #endif
 }
 
@@ -6930,6 +7059,7 @@ static uintpixel_t* swrTurnedCheckBegin(SWRenderer* swr)
     static int check = -1;
     if (check < 0) check = getenv("BS_CHECK_TURNED_RASTERS") != NULL;
     if (!check || swr->fb != swr->mainFb || swr->fbPitch != swr->mainWidth) return NULL;
+    swrTiledOwedSettle(swr); // the copy put back later has to hold them
     size_t bytes = (size_t) swr->mainWidth * swr->mainHeight * sizeof(uintpixel_t);
     uintpixel_t* copy = (uintpixel_t*) malloc(bytes);
     if (copy == NULL) { logError("swr: BS_CHECK_TURNED_RASTERS could not allocate %zu bytes\n", bytes); abort(); }
