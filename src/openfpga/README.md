@@ -260,7 +260,7 @@ stage it into a separate SDK. The staging script refuses an OS checkout that doe
 that fsync-capable revision.
 
 There os20 runs its dual-issue CPU and RAM at 95 MHz with the save-state
-controller (seed 32 in pocket-runtime-ad16c2c). That build misses setup
+controller (seed 32 in pocket-runtime-e9353ce). That build misses setup
 timing at the slow 85C corner (WNS -0.211 ns). Staging refuses
 a build with negative slack unless you pass `--allow-timing-miss`, and prints
 the worst slack either way:
@@ -282,8 +282,8 @@ the bitstream before staging. The output is
 `out/native-saves/build/pocket/butterscotch/`, with an entry for each game
 whose data is in place (Deltarune's only when `games/deltarune/data.win` is).
 The base SDK is read-only. The standard build still uses its existing SDK.
-The fork's runtime prioritizes a pending save over an unfinished asynchronous
-read and provides a conservative heap-capacity query. Install the complete
+The fork's runtime prioritizes a pending save or load over an unfinished
+asynchronous read and provides a conservative heap-capacity query. Install the complete
 package when updating it: the app, OS, and bitstream must match.
 Native container builds use the firmware image built by openfpgaOS; the app
 wrapper mounts both the SDK and this repository. Packaging needs Bash 4 or later
