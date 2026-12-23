@@ -62,7 +62,8 @@ def decide(pr, files, comments, reviews):
     if review is None:
         return "wait", ["waiting for PR-Agent's review"]
     reviewed = next((m.group(1) for m in (p.search(review) for p in REVIEWED_HEAD) if m), None)
-    if reviewed is not None and reviewed != head:
+    # A review that names no commit can't be shown to cover this head.
+    if reviewed != head:
         return "wait", ["waiting for PR-Agent to review the latest commit"]
 
     reasons = []

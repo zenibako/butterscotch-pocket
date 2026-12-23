@@ -45,6 +45,8 @@ class Decide(unittest.TestCase):
         self.assertEqual(md.decide(pr(), FILES, [], [])[0], "wait")
         self.assertEqual(md.decide(pr(), FILES, review(sha="b" * 40), [])[0], "wait")
         self.assertEqual(md.decide(pr(labels=[]), FILES, review(), [])[0], "wait")
+        unnamed = [{"user": {"login": md.PR_AGENT}, "body": "<!-- pr-agent:review:full -->\n" + md.SECURITY_OK}]
+        self.assertEqual(md.decide(pr(), FILES, unnamed, [])[0], "wait")
 
     def test_large_effort_needs_owner(self):
         verdict, reasons = md.decide(pr(labels=[{"name": "Review effort 3/5"}]), FILES, review(), [])
