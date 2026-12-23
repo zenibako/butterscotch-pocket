@@ -1173,13 +1173,13 @@ static void refreshTileOrder(const Room* room) {
         const DrawOrderEntry* sorted = sortDrawOrder(entries, count);
         arrsetlen(tileOrder.tiles, count);
         arrsetlen(tileOrder.depths, 0);
-        repeat(count, i) {
-            tileOrder.tiles[i] = sorted[i].order;
-            if (i == 0 || sorted[i].depth != sorted[i - 1].depth) {
-                TileDepth next = { sorted[i].depth, 0 };
+        repeat(count, place) {
+            tileOrder.tiles[place] = sorted[place].order;
+            if (place == 0 || sorted[place].depth != sorted[place - 1].depth) {
+                TileDepth next = { sorted[place].depth, 0 };
                 arrput(tileOrder.depths, next);
             }
-            arrlast(tileOrder.depths).end = i + 1;
+            arrlast(tileOrder.depths).end = place + 1;
         }
         arrfree(entries);
         tileOrder.room = room;
@@ -1210,29 +1210,29 @@ static void rebuildLegacyDrawables(Runner* runner, bool structureChanged) {
         arrsetlen(entries, (size_t) (instanceCount + systemCount) * 2);
         // The instances that had a place, in that order (arrlen(ranked) is still how many had one)
         int32_t rankCount = (int32_t) arrlen(ranked);
-        repeat(rankCount, i) ranked[i] = nullptr;
+        repeat(rankCount, rank) ranked[rank] = nullptr;
         repeat(instanceCount, i) {
             Instance* inst = runner->instances[i];
             if (inst->drawRankStamp == drawRankStamp && (uint32_t) rankCount > (uint32_t) inst->drawRank) ranked[inst->drawRank] = inst;
         }
-        repeat(rankCount, i) {
-            if (ranked[i] == nullptr) continue;
-            DrawOrderEntry entry = { ranked[i]->depth, DRAWABLE_INSTANCE, (int32_t) ranked[i]->instanceId, ranked[i] };
+        repeat(rankCount, place) {
+            if (ranked[place] == nullptr) continue;
+            DrawOrderEntry entry = { ranked[place]->depth, DRAWABLE_INSTANCE, (int32_t) ranked[place]->instanceId, ranked[place] };
             entries[count++] = entry;
         }
         // Then the new ones
-        repeat(instanceCount, i) {
-            Instance* inst = runner->instances[i];
+        repeat(instanceCount, n) {
+            Instance* inst = runner->instances[n];
             if (inst->drawRankStamp == drawRankStamp && (uint32_t) rankCount > (uint32_t) inst->drawRank && ranked[inst->drawRank] == inst) continue;
             DrawOrderEntry entry = { inst->depth, DRAWABLE_INSTANCE, (int32_t) inst->instanceId, inst };
             entries[count++] = entry;
         }
         // Particle systems are not room-scoped: a system created in one room keeps running until the game destroys it.
         // Of two at the same depth the one with the higher ID comes first.
-        for (int32_t i = systemCount - 1; i >= 0; i--) {
-            const ParticleSystem* system = &runner->particleSystemPool[i];
+        for (int32_t id = systemCount - 1; id >= 0; id--) {
+            const ParticleSystem* system = &runner->particleSystemPool[id];
             if (!system->used || !system->automaticDraw) continue;
-            DrawOrderEntry entry = { system->depth, DRAWABLE_PARTICLE_SYSTEM, -1 - i, nullptr };
+            DrawOrderEntry entry = { system->depth, DRAWABLE_PARTICLE_SYSTEM, -1 - id, nullptr };
             entries[count++] = entry;
         }
     } else {
@@ -1581,8 +1581,8 @@ static void rebuildDrawableCacheIfDirty(Runner* runner) {
         elementPlacesGathered = false;
 
         size_t runtimeLayersCount = arrlenu(runner->runtimeLayers);
-        repeat(runtimeLayersCount, i) {
-            RuntimeLayer* runtimeLayer = &runner->runtimeLayers[i];
+        repeat(runtimeLayersCount, l) {
+            RuntimeLayer* runtimeLayer = &runner->runtimeLayers[l];
             Drawable d;
             ZERO_STRUCT(d);
             d.type = DRAWABLE_LAYER;
