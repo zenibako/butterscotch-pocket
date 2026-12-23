@@ -122,6 +122,7 @@ make exact-trig-fixture      # checks exact_trig.h against musl's sinf/cosf (pas
 make layer-lookup-fixture    # checks layer lookup order, mutation and repeated work
 make layer-batch-fixture     # checks that gathered layer-batch parts stay under whatever is drawn after them
 make vm-call-args-fixture    # checks argument bounds, ownership and nested calls
+make vm-short-paths-fixture  # runs random scripts with and without the interpreter's short paths
 make call-later-fixture WADS="16 17" # checks deferred script/method/builtin callback context
 make physics-contact-fixture WADS="16 17" # checks collision callback self/other and inheritance
 make tile-shift-fixture GAME=deltarune # compares the guarded native with supplied real bytecode
@@ -189,6 +190,18 @@ The VM call fixture is `./<game>_pc_vm_call_args_fixture`. It exercises actual
 CALL bytecode and WAD17 CALLV bytecode, stack/heap argument boundaries, value
 ownership and nested script/event execution without game assets. Run it once
 for each game with a separate object directory.
+
+The short-paths fixture is `./<game>_pc_vm_short_paths_fixture [programs]
+[first program]`. The interpreter reads and stores numbers in variables, arrays
+and simple built-in variables without going through its general code
+(`src/vm_short_paths.h`). The fixture writes random scripts (24,000 unless told
+otherwise), runs each one with the short paths and with the general code alone,
+and compares all that is left behind: every variable, array and instance, the
+stack, the messages and the profiler's counts. A script that ends differently
+is printed with both results. Run it after any change to `vm.c`; a new public
+function in `vm.h` also has to be renamed in `tests/vm-general.c`. The scripts
+turn numbers far outside an integer's range into integers, as games may, so
+clang's sanitizer needs `-fno-sanitize=float-cast-overflow` here.
 
 The callback fixtures are `./<PC_BIN>_call_later_fixture` and
 `./<PC_BIN>_physics_contact_fixture` (`PC_BIN` defaults to `undertale_pc`).
