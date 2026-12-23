@@ -36,8 +36,16 @@ typedef float GMLReal;
 #include <stdbool.h>
 #include "fast_trig.h"
 extern bool gmlFastTrig;
-static inline float GMLReal_sinChosen(float x) { return gmlFastTrig ? fastSinf(x) : sinf(x); }
-static inline float GMLReal_cosChosen(float x) { return gmlFastTrig ? fastCosf(x) : cosf(x); }
+// Accuracy's sinf and cosf go through a small cache (runner.c): the rooms that call them most ask for the same
+// arguments over and over (Waterfall's glowing water: 620 calls a frame, a third of them distinct), and musl's
+// single-precision functions are double maths in software on the Pocket. Keyed on the argument's bits, so the
+// answer is musl's own, -0 included. Speed's fastSinf/fastCosf neither read nor fill it.
+float gmlSinCached(float x);
+float gmlCosCached(float x);
+// A NaN skips the cache and is answered here, where the call always was: which NaN comes back can depend on how
+// the calling file was compiled.
+static inline float GMLReal_sinChosen(float x) { return gmlFastTrig ? fastSinf(x) : x != x ? sinf(x) : gmlSinCached(x); }
+static inline float GMLReal_cosChosen(float x) { return gmlFastTrig ? fastCosf(x) : x != x ? cosf(x) : gmlCosCached(x); }
 #define GMLReal_sin GMLReal_sinChosen
 #define GMLReal_cos GMLReal_cosChosen
 #define GMLReal_tan tanf
