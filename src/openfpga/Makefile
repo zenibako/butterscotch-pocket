@@ -502,6 +502,11 @@ tile-stripes-fixture: $(PC_OBJS)
 writer-draw-fixture: $(PC_OBJS)
 	$(PC_CC) $(ALL_PC_CFLAGS) $(PC_SDL_CFLAGS) -finstrument-functions -fno-inline-functions tests/writer-draw.c $(filter-out $(PC_OBJ_DIR)/main.o $(PC_OBJ_DIR)/up/vm.o $(filter %/src/vm.o,$(PC_OBJS)),$(PC_OBJS)) $(PC_SDL_LIBS) $(PC_EXTRA_CFLAGS) -lm -o $(PC_BIN)_writer_draw_fixture
 
+# Real-asset variable/trail oracle for Deltarune's obj_caterpillarchara End Step stand-in.
+.PHONY: dr-caterpillar-fixture
+dr-caterpillar-fixture: $(PC_OBJS)
+	$(PC_CC) $(ALL_PC_CFLAGS) $(PC_SDL_CFLAGS) -finstrument-functions -fno-inline-functions tests/dr-caterpillar.c $(filter-out $(PC_OBJ_DIR)/main.o $(PC_OBJ_DIR)/up/vm.o $(filter %/src/vm.o,$(PC_OBJS)),$(PC_OBJS)) $(PC_SDL_LIBS) $(PC_EXTRA_CFLAGS) -lm -o $(PC_BIN)_dr_caterpillar_fixture
+
 # Real-asset state/RNG/command oracle for Undertale's obj_base_writer Draw stand-in.
 .PHONY: ut-writer-draw-fixture
 ut-writer-draw-fixture: $(PC_OBJS)
