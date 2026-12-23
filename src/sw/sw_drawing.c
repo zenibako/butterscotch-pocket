@@ -5086,6 +5086,132 @@ void swrFillRectangle(Renderer* renderer, float x1, float y1, float x2, float y2
     }
 }
 
+#if PIXEL_SIZE == 16 && defined SW_HAS_PREMUL_BLEND && !defined SW_DITHERED_BLENDING
+#define SWR_WAVED_MAX_BANDS 32
+#define SWR_WAVED_MAX_PIXELS 4096
+
+bool swrDrawWavedPicture(SWRenderer* swr, const SWTexture* texture, int sx, int sy, int width, const SWWavedPicture* picture,
+                         float fillY1, float fillY2)
+{
+    static uintpixel_t pixels[SWR_WAVED_MAX_PIXELS]; // the picture as it shows through the fill
+    static uint32_t lineWords[SWR_DIRTY_MAX_W / 2];  // one of its rows, copied across
+    uintpixel_t* line = (uintpixel_t*) (void*) lineWords;
+    int bands = picture->bands, bandRows = picture->bandRows, height = bands * bandRows;
+    int left = swr->portX, top = swr->portY, right = swr->maxX, bottom = swr->maxY;
+    int alpha = swrIntAlpha(picture->fillAlpha);
+    // Unscaled opaque copies on the main buffer only, in a view no smaller than one of them.
+    if (swr->fb != swr->mainFb || swr->blendMode != bm_normal || swr->scaleX != 1.0f || swr->scaleY != 1.0f ||
+        swrIntAlpha(picture->alpha) <= 253 || !swrIsPartialAlpha(alpha) ||
+        bands < 1 || bands > SWR_WAVED_MAX_BANDS || bandRows < 2 || width < 2 || width * height > SWR_WAVED_MAX_PIXELS ||
+        picture->across < 1 || picture->down < 1 ||
+        left < 0 || top < 0 || right > swr->mainWidth || bottom > swr->mainHeight || right > SWR_DIRTY_MAX_W ||
+        right - left < width || bottom - top < height ||
+        sx < 0 || sy < 0 || sx + width > texture->width || sy + height > texture->height)
+        return false;
+
+    // The fill has to reach every pixel of the view (its rows and columns as in swrFillRectangle).
+    float fillX1 = picture->fillX1, fillX2 = picture->fillX2;
+    swrTransformPosIfNeeded(swr, &fillX1, &fillY1);
+    swrTransformPosIfNeeded(swr, &fillX2, &fillY2);
+    if (swrFloor(fillX1) > left || swrCeiling(fillX2) < right || swrFloor(fillY1) > top || swrCeiling(fillY2) < bottom - 1) return false;
+
+    // Where the copies land. The positions are added up as the game does it, so that they round alike, and the copies
+    // must meet: then each band covers one stretch of the columns, and all of them one stretch of the rows.
+    // A copy cut by the edge of the view down to a single column or row is not drawn (the clip in swrDrawSpriteUnpinned
+    // takes one texel more than it cuts off).
+    int first[SWR_WAVED_MAX_BANDS], from[SWR_WAVED_MAX_BANDS], to[SWR_WAVED_MAX_BANDS], firstRow = 0;
+    bool whole = left == 0 && top == 0 && right == swr->mainWidth && bottom == swr->mainHeight && swr->fbPitch == swr->mainWidth;
+    for (int band = 0; band < bands; band++) {
+        float x = picture->x[band], y = picture->y + (float) (band * bandRows);
+        from[band] = to[band] = left;
+        for (int copy = 0; copy < picture->across; copy++, x += (float) width) {
+            float at = x;
+            swrTransformPosIfNeeded(swr, &at, NULL);
+            if (!(at > -10000.0f && at < 10000.0f)) return false;
+            int dx = swrFloor(at);
+            if (copy == 0) first[band] = dx;
+            if (dx != first[band] + copy * width) return false;
+            int start = swrMax(dx, left), end = swrMin(dx + width, right);
+            if (end - start < 2) continue;
+            if (from[band] == to[band]) from[band] = start;
+            to[band] = end;
+        }
+        for (int copy = 0; copy < picture->down; copy++, y += (float) height) {
+            float at = y;
+            swrTransformPosIfNeeded(swr, NULL, &at);
+            if (!(at > -10000.0f && at < 10000.0f)) return false;
+            int dy = swrFloor(at);
+            if (band == 0 && copy == 0) firstRow = dy;
+            if (dy != firstRow + band * bandRows + copy * height) return false;
+        }
+        whole = whole && from[band] == left && to[band] == right;
+    }
+    int start = firstRow, end = firstRow + picture->down * height;
+    if (start < top) {
+        int shown = bandRows - (top - start) % bandRows;
+        start = shown < 2 ? top + shown : top;
+    }
+    if (end > bottom) {
+        int shown = (bottom - firstRow) % bandRows;
+        end = shown == 1 ? bottom - 1 : bottom;
+    }
+    if (start >= end) return false;
+    whole = whole && start == top && end == bottom;
+
+    uintpixel_t color = swrConvertPixel(picture->fillColor);
+    uint32_t srcRedBlue = swrSpreadRedBlue(color) * (uint32_t) alpha, srcGreen = swrGreen(color) * (uint32_t) alpha;
+    bool opaque = true;
+    for (int row = 0; row < height; row++) {
+        const uintpixel_t* source = &texture->buffer[(sy + row) * texture->width + sx];
+        uintpixel_t* shaded = &pixels[row * width];
+        for (int x = 0; x < width; x++) {
+            opaque = opaque && swrIsOpaque(source[x]);
+            shaded[x] = source[x];
+        }
+        swrBlendSolidRow(shaded, (size_t) width, srcRedBlue, srcGreen, (uint32_t) (256 - alpha));
+    }
+    if (!opaque) return false;
+
+    if (whole) {
+        // Nothing drawn or held so far would show.
+        if (swr->layerBatchPending) swrLayerBatchSettle(swr);
+        swrHeldUnderDiscard(swr);
+        swr->clearHeld = false;
+        swrTiledOwedDrop(swr);
+    }
+    swrOverlayFlush(swr);
+    if (whole) swrDirtyAll(swr);
+    Renderer* renderer = &swr->base;
+    for (int y = top; y < start; y++) swrDrawHLineInt(renderer, left, y, right - left, color, color, alpha);
+    for (int row = 0; row < height; row++) {
+        int band = row / bandRows, x0 = from[band], x1 = to[band];
+        const uintpixel_t* shaded = &pixels[row * width];
+        for (int x = x0, column = (x0 - first[band]) % width; x < x1; column = 0) {
+            int count = swrMin(width - column, x1 - x);
+            memcpy(&line[x], &shaded[column], (size_t) count * sizeof(*line));
+            x += count;
+        }
+        int y = firstRow + row;
+        if (y < start) y += (start - y + height - 1) / height * height;
+        for (; y < end; y += height) {
+            if (left < x0) swrDrawHLineInt(renderer, left, y, x0 - left, color, color, alpha);
+            swrDirtyRow(swr, y, x0, x1);
+            memcpy(&swr->fb[y * swr->fbPitch + x0], &line[x0], (size_t) (x1 - x0) * sizeof(*line));
+            if (x1 < right) swrDrawHLineInt(renderer, x1, y, right - x1, color, color, alpha);
+        }
+    }
+    for (int y = end; y < bottom; y++) swrDrawHLineInt(renderer, left, y, right - left, color, color, alpha);
+    return true;
+}
+#else
+bool swrDrawWavedPicture(SWRenderer* swr, const SWTexture* texture, int sx, int sy, int width, const SWWavedPicture* picture,
+                         float fillY1, float fillY2)
+{
+    (void) swr; (void) texture; (void) sx; (void) sy; (void) width; (void) picture; (void) fillY1; (void) fillY2;
+    return false;
+}
+#endif
+
 void swrFillRectangleColor(Renderer* renderer, float x1, float y1, float x2, float y2, uintpixel_t pxcolor1, uintpixel_t pxcolor2, uintpixel_t pxcolor3, uintpixel_t pxcolor4, float alpha)
 {
     if (pxcolor1 == pxcolor2 && pxcolor2 == pxcolor3 && pxcolor3 == pxcolor4) {

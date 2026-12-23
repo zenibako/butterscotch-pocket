@@ -23,7 +23,7 @@
 
 enum { HL_FN_SIN, HL_FN_SPRITE_PART, HL_FN_RECTANGLE, HL_FN_ALPHA, HL_FN_COLOR, HL_FN_SPRITE_EXT, HL_FN_RANDOM, HL_FN_DESTROY, HL_FN_SPRITE, HL_FN_CIRCLE_PRECISION, HL_FN_LENGTHDIR_X, HL_FN_LENGTHDIR_Y, HL_FN_CIRCLE, HL_FN_ABS, HL_FN_SPRITE_PART_EXT, HL_FN_HSV, HL_FN_COUNT };
 enum { HL_A, HL_SINER, HL_I, HL_AP, HL_J, HL_CK, HL_COGNO, HL_OFFX, HL_OFFY, HL_SIZE, HL_BTIME, HL_CON, HL_GOLDSHIFT, HL_T, HL_AA,
-       HL_EDGE, HL_PART, HL_W0, HL_H0, HL_WP, HL_HP, HL_LSIDE, HL_RSIDE, HL_SIDE, HL_CURX, HL_COL, HL_COLOR, HL_IMAGE, HL_ROTSPEED, HL_FTIMER, HL_VAR_COUNT };
+       HL_EDGE, HL_PART, HL_W0, HL_H0, HL_WP, HL_HP, HL_LSIDE, HL_RSIDE, HL_SIDE, HL_CURX, HL_COL, HL_COLOR, HL_IMAGE, HL_ROTSPEED, HL_FTIMER, HL_BOFF, HL_COFF, HL_VAR_COUNT };
 static BuiltinFunc hlFn[HL_FN_COUNT];
 static int32_t hlVars[HL_VAR_COUNT];
 
@@ -32,7 +32,7 @@ static bool hlResolve(VMContext *ctx) {
     hotlandVarsResolved = -1;
     static const char *const functions[HL_FN_COUNT] = { "sin", "draw_sprite_part", "draw_rectangle", "draw_set_alpha", "draw_set_color", "draw_sprite_ext", "random", "instance_destroy", "draw_sprite", "draw_set_circle_precision", "lengthdir_x", "lengthdir_y", "draw_circle", "abs", "draw_sprite_part_ext", "make_color_hsv" };
     static const char *const names[HL_VAR_COUNT] = { "a", "siner", "i", "ap", "j", "ck", "cogno", "offx", "offy", "size", "btime", "con", "goldshift", "t", "aa",
-        "edge", "part", "w0", "h0", "wp", "hp", "lside", "rside", "side", "curx", "col", "color", "image", "rotspeed", "ftimer" };
+        "edge", "part", "w0", "h0", "wp", "hp", "lside", "rside", "side", "curx", "col", "color", "image", "rotspeed", "ftimer", "boff", "coff" };
     for (int i = 0; i < HL_FN_COUNT; i++) if ((hlFn[i] = VM_findBuiltin(ctx, functions[i])) == NULL) return false;
     for (int i = 0; i < HL_VAR_COUNT; i++) if ((hlVars[i] = utScopedVarID(ctx, names[i], INSTANCE_SELF)) < 0) return false;
     hotlandVarsResolved = 1;
@@ -145,6 +145,107 @@ static bool trueLavawaver(VMContext *ctx, RValue *args, int32_t argCount, RValue
     a.gmlStackType = GML_TYPE_VARIABLE;
     Instance_setSelfVar(self, hlVars[HL_A], a);
     *result = hlFallthrough(ctx);
+    return true;
+}
+
+/* obj_true_lavawaver's Draw:
+ *
+ *     siner += 1
+ *     scr_true_lavawaver(boff, coff)
+ *     draw_set_alpha(sin(siner / 12) * 0.3 + 0.5)
+ *     draw_set_color(0)
+ *     ossafe_fill_rectangle(view_xview[0] - 10, view_yview[0] - 10, view_xview[0] + 330, view_yview[0] + 250)
+ *     draw_set_alpha(1)
+ *
+ * The script's 640 parts and the rectangle over them go to SWRenderer_drawWavedPicture, which writes each pixel once.
+ * Everything is worked out before anything changes: when that function will not take them (or any value is not what
+ * this expects), nothing has happened and the bytecode draws them as before. The positions it adds up are the
+ * script's: xx = x + sin(a / b) * c for each band, xx += 100 per copy across, and yy = y + i, yy += 40 per copy down,
+ * all in floats, as in a build with float reals. */
+#if defined(__GNUC__) && !defined(__clang__)
+__attribute__((optimize("fp-contract=off")))
+#endif
+static bool trueLavawaverDraw(VMContext *ctx) {
+#ifdef __clang__
+#pragma clang fp contract(off)
+#endif
+    enum { BANDS = 20, BAND_ROWS = 2, ACROSS = 4, DOWN = 8 };
+    if (sizeof(GMLReal) != sizeof(float)) return false;
+    Instance *self = ctx->currentCallFrame->self;
+    Renderer *renderer = ctx->runner->renderer;
+    if (self == NULL || self->objectIndex == STRUCT_OBJECT_INDEX || renderer == NULL || !hlResolve(ctx) ||
+        !isfinite(ctx->runner->mathEpsilon)) return false;
+    ptrdiff_t slot = shgeti(ctx->codeIndexByName, "gml_Script_ossafe_fill_rectangle");
+    if (slot < 0 || ctx->nativeScript == NULL || ctx->nativeScript[ctx->codeIndexByName[slot].value] != ossafeFillRectangle) return false;
+    RValue siner = Instance_getSelfVar(self, hlVars[HL_SINER]);
+    RValue b = Instance_getSelfVar(self, hlVars[HL_BOFF]);
+    RValue c = Instance_getSelfVar(self, hlVars[HL_COFF]);
+    RValue a = Instance_getSelfVar(self, hlVars[HL_A]);
+    RValue x = VMBuiltins_getVariable(ctx, self, BUILTIN_VAR_X, "x", -1);
+    RValue y = VMBuiltins_getVariable(ctx, self, BUILTIN_VAR_Y, "y", -1);
+    RValue width = VMBuiltins_getVariable(ctx, self, BUILTIN_VAR_SPRITE_WIDTH, "sprite_width", -1);
+    RValue image = VMBuiltins_getVariable(ctx, self, BUILTIN_VAR_IMAGE_INDEX, "image_index", -1);
+    RValue sprite = VMBuiltins_getVariable(ctx, self, BUILTIN_VAR_SPRITE_INDEX, "sprite_index", -1);
+    RValue xview = VMBuiltins_getVariable(ctx, self, BUILTIN_VAR_VIEW_XVIEW, "view_xview", 0);
+    RValue yview = VMBuiltins_getVariable(ctx, self, BUILTIN_VAR_VIEW_YVIEW, "view_yview", 0);
+    RValue osType = VMBuiltins_getVariable(ctx, self, BUILTIN_VAR_OS_TYPE, "os_type", -1);
+    if (!hlNumber(siner) || !hlNumber(b) || !hlNumber(c) || !hlNumber(a) || !hlNumber(x) || !hlNumber(y) || !hlNumber(width) ||
+        !hlNumber(image) || !hlNumber(sprite) || !hlNumber(xview) || !hlNumber(yview) || !hlNumber(osType)) return false;
+
+    // The parts draw_sprite_part would make: their item, unclipped, a picture's width across.
+    int32_t subimg = RValue_toInt32(image);
+    if (subimg < 0) subimg = (int32_t) self->imageIndex;
+    int32_t tpagIndex = Renderer_resolveTPAGIndex(ctx->dataWin, RValue_toInt32(sprite), subimg);
+    if (tpagIndex < 0) return false;
+    const TexturePageItem *tpag = &ctx->dataWin->tpag.items[tpagIndex];
+    if (tpag->targetX != 0 || tpag->targetY != 0 || (float) RValue_toReal(width) != (float) tpag->sourceWidth ||
+        tpag->sourceHeight != BANDS * BAND_ROWS) return false;
+
+    // scr_true_lavawaver(boff, coff): where each band's first copy goes.
+    float xs[BANDS];
+    RValue a1 = uwAdd(a, RValue_makeInt32(3));
+    for (int band = 0; band < BANDS; band++) {
+        a1 = uwAdd(a1, RValue_makeInt32(1));
+        RValue angle = uwDiv(a1, b);
+        RValue s = hlCall(ctx, HL_FN_SIN, &angle, 1);
+        if (!hlNumber(s)) { RValue_free(&s); return false; }
+        RValue xx = uwAdd(x, uwMul(s, c));
+        RValue_free(&s);
+        xs[band] = (float) RValue_toReal(xx);
+    }
+    // The rectangle: its alpha, and its corners as ossafe_fill_rectangle gives them to draw_rectangle.
+    RValue siner1 = uwAdd(siner, RValue_makeInt32(1));
+    RValue angle = uwDiv(siner1, RValue_makeReal((GMLReal) 12));
+    RValue s = hlCall(ctx, HL_FN_SIN, &angle, 1);
+    if (!hlNumber(s)) { RValue_free(&s); return false; }
+    RValue fade = uwAdd(uwMul(s, RValue_makeReal((GMLReal) 0.3)), RValue_makeReal((GMLReal) 0.5));
+    RValue_free(&s);
+    RValue x1 = uwSub(xview, RValue_makeInt32(10)), y1 = uwSub(yview, RValue_makeInt32(10));
+    RValue x2 = uwAdd(xview, RValue_makeInt32(330)), y2 = uwAdd(yview, RValue_makeInt32(250));
+    if (uwCompare(ctx, x1, x2) > 0 || uwCompare(ctx, y1, y2) > 0) return false;
+    if (uwCompare(ctx, osType, RValue_makeInt32(14)) == 0 || uwCompare(ctx, osType, RValue_makeInt32(12)) == 0) {
+        x2 = uwAdd(x2, RValue_makeInt32(1));
+        y2 = uwAdd(y2, RValue_makeInt32(1));
+    }
+    const SWWavedPicture lava = {
+        .tpagIndex = tpagIndex, .bands = BANDS, .bandRows = BAND_ROWS, .x = xs, .y = (float) RValue_toReal(y),
+        .across = ACROSS, .down = DOWN, .alpha = renderer->drawAlpha,
+        .fillX1 = (float) RValue_toReal(x1), .fillY1 = (float) RValue_toReal(y1),
+        .fillX2 = (float) RValue_toReal(x2), .fillY2 = (float) RValue_toReal(y2),
+        .fillColor = RValue_toColour(RValue_makeInt32(0)), .fillAlpha = (float) RValue_toReal(fade),
+    };
+    if (!SWRenderer_drawWavedPicture(renderer, &lava)) return false;
+
+    // Drawn: the state the bytecode would leave.
+    siner1.gmlStackType = GML_TYPE_VARIABLE;
+    Instance_setSelfVar(self, hlVars[HL_SINER], siner1);
+    a1.gmlStackType = GML_TYPE_VARIABLE;
+    Instance_setSelfVar(self, hlVars[HL_A], a1);
+    hlDiscard(ctx, HL_FN_ALPHA, &fade, 1);
+    RValue black = RValue_makeInt32(0);
+    hlDiscard(ctx, HL_FN_COLOR, &black, 1);
+    RValue one = RValue_makeInt32(1);
+    hlDiscard(ctx, HL_FN_ALPHA, &one, 1);
     return true;
 }
 

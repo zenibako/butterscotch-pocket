@@ -360,6 +360,11 @@ sprite-clipping-fixture: $(PC_OBJS)
 solid-fill-fixture: $(PC_OBJS)
 	$(PC_CC) $(ALL_PC_CFLAGS) $(PC_SDL_CFLAGS) tests/solid-fill.c $(filter-out $(PC_OBJ_DIR)/main.o $(filter %/sw_drawing.o,$(PC_OBJS)),$(PC_OBJS)) $(PC_SDL_LIBS) $(PC_EXTRA_CFLAGS) -lm -o $(PC_BIN)_solid_fill_fixture
 
+# Asset-free: Hotland's lava drawn in one pass against the draws it stands in for.
+.PHONY: waved-picture-fixture
+waved-picture-fixture: $(PC_OBJS)
+	$(PC_CC) $(ALL_PC_CFLAGS) $(PC_SDL_CFLAGS) tests/waved-picture.c $(filter-out $(PC_OBJ_DIR)/main.o $(filter %/sw_renderer.o,$(PC_OBJS)),$(PC_OBJS)) $(PC_SDL_LIBS) $(PC_EXTRA_CFLAGS) -lm -o $(PC_BIN)_waved_picture_fixture
+
 # Asset-free check that gathered layer-batch parts keep their place under whatever is drawn after them.
 .PHONY: layer-batch-fixture
 layer-batch-fixture: $(PC_OBJS)

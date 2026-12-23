@@ -94,6 +94,9 @@ bool swrGridHeld(void);
 void swrHeldUnderDiscard(SWRenderer* swr);
 bool swrFillCoversMain(SWRenderer* swr, float x1, float y1, float x2, float y2, float alpha);
 bool swrFillCoversWhole(SWRenderer* swr, float x1, float y1, float x2, float y2);
+// SWRenderer_drawWavedPicture's pixels: the picture is at (sx, sy) of the texture, and the fill reaches from fillY1 to fillY2.
+bool swrDrawWavedPicture(SWRenderer* swr, const SWTexture* texture, int sx, int sy, int width, const SWWavedPicture* picture,
+                         float fillY1, float fillY2);
 void swrOverlayFlushForState(SWRenderer* swr);
 void swrDrawSprite(Renderer* renderer, float dx, float dy, float dw, float dh, SWTexture* texture, int sx, int sy, int sw, int sh, uint32_t tintColor, float alpha);
 enum { SWR_CONTRAST_NONE, SWR_CONTRAST_GLYPH, SWR_CONTRAST_BUTTON, SWR_CONTRAST_UI_GLYPH, SWR_CONTRAST_BUBBLE_GLYPH };

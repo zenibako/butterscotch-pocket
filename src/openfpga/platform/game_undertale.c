@@ -315,6 +315,7 @@ static const OfNativeCode g_natives[] = {
     { "gml_Object_obj_ultimatrail_Draw_0", 560, 0x65a2949cc271e155ull, ultimaTrailDraw },
     { "gml_Object_obj_base_writer_Draw_0", 9404, 0xc36549b7e68051f5ull, baseWriterDraw },
     { "gml_Object_obj_true_antiwaver_Draw_0", 348, 0x233883e26b9e4358ull, trueAntiwaverDraw },
+    { "gml_Object_obj_true_lavawaver_Draw_0", 272, 0x6136b1a625b37187ull, trueLavawaverDraw },
     { "gml_Object_obj_conveyor_parent_Draw_0", 256, 0x058fd204046e62cfull, conveyorParentDraw },
     { "gml_Object_obj_glowparticle_1_Step_0", 268, 0xc7f35d3f3bfc82b2ull, glowParticleStep },
     { "gml_Object_obj_brightwaterfall_Draw_0", 1532, 0xb8da3b95213f236bull, brightWaterfallDraw },
