@@ -192,6 +192,9 @@ bool ofBenchStartRoom(void) {
 #ifdef OF_BENCH_ROOM_HOTLAND /* for routes that can only name --bench-room (the RTL harness) */
     if (ofGame.hotlandScript != NULL) return ofBenchStartHotland();
 #endif
+#ifdef OF_BENCH_ROOM_FLOWEY /* the same, for the Flowey tour (--bench-flowey) */
+    if (ofGame.floweyScript != NULL) return ofBenchStartFloweyTour(false);
+#endif
     if (ofGame.roomScript == NULL) return false;
     benchStart(ofGame.roomTitle, ofGame.roomScript, ofGame.roomJumps, ofGame.roomJumpCount,
                ofGame.roomSections, ofGame.roomSectionCount, true, false);
