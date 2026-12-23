@@ -2017,22 +2017,34 @@ static void menuIdle(void) {
 }
 /* Most pages of the log's end: more is too many photos to take. */
 #define OF_LOG_QR_END_PAGES 4
+/* Room kept in front of the log text for the cut note. */
+#define OF_LOG_QR_NOTE_ROOM 64
 
 /* Text the QR screen pages through: the last report whole, else the end of
- * the log, as much of it as OF_LOG_QR_END_PAGES codes hold. */
-static int logQrPages(const char *all, size_t len, bool keepEnd, int width, int height, const char **text,
+ * the log, as much of it as OF_LOG_QR_END_PAGES codes hold. A cut log end
+ * starts with a line saying so; `all` needs OF_LOG_QR_NOTE_ROOM writable
+ * bytes in front of it for that line. */
+static int logQrPages(char *all, size_t len, bool keepEnd, int width, int height, const char **text,
                       size_t *starts) {
     *text = all;
     int maxPages = keepEnd ? OF_LOG_QR_END_PAGES : OF_QR_MAX_PAGES;
     int pages = of_qr_paginate(all, len, width, height, starts, maxPages);
-    /* Too long for every page: keep the end instead, from a line start. */
-    for (int tries = 0; keepEnd && pages > 0 && starts[pages] < len && tries < 4; tries++) {
-        size_t fits = starts[pages] - starts[0];
+    if (!keepEnd || pages <= 0 || starts[pages] >= len) return pages;
+    /* Too long for every page: keep the end instead, from a line start,
+     * further in each try until it fits with the note. */
+    size_t fits = starts[pages] - starts[0];
+    for (int tries = 0; tries < 8; tries++) {
         size_t from = len - fits + fits / 16 * (size_t) tries;
         while (from < len && all[from - 1] != '\n') from++;
-        *text = all + from;
-        pages = of_qr_paginate(*text, len - from, width, height, starts, maxPages);
-        if (pages > 0 && starts[pages] >= len - from) break;
+        char note[OF_LOG_QR_NOTE_ROOM];
+        int n = snprintf(note, sizeof(note), "(log cut: its first %lu bytes are left out)\n", (unsigned long) from);
+        if (n < 0 || n >= (int) sizeof(note)) return 0;
+        char *start = all + from - n; /* over the bytes left out, or the room in front */
+        memcpy(start, note, (size_t) n);
+        *text = start;
+        size_t textLen = len - from + (size_t) n;
+        pages = of_qr_paginate(start, textLen, width, height, starts, maxPages);
+        if (pages > 0 && starts[pages] >= textLen) break;
     }
     return pages;
 }
@@ -2070,13 +2082,13 @@ static void showLogQrScreen(void) {
         size_t logLen = 0;
         bool keepEnd = false;
         const char *logText = ofLogQrText(&logLen, &keepEnd);
-        char *copy = (char *) malloc(logLen + 1);
+        char *copy = (char *) malloc(OF_LOG_QR_NOTE_ROOM + logLen + 1);
         const char *text = NULL;
         int pages = 0;
         if (copy != NULL) {
-            memcpy(copy, logText, logLen);
-            copy[logLen] = '\0';
-            pages = logQrPages(copy, logLen, keepEnd, width, height - qrTop, &text, starts);
+            memcpy(copy + OF_LOG_QR_NOTE_ROOM, logText, logLen);
+            copy[OF_LOG_QR_NOTE_ROOM + logLen] = '\0';
+            pages = logQrPages(copy + OF_LOG_QR_NOTE_ROOM, logLen, keepEnd, width, height - qrTop, &text, starts);
         }
         logInfo("QR code: %d page%s\n", pages, pages == 1 ? "" : "s");
         int page = 0, made = -1;

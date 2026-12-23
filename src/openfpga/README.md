@@ -731,8 +731,9 @@ stale tail.
 **The log as a QR code.** A finished benchmark halts on a QR code of its
 report, and any button switches between the code and the log. After a fatal error the
 log comes first and the code holds the log's end. Debug → Show log as QR code
-shows the same while the game runs, split over pages (up to four for the
-log's end) instead of cut. A phone photo of the code gets the text off the
+shows the same while the game runs, split over pages: a report whole, the
+log's end in up to four, which start with a line saying how much was left
+out. A phone photo of the code gets the text off the
 Pocket without the SD card: `tools/pq1-decode.py photo.jpg` prints it, and
 `tools/pq1-decode.py page1.jpg page2.jpg` joins pages (it needs `pip install
 zxing-cpp pillow`). A code holds `PQ1:` (or `PQ1 i/N:` for page i of N) and
