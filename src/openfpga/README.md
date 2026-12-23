@@ -109,17 +109,25 @@ make deltarune-button-prompts-fixture  # builds generated-label and fallback che
 make string-reads-fixture    # builds the asset-free string read/ownership regression
 make collision-work-fixture  # builds asset-free collision order/mutation checks
 make drawable-order-fixture  # checks legacy drawable ordering and guarded fallback without game data
+make room-draw-order-fixture WADS="16 17" # checks what older games' rooms draw next, through random changes
 make collision-precise-fixture GAME=undertale WADS=16 # checks precise pairs against scalar sampling
 make collision-precise-fixture GAME=deltarune WADS=17 # checks the Chapter 1 configuration
 make font-sampling-fixture   # checks doubled fonts and unchanged fallback filters
 make menu-fixture            # checks menu help, scrolling and navigation without game data
 make battle-contrast-fixture # checks shared speech, battle labels and buttons
 make solid-fill-fixture      # builds exact RGB555 fill/blending and boundary checks
+make waved-picture-fixture   # checks Hotland's one-pass lava against the draws it stands in for
+make mirrored-layers-fixture # checks stacks of mirrored layers (Deltarune's creation screens) against single draws
+make turned-sprites-fixture  # checks turned sprites (spinning bullets) against the general loop, pixel by pixel
+make picture-runs-fixture    # checks pictures copied by their opaque runs, background pipes and kept rasters against plain draws
+make glowing-text-fixture    # checks Deltarune's glowing letters in one pass against the nine draws of each
 make bench-scene-fixture     # builds asset-free benchmark room/live-object checks
 make spatial-grid-fixture    # builds asset-free grid recovery/update checks
+make exact-trig-fixture      # checks exact_trig.h against musl's sinf/cosf (pass "all" to the binary for every float)
 make layer-lookup-fixture    # checks layer lookup order, mutation and repeated work
 make layer-batch-fixture     # checks that gathered layer-batch parts stay under whatever is drawn after them
 make vm-call-args-fixture    # checks argument bounds, ownership and nested calls
+make vm-short-paths-fixture  # runs random scripts with and without the interpreter's short paths
 make call-later-fixture WADS="16 17" # checks deferred script/method/builtin callback context
 make physics-contact-fixture WADS="16 17" # checks collision callback self/other and inheritance
 make tile-shift-fixture GAME=deltarune # compares the guarded native with supplied real bytecode
@@ -183,10 +191,28 @@ The drawable-order fixture is `./<game>_pc_drawable_order_fixture`. Run it
 without arguments to compare legacy draw ordering with independent ranks and
 check insertion sorting, bounded fallback, and unsupported-room guards.
 
+The room draw order fixture is `./<game>_pc_room_draw_order_fixture [games]
+[first game]`. It plays random games with an older room's tiles, instances and
+particle systems, which change between frames and in the middle of one, and
+checks for each thing drawn that nothing else should have come first. Build it
+with `WADS="16 17"`: it is a GameMaker: Studio 1 room.
+
 The VM call fixture is `./<game>_pc_vm_call_args_fixture`. It exercises actual
 CALL bytecode and WAD17 CALLV bytecode, stack/heap argument boundaries, value
 ownership and nested script/event execution without game assets. Run it once
 for each game with a separate object directory.
+
+The short-paths fixture is `./<game>_pc_vm_short_paths_fixture [programs]
+[first program]`. The interpreter reads and stores numbers in variables, arrays
+and simple built-in variables without going through its general code
+(`src/vm_short_paths.h`). The fixture writes random scripts (24,000 unless told
+otherwise), runs each one with the short paths and with the general code alone,
+and compares all that is left behind: every variable, array and instance, the
+stack, the messages and the profiler's counts. A script that ends differently
+is printed with both results. Run it after any change to `vm.c`; a new public
+function in `vm.h` also has to be renamed in `tests/vm-general.c`. The scripts
+turn numbers far outside an integer's range into integers, as games may, so
+clang's sanitizer needs `-fno-sanitize=float-cast-overflow` here.
 
 The callback fixtures are `./<PC_BIN>_call_later_fixture` and
 `./<PC_BIN>_physics_contact_fixture` (`PC_BIN` defaults to `undertale_pc`).

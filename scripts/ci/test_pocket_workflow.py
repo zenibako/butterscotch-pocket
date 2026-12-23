@@ -14,9 +14,11 @@ WORKFLOW = Path(__file__).parents[2] / ".github/workflows/build-pocket.yml"
 BUILD_STEPS = (
     "Build the RISC-V programs", "Check the interpreter loop is in block RAM",
     "Preserve the checked Pocket programs for upload", "Build the desktop test binaries",
-    "Lint the port's own files", "Check save-state regressions with sanitizers",
+    "Lint the port's own files", "Check exact sine, cosine and angle conversions",
+    "Check save-state regressions with sanitizers",
     "Check script profiler accounting and toggles", "Check builtin compatibility with sanitizers",
     "Check deferred and physics callback context",
+    "Check the interpreter's short paths against the general code",
     "Check clipped sprite pixels and texture bounds", "Check font sampling and menu layout",
     "Check shared battle speech and UI sampling",
 )
@@ -104,17 +106,24 @@ class PocketWorkflowTests(unittest.TestCase):
         records = self.build_records()
         executions = [(row["tool"], row["args"]) for row in records if row["tool"].startswith("bs_pc")]
         self.assertEqual(executions, [
+            ("bs_pc_trig_exact_trig_fixture", []),
             ("bs_pc_profiler_fixture", []), ("bs_pc_generic_profiler_fixture", []),
             ("bs_pc_compat_builtin_compat_fixture", []),
             ("bs_pc_callbacks_call_later_fixture", []), ("bs_pc_callbacks_physics_contact_fixture", []),
             ("bs_pc_callbacks_locals_growth_fixture", []),
+            ("bs_pc_interpreter_vm_short_paths_fixture", []),
             ("bs_pc_clipping_sprite_clipping_fixture", []), ("bs_pc_clipping_solid_fill_fixture", []),
+            ("bs_pc_clipping_waved_picture_fixture", []), ("bs_pc_clipping_mirrored_layers_fixture", []),
+            ("bs_pc_clipping_turned_sprites_fixture", []), ("bs_pc_clipping_picture_runs_fixture", []),
+            ("bs_pc_clipping_glowing_text_fixture", []),
             ("bs_pc_fonts_font_sampling_fixture", []),
             *[("bs_pc_fonts_menu_fixture", [str(height)]) for height in (0, 6, 16, 24)],
             ("bs_pc_battle_undertale_battle_contrast_fixture", []),
             ("bs_pc_battle_undertale_drawable_order_fixture", []),
+            ("bs_pc_battle_undertale_room_draw_order_fixture", ["1000"]),
             ("bs_pc_battle_deltarune_battle_contrast_fixture", []),
             ("bs_pc_battle_deltarune_drawable_order_fixture", []),
+            ("bs_pc_battle_deltarune_room_draw_order_fixture", ["1000"]),
         ])
         makes = [row["args"] for row in records if row["tool"] == "make"]
         for target in ("undertale_pc", "deltarune_pc", "snapshot-tests", "lint"):
@@ -144,7 +153,7 @@ class PocketWorkflowTests(unittest.TestCase):
                 configurations.append(flags)
         sanitized = [f for f in configurations if "-fsanitize=address,undefined" in f.get("PC_EXTRA_CFLAGS", "")]
         undertale = [f for f in sanitized if f.get("GAME", "undertale") == "undertale"]
-        self.assertEqual(len(undertale), 9)  # font/menu link separately
+        self.assertEqual(len(undertale), 15)  # font/menu link separately
         self.assertEqual(len({f["PC_OBJ_DIR"] for f in undertale}), 1)
         self.assertEqual(len({(f["WADS"], f["PC_EXTRA_CFLAGS"]) for f in undertale}), 1)
         deltarune = [f for f in sanitized if f.get("GAME") == "deltarune"]
@@ -166,12 +175,12 @@ class PocketWorkflowTests(unittest.TestCase):
                 self.assertEqual(self.run_step("Check deferred and physics callback context", check=False).returncode, 23)
 
     def test_sanitizer_runtime_checks_are_retained(self):
-        for name in BUILD_STEPS[7:]:
+        for name in BUILD_STEPS[8:]:
             with self.subTest(step=name):
                 block = step(name)
                 self.assertIn("ASAN_OPTIONS: detect_leaks=0", block)
                 self.assertIn("UBSAN_OPTIONS: halt_on_error=1", block)
-        self.assertIn("UBSAN_OPTIONS: halt_on_error=1", step(BUILD_STEPS[5]))
+        self.assertIn("UBSAN_OPTIONS: halt_on_error=1", step(BUILD_STEPS[6]))
 
     def test_cache_fingerprint_tracks_compiler_contents(self):
         self.run_step("Fingerprint the compilers")

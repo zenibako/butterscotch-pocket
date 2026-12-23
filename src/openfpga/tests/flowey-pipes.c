@@ -1,5 +1,6 @@
 /* The full-resolution Speed override disables the replacement backdrop.
- * Real Draw bytecode must then retain every pipe draw and state write. */
+ * Every pipe draw and state write of the Draw bytecode must then be kept:
+ * by the exact natives (game_undertale_pipes.h), which run no opcode. */
 #include "of_game.h"
 #include "of_native.h"
 #include "profiler.h"
@@ -116,7 +117,7 @@ int main(int argc, char **argv) {
         Outcome fullres = run(argv[1], pipe, true, false);
         require(original.draws == draws[pipe] && original.ops > 0);
         require(fullres.draws == original.draws && fullres.trace == original.trace);
-        require(fullres.ops == original.ops);
+        require(fullres.ops == 0); /* The exact native ran in place of the bytecode. */
         require(!memcmp(fullres.values, original.values, sizeof(original.values)));
         require(!memcmp(fullres.types, original.types, sizeof(original.types)));
         require(!memcmp(fullres.stackTypes, original.stackTypes, sizeof(original.stackTypes)));
@@ -124,7 +125,7 @@ int main(int argc, char **argv) {
         Outcome lowres = run(argv[1], pipe, true, true);
         require(lowres.ops == 0); /* The ordinary 320x240 fast path stays active. */
         require(!memcmp(lowres.values, original.values, sizeof(original.values)));
-        printf("PASS: pipe %d retains %u full-resolution draws and state; half-size native uses zero opcodes\n",
+        printf("PASS: pipe %d retains %u full-resolution draws and state natively; both natives use zero opcodes\n",
                pipe + 1, fullres.draws);
     }
     return 0;

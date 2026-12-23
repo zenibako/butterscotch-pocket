@@ -189,6 +189,12 @@ bool ofBenchStartFloweyTour(bool livePacing) {
 }
 
 bool ofBenchStartRoom(void) {
+#ifdef OF_BENCH_ROOM_HOTLAND /* for routes that can only name --bench-room (the RTL harness) */
+    if (ofGame.hotlandScript != NULL) return ofBenchStartHotland();
+#endif
+#ifdef OF_BENCH_ROOM_FLOWEY /* the same, for the Flowey tour (--bench-flowey) */
+    if (ofGame.floweyScript != NULL) return ofBenchStartFloweyTour(false);
+#endif
     if (ofGame.roomScript == NULL) return false;
     benchStart(ofGame.roomTitle, ofGame.roomScript, ofGame.roomJumps, ofGame.roomJumpCount,
                ofGame.roomSections, ofGame.roomSectionCount, true, false);
@@ -213,6 +219,15 @@ bool ofBenchStartBridge(void) {
     g_def.frameStats = true;
     g_def.paced = true;
     ofPlatformSetUncapped(false); /* spare time, as in play */
+    return true;
+}
+
+bool ofBenchStartHotland(void) {
+    if (ofGame.hotlandScript == NULL) return false;
+    benchStart(ofGame.hotlandTitle, ofGame.hotlandScript, ofGame.hotlandJumps, ofGame.hotlandJumpCount,
+               ofGame.hotlandSections, ofGame.hotlandSectionCount, true, false);
+    g_def.runProbes = false;
+    g_def.frameStats = true;
     return true;
 }
 

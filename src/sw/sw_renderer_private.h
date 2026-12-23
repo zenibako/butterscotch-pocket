@@ -74,6 +74,7 @@ typedef struct
     struct SWRotatedRasterCache* eyeRasters;
     struct SWRotatedRasterCache* stationaryRasters;
     struct SWVineGrowthCache* vineGrowthRows;
+    struct SWTurnedOutline* turnedOutlines; // the shapes of its sprites that have been drawn turned, last used first
     uintpixel_t* halfBuffer;
     uint8_t* halfCoverage;  // how many of its four texels each copied one stands for, 0..4; NULL when every one is 0 or 4
     bool immutable;
@@ -100,6 +101,11 @@ typedef struct
     // half-size copy. Made on first need, for an immutable texture only.
     struct SWColorSpans* spans;
     struct SWColorSpans* halfSpans;
+    struct SWColorSpans* runs; // all runs of opaque texels, for draws that are neither stretched across nor tinted (swrOpaqueRuns)
+    bool runsWanted;           // such a draw has been made: the next one makes them
+    uintpixel_t tintedAs;      // a tint such draws ask for, the last frame that did, and the texels in it (swrTintedTexels)
+    uint32_t tintedFrame;
+    uintpixel_t* tinted;
 }
 SWTexture;
 

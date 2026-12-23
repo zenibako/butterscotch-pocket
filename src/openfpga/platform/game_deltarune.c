@@ -36,6 +36,8 @@ static bool isNumber(RValue value) {
 
 #include "game_deltarune_sentry.h"
 #include "game_deltarune_charbox.h"
+#include "game_deltarune_selection.h"
+#include "game_deltarune_caterpillar.h"
 #include "game_deltarune_lightfairy.h"
 #include "game_deltarune_scissordancer.h"
 #include "game_deltarune_time.h"
@@ -246,7 +248,7 @@ enum {
     W_FORMATTED, W_FONT, W_SPECIAL, W_SHAKE, W_HALT, W_COLOR, W_STRING,
     W_LENGTH, W_POS, W_X, W_Y, W_HSPACE, W_VSPACE, W_WXSKIP, W_SKIPPABLE,
     W_SKIPME, W_SINER, W_AUTOMASH, W_BUTTON1, W_BUTTON2, W_BUTTON3,
-    W_ACCEPT, W_WX, W_WY, W_COLORCHANGE, W_N, W_CHAR, W_LANG, W_FLAG, W_COUNT
+    W_ACCEPT, W_WX, W_WY, W_COLORCHANGE, W_N, W_CHAR, W_SPECFADE, W_NEXTCHAR, W_NEXTCHAR2, W_LANG, W_FLAG, W_COUNT
 };
 static int32_t writerVars[W_COUNT];
 static int writerResolved; /* 0 unresolved, 1 compatible, -1 incompatible */
@@ -269,6 +271,28 @@ static bool writerEqual(RValue value, GMLReal number, GMLReal epsilon) {
 static void writerDiscard(VMContext *ctx, BuiltinFunc fn, RValue *args, int count) {
     RValue value = fn(ctx, args, count);
     RValue_free(&value);
+}
+/* The glow's alpha, (base + wave * depth) * specfade: three steps of the script, each result rounded on its own, so not
+ * fused into one multiply-add as GCC would otherwise do on the Pocket. */
+#if defined(__GNUC__) && !defined(__clang__)
+__attribute__((optimize("fp-contract=off")))
+#endif
+static GMLReal writerGlowAlpha(GMLReal wave, GMLReal depth, GMLReal base, GMLReal fade) {
+    GMLReal product = wave * depth;
+    GMLReal sum = base + product;
+    return sum * fade;
+}
+/* A glowing character's nine draws in one pass. False, with nothing drawn, when the renderer can't promise the same
+ * pixels, and for the two characters that string_hash_to_newline looks at. */
+static bool writerDrawGlow(VMContext *ctx, const char *character, const GMLReal alpha[3]) {
+    if (character[0] == '#' || character[0] == '\\') return false;
+    GMLReal x = RValue_toReal(writerGet(ctx,W_WX)), y = RValue_toReal(writerGet(ctx,W_WY));
+    SWGlowingText glow = {
+        { (float)x, (float)(x + 1), (float)(x + (GMLReal)-1) },
+        { (float)y, (float)(y + 1), (float)(y + (GMLReal)-1) },
+        { (float)alpha[0], (float)alpha[1], (float)alpha[2] }
+    };
+    return SWRenderer_drawGlowingText(ctx->runner->renderer, character, &glow);
 }
 static bool writerDraw(VMContext *ctx) {
     if (ctx->currentCallFrame->self == NULL || ctx->globalScopeInstance == NULL || ctx->runner == NULL ||
@@ -293,30 +317,54 @@ static bool writerDraw(VMContext *ctx) {
             "formatted","myfont","special","shake","halt","mycolor","mystring",
             "length","pos","writingx","writingy","hspace","vspace","wxskip","skippable",
             "skipme","siner","automash_timer","button1","button2","button3",
-            "accept","wx","wy","colorchange","n","mychar","lang","flag"
+            "accept","wx","wy","colorchange","n","mychar","specfade","nextchar","nextchar2","lang","flag"
         };
         for (int i = 0; i < W_COUNT; ++i) writerVars[i] = VM_getOrAllocateVarID(ctx, names[i]);
         writerResolved = 1;
     }
     if (writerResolved < 0) return false;
-    static const int fields[] = {W_FORMATTED,W_FONT,W_SPECIAL,W_SHAKE,W_HALT,W_COLOR};
-    static const GMLReal values[] = {1,5,1,0,0,16777215};
-    for (int i = 0; i < 6; ++i) {
+    static const int fields[] = {W_FORMATTED,W_SHAKE,W_HALT,W_COLOR};
+    static const GMLReal values[] = {1,0,0,16777215};
+    for (int i = 0; i < 4; ++i) {
         RValue value = writerGet(ctx, fields[i]);
         if (!writerFinite(value) || RValue_toReal(value) != values[i]) return false;
     }
+    /* special 1 is the battle's shadowed text; 2 the glow of the dialogue
+     * outside battle: the character drawn once at specfade, then four and
+     * four more times around it at alphas that pulse with sin(siner / 14). */
+    RValue specialValue = writerGet(ctx, W_SPECIAL);
+    if (!writerFinite(specialValue) || (RValue_toReal(specialValue) != 1 && RValue_toReal(specialValue) != 2)) return false;
+    bool glow = RValue_toReal(specialValue) == 2;
+    if (glow && !writerFinite(writerGet(ctx, W_SPECFADE))) return false;
+    /* myfont only reaches draw_set_font, apart from the English kerning the
+     * bytecode applies to font 11 (w, m, i... nudged); so any other font,
+     * such as the dialogue's 6 and 4 outside battle, takes this same path. */
+    RValue font = writerGet(ctx, W_FONT);
+    if (!writerFinite(font) || writerEqual(font, 11, ctx->runner->mathEpsilon)) return false;
     RValue language = writerGet(ctx, W_LANG), string = writerGet(ctx, W_STRING);
     if (language.type != RVALUE_STRING || language.string == NULL || strcmp(language.string,"en") ||
         string.type != RVALUE_STRING || string.string == NULL) return false;
-    size_t length = 0;
+    /* Of the backslash commands only \M<digit> (global.flag[20] = digit, the
+     * talking portrait's mouth) is taken; the rest stay with the bytecode. */
+    size_t length = 0, firstHalt = 0;
     for (const unsigned char *s = (const unsigned char *)string.string; *s; ++s) {
-        if (++length > 1024 || *s < 32 || *s > 126 || strchr("/%^\\#", *s) != NULL) return false;
+        if (++length > 1024 || *s < 32 || *s > 126 || *s == '#') return false;
+        if ((*s == '/' || *s == '%') && firstHalt == 0) firstHalt = length;
+        if (*s == '\\') {
+            if (s[1] != 'M' || s[2] < '0' || s[2] > '9') return false;
+            s += 2; length += 2;
+        }
     }
     for (int i = W_LENGTH; i <= W_AUTOMASH; ++i)
         if (!writerFinite(writerGet(ctx,i))) return false;
     if (RValue_toReal(writerGet(ctx,W_LENGTH)) != (GMLReal)length) return false;
     GMLReal pos = RValue_toReal(writerGet(ctx,W_POS));
     if (pos < 1 || pos > (GMLReal)length + 2 || pos != GMLReal_floor(pos)) return false;
+    /* A / or % (halt, next message, destroy) is left to the bytecode once the
+     * loop would reach it: before pos, or anywhere when skipping can send pos
+     * to the end (skipme, or skippable with button 2). */
+    if (firstHalt != 0 && ((GMLReal)firstHalt < pos || RValue_toReal(writerGet(ctx,W_SKIPME)) != 0 ||
+        RValue_toReal(writerGet(ctx,W_SKIPPABLE)) != 0)) return false;
     if (writerGet(ctx,W_X).type != RVALUE_REAL || writerGet(ctx,W_Y).type != RVALUE_REAL ||
         writerGet(ctx,W_SINER).type != RVALUE_REAL) return false;
     for (int i = W_WXSKIP; i <= W_SKIPME; ++i) {
@@ -329,13 +377,13 @@ static bool writerDraw(VMContext *ctx) {
     if (flags.type != RVALUE_ARRAY || flags.array == NULL) return false;
     RValue debugFlag = GMLArray_get(flags.array,10);
     if (!writerFinite(debugFlag)) return false;
-    enum { FONT,COLOR,LENGTH,CHAR,GET_COLOR,NEWLINE,RANDOM,TEXT_COLOR,TEXT };
+    enum { FONT,COLOR,LENGTH,CHAR,GET_COLOR,NEWLINE,RANDOM,TEXT_COLOR,TEXT,ALPHA,SIN };
     static const char *const builtins[] = {
         "draw_set_font","draw_set_color","string_length","string_char_at","draw_get_color",
-        "string_hash_to_newline","random","draw_text_color","draw_text"
+        "string_hash_to_newline","random","draw_text_color","draw_text","draw_set_alpha","sin"
     };
-    BuiltinFunc fn[9];
-    for (int i = 0; i < 9; ++i) {
+    BuiltinFunc fn[11];
+    for (int i = 0; i < 11; ++i) {
         fn[i] = VM_findBuiltin(ctx,builtins[i]);
         if (fn[i] == NULL) return false;
     }
@@ -379,6 +427,19 @@ static bool writerDraw(VMContext *ctx) {
         ctx->currentCallFrame->self->alarm[0] = ctx->currentCallFrame->self->alarm[1] = -1;
         ctx->currentCallFrame->self->activeAlarmMask &= (uint16_t)~3u;
     }
+    /* siner and specfade stay as they are while the characters are drawn: the glow's three alphas, worked out once for a
+     * renderer that draws the nine draws in one pass. Any other makes the bytecode's own calls, sin for each character. */
+    bool oneGlow = glow && SWRenderer_drawsGlowingText(ctx->runner->renderer);
+    GMLReal glowAlpha[3] = {0, 0, 0};
+    if (oneGlow) {
+        RValue angle = RValue_makeReal(RValue_toReal(writerGet(ctx,W_SINER)) / (GMLReal)14);
+        RValue wave = fn[SIN](ctx,&angle,1);
+        GMLReal fade = RValue_toReal(writerGet(ctx,W_SPECFADE));
+        glowAlpha[0] = fade;
+        glowAlpha[1] = writerGlowAlpha(RValue_toReal(wave), (GMLReal)0.1, (GMLReal)0.3, fade);
+        glowAlpha[2] = writerGlowAlpha(RValue_toReal(wave), (GMLReal)0.04, (GMLReal)0.08, fade);
+        RValue_free(&wave);
+    }
     writerNumber(ctx,W_N,1);
     for (GMLReal n = 1; lessThan(n,pos,epsilon); n = n + 1) {
         writerNumber(ctx,W_ACCEPT,1);
@@ -396,7 +457,55 @@ static bool writerDraw(VMContext *ctx) {
             writerNumber(ctx,W_ACCEPT,0);
             writerNumber(ctx,W_WX,RValue_toReal(writerGet(ctx,W_WX)) + RValue_toReal(writerGet(ctx,W_HSPACE)));
         }
-        if (writerEqual(writerGet(ctx,W_ACCEPT),1,epsilon)) {
+        if (!strcmp(character.string,"^")) { /* a pause: the digit after it is not drawn */
+            writerNumber(ctx,W_ACCEPT,0);
+            n = n + 1; writerNumber(ctx,W_N,n);
+        }
+        if (!strcmp(character.string,"\\")) {
+            /* nextchar and nextchar2 are stored as string_char_at returns them;
+             * of the eleven command letters, only M is ever true here. */
+            RValue at[2] = {string,RValue_makeReal(n + 1)};
+            RValue next = fn[CHAR](ctx,at,2); writerSet(ctx,W_NEXTCHAR,next); RValue_free(&next);
+            at[1] = RValue_makeReal(n + 2);
+            next = fn[CHAR](ctx,at,2); writerSet(ctx,W_NEXTCHAR2,next); RValue_free(&next);
+            RValue digit = writerGet(ctx,W_NEXTCHAR2);
+            int32_t mouth = digit.string[0] - '0';
+            if (mouth == 0) ctx->currentArrayOwner = (void *)(intptr_t)231188; /* the bytecode's one SETOWNER, in the 0 branch */
+            RValue *slot = IntRValueHashMap_getOrInsertUndefined(&ctx->globalScopeInstance->selfVars, writerVars[W_FLAG]);
+            VM_arraySet(ctx,slot,20,RValue_makeInt32(mouth));
+            writerNumber(ctx,W_ACCEPT,0);
+            n = n + 2; writerNumber(ctx,W_N,n);
+            character = writerGet(ctx,W_CHAR);
+        }
+        if (glow && writerEqual(writerGet(ctx,W_ACCEPT),1,epsilon)) {
+            if (!oneGlow || !writerDrawGlow(ctx,character.string,glowAlpha)) {
+                /* draw_set_alpha(1 * specfade): 1 * x is x, of x's type. */
+                RValue fade = writerGet(ctx,W_SPECFADE);
+                writerDiscard(ctx,fn[ALPHA],&fade,1);
+                static const signed char around[9][2] = {{0,0},{1,0},{-1,0},{0,1},{0,-1},{1,1},{-1,-1},{-1,1},{1,-1}};
+                for (int k = 0; k < 9; ++k) {
+                    if (k == 1 || k == 5) {
+                        RValue angle = RValue_makeReal(RValue_toReal(writerGet(ctx,W_SINER)) / (GMLReal)14);
+                        RValue wave = fn[SIN](ctx,&angle,1);
+                        GMLReal base = k == 1 ? (GMLReal)0.3 : (GMLReal)0.08, depth = k == 1 ? (GMLReal)0.1 : (GMLReal)0.04;
+                        GMLReal level = writerGlowAlpha(RValue_toReal(wave), depth, base, RValue_toReal(writerGet(ctx,W_SPECFADE)));
+                        RValue_free(&wave);
+                        RValue alpha = RValue_makeReal(level);
+                        writerDiscard(ctx,fn[ALPHA],&alpha,1);
+                    }
+                    RValue text = fn[NEWLINE](ctx,&character,1);
+                    RValue wx = writerGet(ctx,W_WX), wy = writerGet(ctx,W_WY);
+                    if (around[k][0]) wx = RValue_makeReal(RValue_toReal(wx) + (GMLReal)around[k][0]);
+                    if (around[k][1]) wy = RValue_makeReal(RValue_toReal(wy) + (GMLReal)around[k][1]);
+                    RValue draw[3] = {wx,wy,text};
+                    writerDiscard(ctx,fn[TEXT],draw,3);
+                    RValue_free(&text);
+                }
+            }
+            RValue one = RValue_makeInt32(1);
+            writerDiscard(ctx,fn[ALPHA],&one,1);
+            writerNumber(ctx,W_WX,RValue_toReal(writerGet(ctx,W_WX)) + RValue_toReal(writerGet(ctx,W_HSPACE)));
+        } else if (writerEqual(writerGet(ctx,W_ACCEPT),1,epsilon)) {
             writerDiscard(ctx,fn[GET_COLOR],NULL,0);
             for (int shadow = 1; shadow >= 0; --shadow) {
                 RValue text = fn[NEWLINE](ctx,&character,1);
@@ -539,6 +648,7 @@ static const OfNativeScript g_nativeScripts[] = {
     { "gml_Script___view_get", 1260, 0xeff822f793176fb9ull, viewGet },
     { "gml_Script_scr_84_get_sprite", 84, 0x4121b98b835bc977ull, get84Sprite },
     { "gml_Script_scr_charbox", 6068, 0xec4aea6e9712d70aull, charboxScript },
+    { "gml_Script_scr_selectionmatrix", 868, 0xf266a3a114d01cb5ull, selectionMatrixScript },
 };
 
 static const OfNativeCode g_natives[] = {
@@ -549,12 +659,15 @@ static const OfNativeCode g_natives[] = {
     { "gml_Object_obj_lightfairy_Draw_0", 204, 0x542b03812858eb62ull, lightFairyDraw },
     { "gml_Object_obj_scissordancer_Step_0", 1336, 0x985e7ea17283d963ull, scissorDancerStep },
     { "gml_Object_obj_time_Step_1", 2528, 0x81fd50c211fc7aefull, timeStep },
+    { "gml_Object_obj_caterpillarchara_Step_2", 2524, 0xb21b9353b9d2421bull, caterpillarEndStep },
 };
 
 static void forgetVm(void) {
     sentryResolved = false;
     writerResolved = 0;
     charboxResolved = 0;
+    selectionResolved = 0;
+    caterpillarResolved = 0;
     lightFairyResolved = false;
     scissorDancerResolved = false;
     dancerInstanceExists = NULL;

@@ -939,6 +939,7 @@ typedef struct {
     uint32_t occurrences;
     uint32_t firstAddress;
     int16_t builtinVarId; // Pre-resolved enum ID for built-in variables (varID == -6), -1 otherwise
+    uint16_t instanceField; // For a built-in variable (varID == -6) that is simply a field of the instance: which one (see vm_short_paths.h), 0 otherwise
 } Variable;
 
 typedef struct {

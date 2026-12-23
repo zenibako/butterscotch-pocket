@@ -170,6 +170,9 @@ static inline char *safeStrdupFunction(const char *str, const char *file, int li
 
 // Truncates to 6 decimal places, matching the HTML5 runner's ClampFloat
 static inline GMLReal clampFloat(GMLReal f) {
+#if defined(OF_FAST_LOOP) && defined(USE_FLOAT_REALS)
+    return exactClampFloat(f); // the same bits without software doubles (tests/exact-trig.c)
+#endif
     return ((GMLReal) ((int64_t) (f * 1000000.0))) / 1000000.0;
 }
 

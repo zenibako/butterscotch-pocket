@@ -1890,7 +1890,11 @@ static void SWRenderer_drawSurface(Renderer* renderer, int32_t surfaceID,
     localSurface.pipeSolidBounds = NULL;
     localSurface.halfRowBounds = NULL;
     localSurface.halfFullBounds = NULL;
-    localSurface.spans = localSurface.halfSpans = NULL;
+    localSurface.spans = localSurface.halfSpans = localSurface.runs = NULL;
+    localSurface.runsWanted = false;
+    localSurface.tintedAs = 0;
+    localSurface.tintedFrame = 0;
+    localSurface.tinted = NULL;
     localSurface.immutable = false;
     localSurface.halfCoverage = NULL;
     localSurface.solid = localSurface.halfSolid = 0;
@@ -4681,6 +4685,46 @@ static void SWRenderer_profDrawRectangle(Renderer* renderer, float x1, float y1,
 }
 #endif
 
+
+static bool swrWavedPicture(SWRenderer* swr, const SWWavedPicture* picture)
+{
+    DataWin* dw = swr->base.dataWin;
+    if (picture->tpagIndex < 0 || (uint32_t) picture->tpagIndex >= dw->tpag.count) return false;
+    const TexturePageItem* tpag = &dw->tpag.items[picture->tpagIndex];
+    if (tpag->targetX != 0 || tpag->targetY != 0 || tpag->sourceWidth != tpag->targetWidth || tpag->sourceHeight != tpag->targetHeight ||
+        tpag->sourceHeight != picture->bands * picture->bandRows) return false;
+    const SWTexture* texture = swrTextureForItem(swr, picture->tpagIndex);
+    if (texture == NULL) return false;
+    float fillY1 = picture->fillY1, fillY2 = picture->fillY2;
+    swrExtendFill(swr, picture->fillX1, &fillY1, picture->fillX2, &fillY2);
+    return swrDrawWavedPicture(swr, texture, tpag->sourceX - texture->originX, tpag->sourceY - texture->originY, tpag->sourceWidth,
+                               picture, fillY1, fillY2);
+}
+
+bool SWRenderer_drawWavedPicture(Renderer* renderer, const SWWavedPicture* picture)
+{
+    if (renderer == NULL || renderer->vtable != &swrVtable) return false;
+    SWRenderer* swr = (SWRenderer*) renderer;
+    if (SWR_SKIPPED(swr)) return true;
+    bool drawn;
+    SWR_PROFILED(SWR_PROF_PART, drawn = swrWavedPicture(swr, picture));
+    return drawn;
+}
+
+bool SWRenderer_drawGlowingText(Renderer* renderer, const char* text, const SWGlowingText* glow)
+{
+    if (renderer == NULL || renderer->vtable != &swrVtable) return false;
+    SWRenderer* swr = (SWRenderer*) renderer;
+    if (SWR_SKIPPED(swr)) return true;
+    bool drawn;
+    SWR_PROFILED(SWR_PROF_TEXT, drawn = swrDrawGlowingText(swr, text, glow));
+    return drawn;
+}
+
+bool SWRenderer_drawsGlowingText(const Renderer* renderer)
+{
+    return renderer != NULL && renderer->vtable == &swrVtable;
+}
 
 static bool swrAssetNamed(const char* name, const char* const* names, size_t count)
 {

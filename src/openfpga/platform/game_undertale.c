@@ -98,6 +98,24 @@ static bool backdropVarsResolved;
 static bool snowVarsResolved;
 static bool gradientVarsResolved;
 static bool bulletVarsResolved;
+/* The id an event's own instructions use for a variable of this scope (self
+ * or global): many names (i, j, xx...) are also some script's locals, whose
+ * ids differ, so look them up in VARI by scope rather than by name alone.
+ * -1 when the game has no such variable. */
+static int32_t utScopedVarID(VMContext *ctx, const char *name, int32_t scope) {
+    for (uint32_t v = 0; v < ctx->dataWin->vari.variableCount; v++) {
+        const Variable *variable = &ctx->dataWin->vari.variables[v];
+        if (variable->instanceType == scope && variable->varID >= 0 && variable->name != NULL && strcmp(variable->name, name) == 0)
+            return variable->varID;
+    }
+    return -1;
+}
+
+static int floweyxStepResolved; /* game_undertale_floweyx.h: 0 not yet, 1 usable, -1 missing */
+static int pipeExactResolved; /* game_undertale_pipes.h: 0 not yet, 1 usable, -1 missing */
+static int barrierResolved; /* game_undertale_barrier.h: 0 not yet, 1 usable, -1 missing */
+static int hotlandVarsResolved; /* game_undertale_hotland.h: 0 not yet, 1 usable, -1 missing built-ins */
+static int writerVarsResolved; /* game_undertale_writer.h: 0 not yet, 1 usable, -1 the callees differ */
 #ifndef ENABLE_VM_TRACING
 static bool flipeyeSkippedReady;
 static bool mouthSkippedReady;
@@ -128,6 +146,11 @@ static void forgetNativeVm(void) {
     snowVarsResolved = false;
     gradientVarsResolved = false;
     bulletVarsResolved = false;
+    writerVarsResolved = 0;
+    barrierResolved = 0;
+    hotlandVarsResolved = 0;
+    pipeExactResolved = 0;
+    floweyxStepResolved = 0;
 #ifndef ENABLE_VM_TRACING
     flipeyeSkippedReady = false;
     mouthSkippedReady = false;
@@ -219,6 +242,11 @@ static bool readNativeNumber(Instance *instance, int32_t id, GMLReal *out) {
 
 #include "game_undertale_flowey.h"
 #include "game_undertale_bullets.h"
+#include "game_undertale_writer.h"
+#include "game_undertale_hotland.h"
+#include "game_undertale_pipes.h"
+#include "game_undertale_floweyx.h"
+#include "game_undertale_barrier.h"
 
 #ifndef ENABLE_VM_TRACING
 static const OfNativeScript g_nativeScripts[] = {
@@ -226,6 +254,9 @@ static const OfNativeScript g_nativeScripts[] = {
     { "gml_Object_obj_gigavine_preview_Draw_0", FLOWEY_PREVIEW_DRAW_LENGTH, 0xc4b29d651d8f182full, floweyVinePreviewDraw },
     { "gml_Object_obj_floweyx_flipeye_Draw_0", FLOWEY_FLIPEYE_DRAW_LENGTH, 0x2ffb1453038ba855ull, floweyFlipeyeDraw },
     { "gml_Object_obj_floweyx_mouth_Draw_0", FLOWEY_MOUTH_DRAW_LENGTH, 0xee4dc253c9466abbull, floweyMouthDraw },
+    { "gml_Script_ossafe_fill_rectangle", 356, 0xb051b73858f42022ull, ossafeFillRectangle },
+    { "gml_Script_scr_true_lavawaver", 472, 0x3df3bc26eab106f0ull, trueLavawaver },
+    { "gml_Script_scr_colorcycle", 380, 0xa9e36243eb842707ull, colorCycleScript },
 };
 #endif
 
@@ -279,9 +310,11 @@ static const OfNativeCode g_natives[] = {
     { "gml_Object_obj_gigavine_Step_0", 540, 0x4097e114074c9429ull, floweyVineStep },
     { "gml_Object_obj_eyeshot_a_Step_0", 108, 0x18f12b40727b60b2ull, floweyEyeShotStep },
     { "gml_Object_obj_orangeparticle_Step_0", 392, 0x85cd9b4f052c0694ull, orangeParticleStep },
-    { "gml_Object_obj_floweypipetest_Draw_0", 2292, 0xd060939f37f20db1ull, floweyPipeDraw1 },
-    { "gml_Object_obj_floweypipetest_2_Draw_0", 2496, 0xc784a157fab0292eull, floweyPipeDraw2 },
-    { "gml_Object_obj_floweypipetest_3_Draw_0", 2148, 0x543e2f97612cf23cull, floweyPipeDraw3 },
+    { "gml_Object_obj_floweypipetest_Draw_0", 2292, 0xd060939f37f20db1ull, floweyPipeNative1 },
+    { "gml_Object_obj_floweypipetest_2_Draw_0", 2496, 0xc784a157fab0292eull, floweyPipeNative2 },
+    { "gml_Object_obj_floweypipetest_3_Draw_0", 2148, 0x543e2f97612cf23cull, floweyPipeNative3 },
+    { "gml_Object_obj_mouthball_s_Step_0", 452, 0xed41368cbd8089a9ull, mouthballStep },
+    { "gml_Object_obj_floweyx_flame_Step_0", 788, 0xc99bec699757fadeull, floweyxFlameStep },
     { "gml_Object_obj_flowey_bgdraw_Draw_0", 272, 0x746a6e5ff0305b36ull, floweyBackgroundMotion },
     { "gml_Object_obj_floweyarm_Draw_0", 1824, 0x92efb78232475f92ull, floweyIdleArm },
     { "gml_Object_obj_fleshface_Draw_0", 676, 0x8f63731ba96dfb2bull, floweyFleshFace },
@@ -292,6 +325,20 @@ static const OfNativeCode g_natives[] = {
     { "gml_Object_obj_purplegradienter_Draw_0", 492, 0x3a46160fc3dd0a81ull, purpleGradientDraw },
     { "gml_Object_obj_sinefire_asghelix_Step_0", 220, 0x34ec161a07d72856ull, asgoreHelixFireStep },
     { "gml_Object_obj_ultimatrail_Draw_0", 560, 0x65a2949cc271e155ull, ultimaTrailDraw },
+    { "gml_Object_obj_base_writer_Draw_0", 9404, 0xc36549b7e68051f5ull, baseWriterDraw },
+    { "gml_Object_obj_true_antiwaver_Draw_0", 348, 0x233883e26b9e4358ull, trueAntiwaverDraw },
+    { "gml_Object_obj_true_lavawaver_Draw_0", 272, 0x6136b1a625b37187ull, trueLavawaverDraw },
+    { "gml_Object_obj_conveyor_parent_Draw_0", 256, 0x058fd204046e62cfull, conveyorParentDraw },
+    { "gml_Object_obj_glowparticle_1_Step_0", 268, 0xc7f35d3f3bfc82b2ull, glowParticleStep },
+    { "gml_Object_obj_brightwaterfall_Draw_0", 1532, 0xb8da3b95213f236bull, brightWaterfallDraw },
+    { "gml_Object_obj_cogsmall_Draw_0", 1068, 0xab12f483b4457cedull, cogSmallDraw },
+    { "gml_Object_obj_hotland_bottomedge_Draw_0", 740, 0xce75633c263346b4ull, hotlandBottomEdgeDraw },
+    { "gml_Object_obj_roundedge_Draw_0", 1476, 0x2bc50d62e8854b99ull, roundedgeDraw },
+    { "gml_Object_obj_hotland_rededge_Draw_0", 400, 0xef418b7d0810b183ull, hotlandRedEdgeDraw },
+    { "gml_Object_obj_bouncersteam_Step_0", 160, 0xaa3854a5bc18ddb1ull, bouncerSteamStep },
+    { "gml_Object_obj_bounceright_Step_0", 1300, 0x5c4848169a0625edull, bounceRightStep },
+    { "gml_Object_obj_steamplume2_Step_0", 208, 0xb89ba253346d9257ull, steamPlumeStep },
+    { "gml_Object_obj_finalbarrier_Draw_0", 156, 0x327f20f73ff47280ull, finalBarrierDraw },
 };
 
 /* Save states (of_state_requests.c) are taken anywhere the runner can store
@@ -863,6 +910,12 @@ const OfGame ofGame = {
     .bridgeJumpCount = (int) (sizeof(g_bridgeJumps) / sizeof(g_bridgeJumps[0])),
     .bridgeSections = g_bridgeSections,
     .bridgeSectionCount = (int) (sizeof(g_bridgeSections) / sizeof(g_bridgeSections[0])),
+    .hotlandTitle = "Undertale Hotland rooms 148 and 144, Waterfall room 97",
+    .hotlandScript = g_hotlandScript,
+    .hotlandJumps = g_hotlandJumps,
+    .hotlandJumpCount = (int) (sizeof(g_hotlandJumps) / sizeof(g_hotlandJumps[0])),
+    .hotlandSections = g_hotlandSections,
+    .hotlandSectionCount = (int) (sizeof(g_hotlandSections) / sizeof(g_hotlandSections[0])),
     .ioDivisor = 1u,
     .ioAsyncBase = 110u,
     .ioAsyncStep = 2u,

@@ -176,7 +176,7 @@ void Instance_computeSpeedFromComponents(Instance* inst) {
         }
         // If both are 0, direction stays unchanged
     } else {
-        GMLReal dd = clampFloat(180.0 * GMLReal_atan2(inst->vspeed, inst->hspeed) / M_PI);
+        GMLReal dd = clampFloat(GMLReal_degrees(GMLReal_atan2(inst->vspeed, inst->hspeed)));
         if (dd <= (GMLReal) 0.0) {
             inst->direction = (float) -dd;
         } else {
@@ -211,8 +211,9 @@ static inline void roundMotionComponents(Instance* inst) {
 }
 
 void Instance_computeComponentsFromSpeed(Instance* inst) {
-    inst->hspeed = (float) (inst->speed * clampFloat(GMLReal_cos(inst->direction * (M_PI / 180.0))));
-    inst->vspeed = (float) (-inst->speed * clampFloat(GMLReal_sin(inst->direction * (M_PI / 180.0))));
+    GMLReal radians = GMLReal_radians(inst->direction);
+    inst->hspeed = (float) (inst->speed * clampFloat(GMLReal_cos(radians)));
+    inst->vspeed = (float) (-inst->speed * clampFloat(GMLReal_sin(radians)));
 
     roundMotionComponents(inst);
 }
@@ -234,7 +235,7 @@ void Instance_motionUnit(Runner* runner, float degrees, GMLReal* cosine, GMLReal
         *sine = cached->sine;
         return;
     }
-    GMLReal radians = degrees * (M_PI / 180.0);
+    GMLReal radians = GMLReal_radians(degrees);
     *cosine = clampFloat(GMLReal_cos(radians));
     *sine = clampFloat(GMLReal_sin(radians));
     if (isfinite(degrees)) *cached = (MotionRotation) { key, *cosine, *sine };

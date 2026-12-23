@@ -491,51 +491,6 @@ Instance* VM_findInstanceByTarget(VMContext* ctx, int32_t target) {
     return nullptr;
 }
 
-// Inline read of a non-array, non-builtin variable from a simple scope.
-// Returns false when the instanceType isn't covered or the scope's instance pointer is unavailable, so the caller can fall through to the full resolveVariableRead.
-// Used by the OP_PUSH/PUSHLOC/PUSHGLB fast paths in executeBytecodeInstructions to skip the entire resolveVariableRead dispatch overhead.
-static inline bool tryFastVarRead(VMContext* ctx, int32_t instanceType, Variable* varDef, RValue* out) {
-    switch (instanceType) {
-        case INSTANCE_SELF: {
-            Instance* inst = (Instance*) ctx->currentCallFrame->self;
-            if (inst == nullptr) return false;
-            RValue* slot = IntRValueHashMap_findSlot(&inst->selfVars, varDef->varID);
-            if (slot == nullptr)
-                return false;
-            *out = *slot;
-            out->ownsReference = false;
-            return true;
-        }
-        case INSTANCE_LOCAL: {
-            uint32_t localSlot = resolveLocalSlot(ctx, varDef->varID);
-            require(ctx->currentCallFrame->localVarsCount > localSlot);
-            *out = ctx->currentCallFrame->localVars[localSlot];
-            out->ownsReference = false;
-            return true;
-        }
-        case INSTANCE_GLOBAL: {
-            Instance* inst = (Instance*) ctx->globalScopeInstance;
-            RValue* slot = IntRValueHashMap_findSlot(&inst->selfVars, varDef->varID);
-            if (slot == nullptr)
-                return false;
-            *out = *slot;
-            out->ownsReference = false;
-            return true;
-        }
-        case INSTANCE_OTHER: {
-            Instance* inst = (Instance*) ctx->currentCallFrame->other;
-            if (inst == nullptr) return false;
-            RValue* slot = IntRValueHashMap_findSlot(&inst->selfVars, varDef->varID);
-            if (slot == nullptr)
-                return false;
-            *out = *slot;
-            out->ownsReference = false;
-            return true;
-        }
-    }
-    return false;
-}
-
 #if IS_WAD17_OR_HIGHER_ENABLED
 // Static variables: Each code index has its own "struct" for static variables.
 // Lazily create a struct for each codeIndex that needs a static variable.
@@ -2007,7 +1962,7 @@ static void handleDup(VMContext* ctx, OpWord opword) {
 
 // ===[ Function Call Handler ]===
 
-static void handleCall(VMContext* ctx, OpWord opword, const uint8_t* extraData) {
+static ALWAYS_INLINE void handleCall(VMContext* ctx, OpWord opword, const uint8_t* extraData) {
     int16_t argCount = OpWord_extra(opword);
     uint32_t funcIndex = resolveFuncOperand(extraData);
     require(ctx->dataWin->func.functionCount > funcIndex);
@@ -2812,6 +2767,65 @@ static void handleBreak(VMContext* ctx, OpWord opword, uint32_t instrAddr, const
 }
 #endif
 
+#include "vm_short_paths.h"
+
+#ifndef VM_SHORT_PATHS
+// Inline read of a non-array, non-builtin variable from a simple scope.
+// Returns false when the instanceType isn't covered or the scope's instance pointer is unavailable, so the caller can fall through to the full resolveVariableRead.
+// Used by the OP_PUSH/PUSHLOC/PUSHGLB fast paths in executeBytecodeInstructions to skip the entire resolveVariableRead dispatch overhead.
+static inline bool tryFastVarRead(VMContext* ctx, int32_t instanceType, Variable* varDef, RValue* out) {
+    switch (instanceType) {
+        case INSTANCE_SELF: {
+            Instance* inst = (Instance*) ctx->currentCallFrame->self;
+            if (inst == nullptr) return false;
+            RValue* slot = IntRValueHashMap_findSlot(&inst->selfVars, varDef->varID);
+            if (slot == nullptr)
+                return false;
+            *out = *slot;
+            out->ownsReference = false;
+            return true;
+        }
+        case INSTANCE_LOCAL: {
+            uint32_t localSlot = resolveLocalSlot(ctx, varDef->varID);
+            require(ctx->currentCallFrame->localVarsCount > localSlot);
+            *out = ctx->currentCallFrame->localVars[localSlot];
+            out->ownsReference = false;
+            return true;
+        }
+        case INSTANCE_GLOBAL: {
+            Instance* inst = (Instance*) ctx->globalScopeInstance;
+            RValue* slot = IntRValueHashMap_findSlot(&inst->selfVars, varDef->varID);
+            if (slot == nullptr)
+                return false;
+            *out = *slot;
+            out->ownsReference = false;
+            return true;
+        }
+        case INSTANCE_OTHER: {
+            Instance* inst = (Instance*) ctx->currentCallFrame->other;
+            if (inst == nullptr) return false;
+            RValue* slot = IntRValueHashMap_findSlot(&inst->selfVars, varDef->varID);
+            if (slot == nullptr)
+                return false;
+            *out = *slot;
+            out->ownsReference = false;
+            return true;
+        }
+    }
+    return false;
+}
+#endif
+
+// Pairs of instructions that run as one. A count of the instructions has to see each of them.
+#if defined(VM_SHORT_PATHS) && !defined(ENABLE_VM_OPCODE_PROFILER)
+#define VM_PAIRS
+#ifdef ENABLE_VM_GML_PROFILER
+#define VM_TICK_SECOND() do { if (instructionProfiler != nullptr) Profiler_tickInstruction(instructionProfiler); } while (0)
+#else
+#define VM_TICK_SECOND() do {} while (0)
+#endif
+#endif
+
 #define VM_SYNC_IP()    do { ctx->ip = ip; } while (0)
 #define VM_RELOAD_IP()  do { ip = ctx->ip; } while (0)
 
@@ -2977,8 +2991,18 @@ static RValue executeBytecodeInstructions(VMContext* ctx, CodeEntry* code) {
 
         switch (opcode) {
             // Push instructions
+#ifdef VM_SHORT_PATHS
+            case OP_PUSH_BUILTIN:
+#endif
             case OP_PUSH: {
                 uint8_t type1 = OpWord_type1(opword);
+#ifdef VM_SHORT_PATHS
+                if (type1 == GML_TYPE_VARIABLE && tryPushVariable(ctx, OpWord_extra(opword), resolveVarOperand(extraData))) break;
+                if (opcode == OP_PUSH_BUILTIN) {
+                    handlePushBuiltin(ctx, opword, extraData);
+                    break;
+                }
+#else
                 // Inline fast paths for variable reads (not ints, doubles, etc, only VARIABLES) that are "normal" type (not arrays, not stacktop, and not the new fangled BC17 array reads)
                 if (type1 == GML_TYPE_VARIABLE) {
                     uint32_t varRef = resolveVarOperand(extraData);
@@ -3015,6 +3039,7 @@ static RValue executeBytecodeInstructions(VMContext* ctx, CodeEntry* code) {
                         }
                     }
                 }
+#endif
                 handlePush(ctx, opword, extraData, type1);
                 break;
             }
@@ -3067,17 +3092,30 @@ static RValue executeBytecodeInstructions(VMContext* ctx, CodeEntry* code) {
                 stackPushTyped(ctx, val, GML_TYPE_VARIABLE);
                 break;
             }
+#ifndef VM_SHORT_PATHS
             case OP_PUSH_BUILTIN:
                 handlePushBuiltin(ctx, opword, extraData);
                 break;
+#endif
             case OP_PUSH_IMMEDIATE:
                 handlePushImmediate(ctx, opword);
+#ifdef VM_PAIRS
+                // An immediate that is an argument is converted to a variable next (conv.i.v), which only marks it as one.
+                if (codeLength > ip && BinaryUtils_readUint32Aligned(bytecodeBase + ip) == ((uint32_t) OP_CONV << 24 | GML_TYPE_VARIABLE << 20 | GML_TYPE_INT32 << 16)) {
+                    VM_TICK_SECOND();
+                    slots[ctx->stack.top - 1].gmlStackType = GML_TYPE_VARIABLE;
+                    ip += 4;
+                }
+#endif
                 break;
 
             // Pop instructions
             case OP_POP: {
                 uint8_t type1 = OpWord_type1(opword);
                 uint32_t varRef = resolveVarOperand(extraData);
+#ifdef VM_SHORT_PATHS
+                if (type1 == GML_TYPE_VARIABLE && tryPopNumber(ctx, OpWord_extra(opword), varRef, OpWord_type2(opword))) break;
+#endif
                 uint8_t varType = (uint8_t) ((varRef >> 24) & 0xF8);
                 int32_t instanceType = OpWord_extra(opword);
                 // BC17: VARTYPE_INSTANCE encodes (instanceId - INSTANCE_ID_BASE) in the instruction's lower 16 bits.
@@ -3094,6 +3132,13 @@ static RValue executeBytecodeInstructions(VMContext* ctx, CodeEntry* code) {
                 break;
             }
             case OP_POPZ:
+#ifdef VM_SHORT_PATHS
+                assert(ctx->stack.top > 0);
+                if (!slots[ctx->stack.top - 1].ownsReference) {
+                    ctx->stack.top--;
+                    break;
+                }
+#endif
                 handlePopz(ctx);
                 break;
 
@@ -3278,6 +3323,13 @@ static RValue executeBytecodeInstructions(VMContext* ctx, CodeEntry* code) {
                 }
 
                 if (fastHit) {
+#ifdef VM_PAIRS
+                    if (dstType == GML_TYPE_BOOL && tryBranch(bytecodeBase, codeLength, &ip, top->int32 != 0)) {
+                        VM_TICK_SECOND();
+                        ctx->stack.top--;
+                        break;
+                    }
+#endif
                     top->gmlStackType = dstType;
                 } else {
                     handleConv(ctx, srcType, dstType, convKey);
@@ -3296,6 +3348,18 @@ static RValue executeBytecodeInstructions(VMContext* ctx, CodeEntry* code) {
                 if ((aType == RVALUE_INT32 || aType == RVALUE_REAL) && (bType == RVALUE_INT32 || bType == RVALUE_REAL)) {
                     GMLReal a = aType == RVALUE_INT32 ? (GMLReal)slotA->int32 : slotA->real;
                     GMLReal b = bType == RVALUE_INT32 ? (GMLReal)slotB->int32 : slotB->real;
+#ifdef VM_SHORT_PATHS
+                    uint8_t function = OpWord_comparisonFunction(opword);
+                    if (CMPOP_LESS_THAN > function || function > CMPOP_GREATER_THAN) abort();
+                    bool result = compareNumbers(a, b, runner->mathEpsilon, function);
+#ifdef VM_PAIRS
+                    if (tryBranch(bytecodeBase, codeLength, &ip, result)) {
+                        VM_TICK_SECOND();
+                        ctx->stack.top -= 2;
+                        break;
+                    }
+#endif
+#else
                     GMLReal diff = a - b;
                     GMLReal epsilon = runner->mathEpsilon;
                     int cmp = (GMLReal_fabs(diff) <= epsilon) ? 0 : (diff < 0) ? -1 : 1;
@@ -3309,6 +3373,7 @@ static RValue executeBytecodeInstructions(VMContext* ctx, CodeEntry* code) {
                         case CMPOP_GREATER_THAN:  result = cmp > 0;  break;
                         default: abort(); // TODO: Maybe use a pretty message here? "Unsupported comparsion function"
                     }
+#endif
                     slotA->int32 = result ? 1 : 0;
                     slotA->type = RVALUE_BOOL;
                     slotA->gmlStackType = GML_TYPE_BOOL;
@@ -3333,7 +3398,11 @@ static RValue executeBytecodeInstructions(VMContext* ctx, CodeEntry* code) {
                 break;
             }
             case OP_BT: {
-                bool condition = stackPopInt32(ctx) != 0;
+                bool condition;
+#ifdef VM_SHORT_PATHS
+                if (!tryPopCondition(ctx, &condition))
+#endif
+                condition = stackPopInt32(ctx) != 0;
                 if (condition == true) {
                     int32_t offset = OpWord_branchOffset(opword);
                     ip = instrAddr + offset;
@@ -3341,7 +3410,11 @@ static RValue executeBytecodeInstructions(VMContext* ctx, CodeEntry* code) {
                 break;
             }
             case OP_BF: {
-                bool condition = stackPopInt32(ctx) != 0;
+                bool condition;
+#ifdef VM_SHORT_PATHS
+                if (!tryPopCondition(ctx, &condition))
+#endif
+                condition = stackPopInt32(ctx) != 0;
                 if (condition == false) {
                     int32_t offset = OpWord_branchOffset(opword);
                     ip = instrAddr + offset;
@@ -3389,6 +3462,10 @@ static RValue executeBytecodeInstructions(VMContext* ctx, CodeEntry* code) {
                 handleBreak(ctx, opword, instrAddr, extraData);
 #endif
                 break;
+
+            case 0x00: // Apart from the others so that the jump table starts at zero: with all 256 opcodes in it there is no range to check.
+                logError("VM: Zeroes instead of an instruction at offset %u\n", instrAddr);
+                abort();
 
             default:
                 logError("VM: Unknown opcode 0x%02X at offset %u\n", opcode, instrAddr);
@@ -3545,6 +3622,7 @@ VMContext* VM_create(DataWin* dataWin) {
         } else {
             var->builtinVarId = BUILTIN_VAR_UNKNOWN;
         }
+        var->instanceField = var->varID == VARIABLE_BUILTIN ? instanceFieldOf(var->builtinVarId) : 0;
     }
 
     // Build reference lookup maps (file buffer stays read-only)

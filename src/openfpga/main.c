@@ -172,6 +172,15 @@ int main(int argc, char **argv) {
             ofPlatformSetSmoothLowres(roomSmooth);
             if (!ofBenchStartRoom()) logWarn("Bench: this game has no single-room benchmark\n");
         }
+        /* --bench-hotland (accuracy) and --bench-hotland-smooth (speed): Undertale's busiest Hotland and
+         * Waterfall rooms, standing in each. */
+        bool hotlandSmooth = strcmp(argv[i], "--bench-hotland-smooth") == 0;
+        if (hotlandSmooth || strcmp(argv[i], "--bench-hotland") == 0) {
+            args.seed = 7;
+            args.hasSeed = true;
+            ofPlatformSetSmoothLowres(hotlandSmooth);
+            if (!ofBenchStartHotland()) logWarn("Bench: this game has no Hotland rooms benchmark\n");
+        }
         /* --bench-town (accuracy) and --bench-town-smooth (speed): the town walk, Undertale's Snowdin Town. */
         bool townSmooth = strcmp(argv[i], "--bench-town-smooth") == 0;
         if (townSmooth || strcmp(argv[i], "--bench-town") == 0) {

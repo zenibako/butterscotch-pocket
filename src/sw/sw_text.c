@@ -221,9 +221,13 @@ void swrDrawText(SWRenderer* swr, const char* text, float x, float y, float xsca
     bool mustRotate = swrMustRotateSensitive(angleDeg);
     if (UNLIKELY(mustRotate))
     {
-        angleRad = -angleDeg * M_PI / 180.0f;
+        angleRad = GMLReal_radians(-angleDeg);
+#if defined(OF_FAST_LOOP) && !defined(OF_PC) && defined(USE_FLOAT_REALS)
+        exactSinCosf(angleRad, &sinA, &cosA); /* musl's sinf and cosf, bit for bit */
+#else
         cosA = cosf(angleRad);
         sinA = sinf(angleRad);
+#endif
     }
     
     int textLen = (int) strlen(text);
@@ -370,6 +374,143 @@ void swrDrawText(SWRenderer* swr, const char* text, float x, float y, float xsca
             lineStart = lineEnd;
         }
     }
+}
+
+#ifdef SW_HAS_PREMUL_BLEND
+// ==== Glowing text ====
+//
+// The nine copies of a letter have one colour, so what they leave of a pixel depends only on how many of each lot cover
+// it: the middle one, those a pixel to a side and those a pixel off both ways, in that order. That is looked up, and
+// every pixel is read and written once.
+
+enum { SWR_GLOW_MAX_W = 8, SWR_GLOW_MAX_H = 32 };
+
+// The nine texels around a pixel as bits, three to a column with the upper one lowest: those that each lot puts on it.
+enum { SWR_GLOW_MIDDLE = 0x010, SWR_GLOW_SIDES = 0x0AA, SWR_GLOW_CORNERS = 0x145 };
+
+typedef struct {
+    union {
+        uint8_t level[32];   // of each level of a channel, what is left of it
+        uint32_t words[8];
+    } after[50];             // by the copies over it: 1 for the middle one, 2 for each at a side and 10 for each at a corner
+    uint8_t copies[512];     // that sum for each set of texels
+    int level, alpha[3];     // what `after` was made for: the text's colour, a grey, and the lots' alphas
+} SWGlowTable;
+
+static const SWGlowTable* swrGlowTable(int level, const int alpha[3])
+{
+    static SWGlowTable table;
+    if (table.copies[SWR_GLOW_MIDDLE] == 0) {
+        for (int texels = 1; texels < 512; texels++) {
+            int one = texels & -texels;
+            table.copies[texels] = (uint8_t) (table.copies[texels ^ one] + (one & SWR_GLOW_MIDDLE ? 1 : one & SWR_GLOW_SIDES ? 2 : 10));
+        }
+        for (int i = 0; i < 32; i++) table.after[0].level[i] = (uint8_t) i;
+    } else if (table.level == level && table.alpha[0] == alpha[0] && table.alpha[1] == alpha[1] && table.alpha[2] == alpha[2]) {
+        return &table;
+    }
+    table.level = level;
+    memcpy(table.alpha, alpha, sizeof(table.alpha));
+    for (int copies = 1; copies < 50; copies++) {
+        // The last of them goes over what the others left, as swrDrawSpriteUnpinned blends it. Two levels to a multiply.
+        int lot = copies >= 10 ? 2 : copies >= 2 ? 1 : 0, others = copies - (lot == 2 ? 10 : lot == 1 ? 2 : 1);
+        uint32_t cover = alpha[lot] > 253 ? 256 : (uint32_t) alpha[lot], add = (uint32_t) level * cover * 0x10001;
+        for (int i = 0; i < 8; i++) {
+            uint32_t under = table.after[others].words[i];
+            uint32_t even = (under & 0x00FF00FF) * (256 - cover) + add, odd = ((under >> 8) & 0x00FF00FF) * (256 - cover) + add;
+            table.after[copies].words[i] = ((even >> 8) & 0x00FF00FF) | (odd & 0xFF00FF00);
+        }
+    }
+    return &table;
+}
+
+// Draws the w x h texels at (sx, sy) with their top left corner at each of x by y, of which the second is a pixel further
+// and the third a pixel back.
+static bool swrDrawGlow(SWRenderer* swr, const SWTexture* texture, int sx, int sy, int w, int h, const int x[3], const int y[3],
+                        uintpixel_t tintColor, const int alpha[3])
+{
+    int left = x[2], top = y[2], level = tint(tintColor, 0xFFFF) & 0x1F;
+    if (swr->blendMode != bm_normal || tint(tintColor, 0xFFFF) != (0x8000 | level * 0x421) ||
+        w * h < 2 || w > SWR_GLOW_MAX_W || h > SWR_GLOW_MAX_H ||
+        sx < 0 || sy < 0 || sx + w > texture->width || sy + h > texture->height ||
+        x[1] != x[0] + 1 || x[2] != x[0] - 1 || y[1] != y[0] + 1 || y[2] != y[0] - 1 ||
+        left < swr->portX || top < swr->portY || x[1] + w > swr->maxX || y[1] + h > swr->maxY) return false;
+
+    // The opaque texels of each row, three bits apart. All of them have to be white.
+    uint32_t rows[SWR_GLOW_MAX_H + 4];
+    int32_t missing = 0;
+    rows[0] = rows[1] = rows[h + 2] = rows[h + 3] = 0;
+    for (int row = 0; row < h; row++) {
+        const uintpixel_t* first = &texture->buffer[(sy + row) * texture->width + sx];
+        uint32_t texels = 0;
+        for (const uintpixel_t* texel = first + w; texel != first;) {
+            int32_t color = (int16_t) *--texel, opaque = color >> 31; // all ones when it is
+            texels = (texels << 3) - (uint32_t) opaque;
+            missing |= ~color & opaque;
+        }
+        rows[row + 2] = texels << 6;
+    }
+    if (missing != 0) return false;
+
+    // The copies too faint to draw.
+    uint32_t seen = 0;
+    int faintest = swrFavorSpeed ? 9 : 4;
+    if (alpha[0] >= faintest) seen |= SWR_GLOW_MIDDLE;
+    if (alpha[1] >= faintest) seen |= SWR_GLOW_SIDES;
+    if (alpha[2] >= faintest) seen |= SWR_GLOW_CORNERS;
+    if (seen == 0) return true;
+
+    const SWGlowTable* table = swrGlowTable(level, alpha);
+    swrDirtyRect(swr, left, top, x[1] + w, y[1] + h);
+    for (int row = 0; row < h + 2; row++) {
+        uint32_t texels = rows[row] | rows[row + 1] << 1 | rows[row + 2] << 2;
+        for (uintpixel_t* dst = &swr->fb[(top + row) * swr->fbPitch + left]; texels != 0; texels >>= 3, dst++) {
+            uint32_t around = texels & seen;
+            if (around == 0) continue;
+            const uint8_t* after = table->after[table->copies[around]].level;
+            uint32_t under = *dst;
+            *dst = (uintpixel_t) (0x8000 | after[(under >> 10) & 0x1F] << 10 | after[(under >> 5) & 0x1F] << 5 | after[under & 0x1F]);
+        }
+    }
+    return true;
+}
+#endif
+
+bool swrDrawGlowingText(SWRenderer* swr, const char* text, const SWGlowingText* glow)
+{
+#ifdef SW_HAS_PREMUL_BLEND
+    const Renderer* renderer = &swr->base;
+    const DataWin* dwin = renderer->dataWin;
+    swrOverlayFlush(swr);
+    // One plain character of a font on a texture page, at its own size and drawn to the right of its place.
+    uint8_t character = (uint8_t) text[0];
+    if (character == 0 || character >= 128 || text[1] != 0 || TextUtils_isNewlineChar(text[0]) ||
+        renderer->drawFont < 0 || (uint32_t) renderer->drawFont >= dwin->font.count) return false;
+    const Font* font = &dwin->font.fonts[renderer->drawFont];
+    const FontGlyph* glyph = font->glyphLUT[character];
+    if (glyph == NULL || font->isSpriteFont || font->tpagIndex < 0 || renderer->drawHalign != 0 || renderer->drawValign != 0 ||
+        font->scaleX != 1.0f || font->scaleY != 1.0f || swr->scaleX != 1.0f || swr->scaleY != 1.0f) return false;
+    const SWTexture* texture = swrTextureForItem(swr, font->tpagIndex);
+    if (texture == NULL) return false;
+
+    // Where the copies land, worked out as swrDrawText and swrDrawSprite do it.
+    int x[3], y[3], alpha[3];
+    for (int i = 0; i < 3; i++) {
+        float dx = (float) glyph->offset + glow->x[i], dy = -(float) font->ascenderOffset + glow->y[i];
+        dx = roundf(dx * 2) / 2;
+        dy = roundf(dy * 2) / 2;
+        swrTransformPosIfNeeded(swr, &dx, &dy);
+        x[i] = swrFloor(dx);
+        y[i] = swrFloor(dy);
+        alpha[i] = swrIntAlpha(glow->alpha[i]);
+    }
+    const TexturePageItem* tpag = &dwin->tpag.items[font->tpagIndex];
+    return swrDrawGlow(swr, texture, tpag->sourceX + glyph->sourceX - texture->originX, tpag->sourceY + glyph->sourceY - texture->originY,
+                       glyph->sourceWidth, glyph->sourceHeight, x, y, swrConvertPixel(renderer->drawColor), alpha);
+#else
+    (void) swr; (void) text; (void) glow;
+    return false;
+#endif
 }
 
 #ifdef SW_ENABLE_DEBUG_FONT

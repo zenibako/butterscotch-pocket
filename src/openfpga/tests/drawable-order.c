@@ -190,21 +190,24 @@ static void guardCasesAndCaller(DrawableFixture *f) {
     tile.tileDepth = 100;
     f->room.tiles = &tile;
     f->room.tileCount = 1;
-    /* The general builder sorts with sortDrawables, which stamps the ranks it
-     * leaves; qsort is only its fallback when its buffers can't grow. */
+    /* The builder for rooms with tiles stamps the ranks it leaves, and never
+     * needs qsort. */
     uint32_t stampBefore = drawRankStamp;
     rebuildDrawableCacheIfDirty(&f->runner);
     require(drawRankStamp != stampBefore && qsortCalls == 0);
     require(arrlen(f->runner.cachedDrawables) == 9);
-    require(f->runner.cachedDrawables[0].type == DRAWABLE_TILE);
-    require(f->runner.cachedDrawables[0].tileIndex == 0);
+    require(f->runner.cachedDrawables[0].type == DRAWABLE_TILES);
+    require(f->runner.cachedDrawables[0].tiles.first == 0);
+    require(f->runner.cachedDrawables[0].tiles.count == 1);
     require(f->runner.cachedDrawables[0].depth == 100);
 
     resetFixture(f, 8);
     f->data.detectedFormat.major = 2;
     stampBefore = drawRankStamp;
     rebuildDrawableCacheIfDirty(&f->runner);
-    /* GMS2 stays with its layer-aware general builder. */
+    /* GMS2 stays with its layer-aware general builder. It sorts with
+     * sortDrawables, which stamps ranks too; qsort is only its fallback when
+     * its buffers can't grow. */
     require(drawRankStamp != stampBefore && qsortCalls == 0);
     checkOrder(&f->runner);
 }

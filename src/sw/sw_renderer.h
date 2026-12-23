@@ -66,6 +66,33 @@ bool SWRenderer_filledEllipseOutside(Renderer* renderer, float cx, float cy, flo
 /* Renderer_drawCircle(renderer, cx, cy, radius, false) less the settling of held layers, for a caller that knows a
  * draw since the last thing held has settled them already. False, having drawn nothing, for any renderer but this. */
 bool SWRenderer_drawFilledCircleSettled(Renderer* renderer, float cx, float cy, float radius);
+/* Hotland's lava (obj_true_lavawaver): a picture cut into bands of rows, each shifted sideways by itself, copied
+ * across and down, and one translucent fill of the whole view over all of it. The game makes 640 draw_sprite_part
+ * calls and a rectangle of that. Here the picture is darkened first and each pixel is written once. */
+typedef struct {
+    int32_t tpagIndex;
+    int bands, bandRows;                    // the picture's rows, all of them, from the top
+    const float* x;                         // where each band's first copy goes, as the game gives it to draw_sprite_part
+    float y;                                // the same for the first band; each next one is bandRows further down
+    int across, down;                       // copies, a picture's width and height apart
+    float alpha;                            // the parts'
+    float fillX1, fillY1, fillX2, fillY2;   // the rectangle, as given to drawRectangle
+    uint32_t fillColor;
+    float fillAlpha;
+} SWWavedPicture;
+/* Returns false, having drawn nothing, when those draws might come out differently: the caller then makes them. */
+bool SWRenderer_drawWavedPicture(Renderer* renderer, const SWWavedPicture* picture);
+/* Deltarune's glowing writer (special 2): a character nine times over itself, in the middle, then a pixel to each side,
+ * then a pixel off both ways, each lot with an alpha of its own. Here every pixel is read and written once. */
+typedef struct {
+    float x[3], y[3]; // the middle copy's place, then a pixel further and a pixel back, as the game gives them to draw_text
+    float alpha[3];   // that of the middle copy, of the four at its sides and of the four at its corners
+} SWGlowingText;
+/* Takes the text as drawText does. Returns false, having drawn nothing, when those draws might come out differently: the
+ * caller then makes them. */
+bool SWRenderer_drawGlowingText(Renderer* renderer, const char* text, const SWGlowingText* glow);
+/* Whether that ever draws with this renderer, for a caller to ask before it works the alphas out. */
+bool SWRenderer_drawsGlowingText(const Renderer* renderer);
 // The renderer clears a platform display buffer only where it drew since that
 // buffer's last clear. A platform that writes into one of those buffers itself
 // (an overlay, a menu, a copy) calls this, so the next clear is a whole one.

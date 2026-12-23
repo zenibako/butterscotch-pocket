@@ -81,6 +81,29 @@ static const OfBenchSection g_bridgeSections[] = {
     { "walking into the town", 958, "town", "room_tundra_town", NULL, NULL },
 };
 
+/* The busiest rooms of Hotland and Waterfall by interpreted work (--bench-hotland): from the intro the
+ * run jumps to room 148 (room_fire7: the lava's scr_true_lavawaver, obj_true_antiwaver and
+ * ossafe_fill_rectangle, 30000 operations a frame), turns random encounters off, stands; jumps to
+ * room 144 (room_fire5, the conveyors' obj_conveyor_parent); then to room 97 (room_water12,
+ * obj_brightwaterfall and the glow particles), standing in each. Standing is enough: those draw and
+ * step every frame whether the player moves or not. Section ends count drawn frames: 59, 258 and
+ * 457 are the three rooms' first pictures (script frames 61, 261 and 461). */
+static const char g_hotlandScript[] = "";
+
+static const OfJump g_hotlandJumps[] = {
+    { 60, 148, NULL, NULL },
+    { 70, -1, "encounter=-100000", NULL },
+    { 260, 144, NULL, NULL },
+    { 460, 97, NULL, NULL },
+};
+
+static const OfBenchSection g_hotlandSections[] = {
+    { "boot and intro", 58, "boot", NULL, NULL, NULL },
+    { "room 148 lava (fire7)", 257, "lava", "room_fire7", NULL, NULL },
+    { "room 144 conveyors (fire5)", 456, "conv", "room_fire5", NULL, NULL },
+    { "room 97 glow (water12)", 655, "glow", "room_water12", NULL, NULL },
+};
+
 /* Key presses that walk from boot to the first battle; see runInputScript()
  * in of_platform.c for the syntax. Frame numbers assume a fresh save state. */
 static const char g_script[] =

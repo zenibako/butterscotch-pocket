@@ -241,6 +241,7 @@ static void swrBoxSampleSpan(const uint16_t* bounds, int row0, int row1, int sx,
 // (see SWTexture.spans): row y's runs are runs[rows[y]] up to runs[rows[y + 1]],
 // each start << 16 | end. One whose texels are mostly such runs is not worth
 // keeping (worth false): its draws copy whole rows as before.
+#define SWR_RUN_LENGTH 8 // how long the runs of all opaque texels have to be, on average (see swrOpaqueRuns)
 typedef struct SWColorSpans {
     uint32_t serial;    // one for each made, never 0 (see SWBaseKey)
     uintpixel_t color;
@@ -249,10 +250,8 @@ typedef struct SWColorSpans {
     uint32_t rows[1]; // height + 1 of them (not a flexible member: old compilers lack those)
 } SWColorSpans;
 
-MAYBE_UNUSED static const SWColorSpans* swrColorSpans(SWColorSpans** slot, const uintpixel_t* buffer, int width, int height, uintpixel_t color)
+static SWColorSpans* swrMakeSpans(const uintpixel_t* buffer, int width, int height, uintpixel_t color, bool all)
 {
-    SWColorSpans* spans = *slot;
-    if (spans != NULL) return spans->color == color && spans->worth ? spans : NULL;
     size_t count = 0, covered = 0;
     for (int y = 0; y < height; y++) {
         const uintpixel_t* row = &buffer[(size_t) y * width];
@@ -265,17 +264,16 @@ MAYBE_UNUSED static const SWColorSpans* swrColorSpans(SWColorSpans** slot, const
         }
     }
     size_t header = sizeof(SWColorSpans) + ((size_t) height + 1) * sizeof(uint32_t);
-    // Worth it while what is left to copy is at most half the texture.
-    bool worth = covered * 2 <= (size_t) width * height;
-    spans = (SWColorSpans*) malloc(header + (worth ? count : 0) * sizeof(uint32_t));
+    // Worth it while what is left to copy is at most half the texture; all of its opaque texels, while the runs are long.
+    bool worth = all ? covered >= count * SWR_RUN_LENGTH : covered * 2 <= (size_t) width * height;
+    SWColorSpans* spans = (SWColorSpans*) malloc(header + (worth ? count : 0) * sizeof(uint32_t));
     if (spans == NULL) return NULL;
     static uint32_t serials;
     spans->serial = ++serials != 0 ? serials : ++serials;
     spans->color = color;
     spans->worth = worth;
     spans->runs = (uint32_t*) ((uint8_t*) spans + header);
-    *slot = spans;
-    if (!worth) return NULL;
+    if (!worth) return spans;
     uint32_t n = 0;
     for (int ry = 0; ry < height; ry++) {
         const uintpixel_t* row = &buffer[(size_t) ry * width];
@@ -292,10 +290,84 @@ MAYBE_UNUSED static const SWColorSpans* swrColorSpans(SWColorSpans** slot, const
     return spans;
 }
 
+MAYBE_UNUSED static const SWColorSpans* swrColorSpans(SWColorSpans** slot, const uintpixel_t* buffer, int width, int height, uintpixel_t color)
+{
+    if (*slot == NULL) *slot = swrMakeSpans(buffer, width, height, color, false);
+    return *slot != NULL && (*slot)->color == color && (*slot)->worth ? *slot : NULL;
+}
+
+// All runs of opaque texels of an immutable texture, or NULL. Finding them costs about as much as a draw that looks at
+// every texel, so that waits for the second draw that would use them.
+MAYBE_UNUSED static const SWColorSpans* swrOpaqueRuns(SWTexture* texture)
+{
+    if (texture->runs == NULL) {
+        if (!texture->immutable) return NULL;
+        if (!texture->runsWanted) { texture->runsWanted = true; return NULL; }
+        texture->runs = swrMakeSpans(texture->buffer, texture->width, texture->height, 0, true);
+    }
+    return texture->runs != NULL && texture->runs->worth ? texture->runs : NULL;
+}
+
 FORCE_INLINE void swrCopyPixels(uintpixel_t* dst, const uintpixel_t* src, int count)
 {
     if (count < 8) { for (int i = 0; i < count; i++) dst[i] = src[i]; }
     else memcpy(dst, src, (size_t) count * sizeof(uintpixel_t));
+}
+
+// The same with the last of them first.
+FORCE_INLINE void swrCopyMirrored(uintpixel_t* dst, const uintpixel_t* src, int count)
+{
+    const uintpixel_t* last = src + count;
+    for (; count >= 4; count -= 4, dst += 4) {
+        last -= 4;
+        uintpixel_t a = last[3], b = last[2], c = last[1], d = last[0];
+        dst[0] = a; dst[1] = b; dst[2] = c; dst[3] = d;
+    }
+    while (count-- > 0) *dst++ = *--last;
+}
+
+// An immutable texture's texels in a tint, for draws by its runs. Only one tint is kept, and no other takes its place in a
+// frame that has asked for it: what is returned stays good for that long. NULL for the other tint then, and for one that no
+// earlier frame has asked for: going through all texels costs as much as a draw that tints what it needs.
+MAYBE_UNUSED static const uintpixel_t* swrTintedTexels(const SWRenderer* swr, SWTexture* texture, uintpixel_t tintColor)
+{
+    if (!texture->immutable) return NULL;
+    bool asked = texture->tintedFrame == swr->frameCounter;
+    if (texture->tintedAs != tintColor) {
+        if (asked) return NULL;
+        free(texture->tinted);
+        texture->tinted = NULL;
+        texture->tintedAs = tintColor;
+    } else if (texture->tinted == NULL && !asked) {
+        size_t count = (size_t) texture->width * texture->height;
+        uintpixel_t last = 0, color = 0;
+        texture->tinted = (uintpixel_t*) malloc(count * sizeof(uintpixel_t));
+        for (size_t i = 0; texture->tinted != NULL && i < count; i++) {
+            uintpixel_t texel = texture->buffer[i];
+            if (texel != last) {
+                last = texel;
+                color = swrIsOpaque(texel) ? tint(tintColor, texel) : 0;
+            }
+            texture->tinted[i] = color;
+        }
+    }
+    texture->tintedFrame = swr->frameCounter;
+    return texture->tinted;
+}
+
+// A row's runs from `run` to `end`, as far as they are in columns [from, to) of the texture, whose row this is. The
+// target starts at column `from`, or mirrored at the last.
+FORCE_INLINE void swrCopyRuns(uintpixel_t* dst, const uintpixel_t* row, const uint32_t* run, const uint32_t* end, int from, int to, bool mirrored)
+{
+    for (; run < end; run++) {
+        int a = (int) (*run >> 16), b = (int) (*run & 0xFFFF);
+        if (b <= from) continue;
+        if (a >= to) break;
+        if (a < from) a = from;
+        if (b > to) b = to;
+        if (mirrored) swrCopyMirrored(&dst[to - b], &row[a], b - a);
+        else swrCopyPixels(&dst[a - from], &row[a], b - a);
+    }
 }
 
 #ifdef SW_HAS_PREMUL_BLEND
@@ -415,8 +487,10 @@ void swrFreeBoxRows(SWTexture* texture)
 // tiles it marks itself still hold the colour wherever it left out.
 // Tiles in `keep` already hold what the draw writes there (see SWBaseKey) and
 // are left alone. What is written is marked in `marks` (rows or baseRows).
+// `opaque` to `opaqueEnd` are the row's runs of all opaque texels for the tiles in between, or NULL.
 MAYBE_UNUSED static void swrCopyOntoClean(uint32_t* marks, uint32_t clean, uint32_t keep, uintpixel_t* dstline, const uintpixel_t* srcline,
-                             const uint32_t* run, const uint32_t* runEnd, int sx, int dx, int dy, int from, int to, bool solid)
+                             const uint32_t* run, const uint32_t* runEnd, const uint32_t* opaque, const uint32_t* opaqueEnd,
+                             int sx, int dx, int dy, int from, int to, bool solid)
 {
     uint32_t wrote = 0;
     for (int x = from; x < to; ) {
@@ -427,9 +501,17 @@ MAYBE_UNUSED static void swrCopyOntoClean(uint32_t* marks, uint32_t clean, uint3
         if (keep & bit) {
             // Holds it already.
         } else if (!(clean & bit)) {
-            // Something else may be under this stretch: it all goes over.
+            // Something else may be under this stretch, and under the tiles after it that are not clean either: it all goes over.
+            while (end < to && !((clean | keep) & bit << 1)) {
+                wrote |= bit;
+                bit <<= 1;
+                end = swrMin(end + (1 << SWR_DIRTY_TILE_W_SHIFT), to);
+            }
             if (solid) {
                 memcpy(&dstline[x], &srcline[x], (size_t) (end - x) * sizeof(uintpixel_t));
+            } else if (opaque != NULL) {
+                while (opaque < opaqueEnd && (int) (*opaque & 0xFFFF) - sx <= x) opaque++;
+                swrCopyRuns(&dstline[x], srcline - sx, opaque, opaqueEnd, sx + x, sx + end, false);
             } else {
                 for (int i = x; i < end; i++) {
                     uintpixel_t pixel = srcline[i];
@@ -488,12 +570,27 @@ MAYBE_UNUSED static uint32_t swrCopyBackdropRuns(uintpixel_t* dst, const uintpix
 // multiplies per pixel. They hold exactly swrBlendPremultiplied's values and
 // are kept for as long as the colour and alpha stay the same: a fade or a
 // darkened screen fills hundreds of rows with them.
+// Making them costs as much as blending some 700 pixels directly, so that is
+// what happens until a colour and alpha have covered a few times as many: small
+// fills that each have an alpha of their own (the 144 shadows over Hotland's
+// lava) never make any.
+#define SWR_SOLID_TABLE_PIXELS 4096
 static uint16_t swrSolidLow[1024], swrSolidHigh[32];
 static uint32_t swrSolidKey[3] = { ~0u, ~0u, ~0u };
+static size_t swrSolidPixels; // blended with swrSolidKey so far; the tables are its once this reaches SWR_SOLID_TABLE_PIXELS
 
 static void swrBlendSolidRowTable(uintpixel_t* line, size_t count, uint32_t srcRedBlue, uint32_t srcGreen, uint32_t dstalpha)
 {
     if (swrSolidKey[0] != srcRedBlue || swrSolidKey[1] != srcGreen || swrSolidKey[2] != dstalpha) {
+        swrSolidKey[0] = srcRedBlue; swrSolidKey[1] = srcGreen; swrSolidKey[2] = dstalpha;
+        swrSolidPixels = 0;
+    }
+    if (swrSolidPixels < SWR_SOLID_TABLE_PIXELS) {
+        swrSolidPixels += count;
+        if (swrSolidPixels < SWR_SOLID_TABLE_PIXELS) {
+            swrBlendSolidRow(line, count, srcRedBlue, srcGreen, dstalpha);
+            return;
+        }
         uint32_t srcRed = srcRedBlue >> 16, srcBlue = srcRedBlue & 0xffffu;
         uint16_t blues[32], greens[32];
         for (uint32_t c = 0; c < 32; c++) {
@@ -504,7 +601,6 @@ static void swrBlendSolidRowTable(uintpixel_t* line, size_t count, uint32_t srcR
         for (uint32_t g = 0; g < 32; g++)
             for (uint32_t b = 0; b < 32; b++)
                 swrSolidLow[(g << 5) | b] = (uint16_t) (greens[g] | blues[b]);
-        swrSolidKey[0] = srcRedBlue; swrSolidKey[1] = srcGreen; swrSolidKey[2] = dstalpha;
     }
     const uint16_t* low = swrSolidLow;
     const uint16_t* high = swrSolidHigh;
@@ -564,6 +660,13 @@ static void swrDrawHLineInt(Renderer* renderer, int dx, int dy, int dw, uintpixe
     if (color == color2)
     {
         uintpixel_t *line = &swr->fb[dy * swr->fbPitch + dx];
+#if PIXEL_SIZE == 32 || PIXEL_SIZE == 16
+        if (blendmode == bm_normal && alpha > 253) // alphaBlend would store the colour itself at every pixel
+        {
+            swrFillPixels(line, (size_t) dw, color);
+            return;
+        }
+#endif
 #ifdef SW_HAS_PREMUL_BLEND
         if (blendmode == bm_normal && swrIsPartialAlpha(alpha))
         {
@@ -1069,6 +1172,17 @@ static void swrDrawSpriteInternal(
 
 #ifdef SW_HAS_PREMUL_BLEND
 #define SW_MIRROR_MIN_PIXELS 4096
+#define SWR_MIRROR_MAX_W 320 // columns of a quarter; a multiple of 16
+
+// How a layer is copied by its texture's runs of opaque texels. Between them the stretches have all its columns, and each
+// takes the texture's from `column` on.
+typedef struct { int16_t from, to, column; } SWPipeStretch;
+enum { SWR_PIPE_STRETCHES = 12 };
+typedef struct {
+    const SWColorSpans* texture;
+    int stretches;
+    SWPipeStretch stretch[SWR_PIPE_STRETCHES];
+} SWPipeRuns;
 
 typedef struct SWPipeLayer {
     const uintpixel_t* pixels;
@@ -1079,6 +1193,7 @@ typedef struct SWPipeLayer {
     uintpixel_t tint;
     int alpha;
     bool flipX, box;
+    const SWPipeRuns* runs; // NULL unless it is copied by them (swrPipeLayerByRuns); `pixels` then are in its tint already
 } SWPipeLayer;
 
 static const uint16_t* swrPipeSolidBounds(SWTexture* texture);
@@ -1107,105 +1222,243 @@ static void swrMirrorFillRows(SWRenderer* swr, int x, int y, int w, int h, uintp
         swrDrawHLineInt((Renderer*) swr, x, y + row, w, color, color, alpha);
 }
 
-// Works a whole stack out for the unflipped quarter in one pass and writes
-// each pixel to all four quarters. Layer by layer it does the arithmetic the
-// ordinary draws would have done. What lies under the stack is either one
-// known colour, so the buffer is not read at all, or (readUnder) the same in
-// all four quarters and read from the unflipped one. `step` is 1, or 2 to work
-// out every second pixel each way and repeat it (swrFavorSpeed).
+// One layer of a mirrored stack while swrMirrorCompose works the stack out.
+typedef struct {
+    const uintpixel_t* source;  // the first texel the quarter shows, NULL for a solid fill
+    int texWidth, ystep;
+    uintpixel_t tintColor;
+    uint32_t alpha;
+    int sourceRow;              // the source row whose texels are in the blocks, counted from `source`; -1 for none
+    bool opaque;                // whether all of those are
+    const uint16_t* columns;    // how many bytes from the start of the row to the texel that each column shows
+} SWMirrorPass;
+
+FORCE_INLINE uintpixel_t swrMirrorTexel(const uintpixel_t* row, uint32_t offset)
+{
+    return *(const uintpixel_t*) ((const char*) row + offset);
+}
+
+// Rows are worked out in blocks of eight columns. For each two of them there are three words, their reds, their greens
+// and their blues, one pixel's in each half of a word. A block starts with those twelve words for what is under the
+// layers, and goes on with thirteen for each layer: 256 less its opacity, and the twelve times its opacity.
+enum { SWR_MIRROR_UNDER = 12, SWR_MIRROR_LAYER = 13 };
+#define SWR_MIRROR_LANES 0x001F001Fu
+
+#ifdef IS_BIG_ENDIAN
+#define SWR_FIRST_SHIFT 16 // of the first of the two pixels in a word
+#else
+#define SWR_FIRST_SHIFT 0
+#endif
+FORCE_INLINE uint32_t swrPixelPair(uintpixel_t first, uintpixel_t second)
+{
+    return (uint32_t) first << SWR_FIRST_SHIFT | (uint32_t) second << (16 - SWR_FIRST_SHIFT);
+}
+
+// The three words for two pixels, times the opacity. With `under` (three such words, times 256 less the opacity) they
+// are blended over that.
+FORCE_INLINE void swrMirrorSplit(uint32_t* words, uint32_t pair, uint32_t alpha, const uint32_t* under)
+{
+    uint32_t red = ((pair >> 10) & SWR_MIRROR_LANES) * alpha;
+    uint32_t green = ((pair >> 5) & SWR_MIRROR_LANES) * alpha;
+    uint32_t blue = (pair & SWR_MIRROR_LANES) * alpha;
+    words[0] = under == NULL ? red : ((red + under[0]) >> 8) & SWR_MIRROR_LANES;
+    words[1] = under == NULL ? green : ((green + under[1]) >> 8) & SWR_MIRROR_LANES;
+    words[2] = under == NULL ? blue : ((blue + under[2]) >> 8) & SWR_MIRROR_LANES;
+}
+
+// Splits up the texels of a source row that the columns show, to `words` in the first block and `stride` words on in
+// each next. Returns false if any of them is see-through.
+FORCE_INLINE bool swrMirrorSample(uint32_t* words, int blocks, int stride, const uintpixel_t* row, const uint16_t* columns,
+                                  uint32_t alpha, const uint32_t* under)
+{
+    uint32_t opaque = 0x80008000u;
+    for (; blocks > 0; blocks--, words += stride, columns += 8) {
+        uint32_t pair0 = swrPixelPair(swrMirrorTexel(row, columns[0]), swrMirrorTexel(row, columns[1]));
+        uint32_t pair1 = swrPixelPair(swrMirrorTexel(row, columns[2]), swrMirrorTexel(row, columns[3]));
+        uint32_t pair2 = swrPixelPair(swrMirrorTexel(row, columns[4]), swrMirrorTexel(row, columns[5]));
+        uint32_t pair3 = swrPixelPair(swrMirrorTexel(row, columns[6]), swrMirrorTexel(row, columns[7]));
+        opaque &= pair0 & pair1 & pair2 & pair3;
+        swrMirrorSplit(words, pair0, alpha, under);
+        swrMirrorSplit(words + 3, pair1, alpha, under);
+        swrMirrorSplit(words + 6, pair2, alpha, under);
+        swrMirrorSplit(words + 9, pair3, alpha, under);
+    }
+    return opaque == 0x80008000u;
+}
+static NOINLINE bool swrMirrorSampleLayer(uint32_t* words, int blocks, int stride, const uintpixel_t* row, const uint16_t* columns,
+                                          uint32_t alpha)
+{
+    return swrMirrorSample(words, blocks, stride, row, columns, alpha, NULL);
+}
+static NOINLINE bool swrMirrorSampleOver(uint32_t* words, int blocks, int stride, const uintpixel_t* row, const uint16_t* columns,
+                                         uint32_t alpha, const uint32_t* under)
+{
+    const uint32_t over[3] = { under[0], under[1], under[2] };
+    return swrMirrorSample(words, blocks, stride, row, columns, alpha, over);
+}
+
+// Stores a pair of pixels `i` pairs from the middle of a row, and its mirror image as far from it on the other side.
+FORCE_INLINE void swrMirrorStore(uint32_t* middle, int i, uint32_t pair)
+{
+    middle[i] = pair;
+    middle[-1 - i] = pair << 16 | pair >> 16;
+}
+
+// Takes each block through all of its layers, so that nothing in between goes to memory. The arithmetic is
+// swrBlendPremultiplied's; a channel times an opacity has 13 bits, so the two pixels in a word stay apart.
+static NOINLINE void swrMirrorBlend(uint32_t* middle, const uint32_t* block, int blocks, int layers)
+{
+    const uint32_t lanes = SWR_MIRROR_LANES;
+    for (int i = 0; i < 4 * blocks; i += 4) {
+        uint32_t r0 = block[0], g0 = block[1], b0 = block[2], r1 = block[3], g1 = block[4], b1 = block[5];
+        uint32_t r2 = block[6], g2 = block[7], b2 = block[8], r3 = block[9], g3 = block[10], b3 = block[11];
+        block += SWR_MIRROR_UNDER;
+        for (const uint32_t* end = block + layers * SWR_MIRROR_LAYER; block != end; block += SWR_MIRROR_LAYER) {
+            uint32_t keep = block[0];
+            r0 = ((r0 * keep + block[1]) >> 8) & lanes;
+            g0 = ((g0 * keep + block[2]) >> 8) & lanes;
+            b0 = ((b0 * keep + block[3]) >> 8) & lanes;
+            r1 = ((r1 * keep + block[4]) >> 8) & lanes;
+            g1 = ((g1 * keep + block[5]) >> 8) & lanes;
+            b1 = ((b1 * keep + block[6]) >> 8) & lanes;
+            r2 = ((r2 * keep + block[7]) >> 8) & lanes;
+            g2 = ((g2 * keep + block[8]) >> 8) & lanes;
+            b2 = ((b2 * keep + block[9]) >> 8) & lanes;
+            r3 = ((r3 * keep + block[10]) >> 8) & lanes;
+            g3 = ((g3 * keep + block[11]) >> 8) & lanes;
+            b3 = ((b3 * keep + block[12]) >> 8) & lanes;
+        }
+        swrMirrorStore(middle, i, 0x80008000u | r0 << 10 | g0 << 5 | b0);
+        swrMirrorStore(middle, i + 1, 0x80008000u | r1 << 10 | g1 << 5 | b1);
+        swrMirrorStore(middle, i + 2, 0x80008000u | r2 << 10 | g2 << 5 | b2);
+        swrMirrorStore(middle, i + 3, 0x80008000u | r3 << 10 | g3 << 5 | b3);
+    }
+}
+
+// One pixel through the stack, for a row in which some layer has a see-through texel.
+static uintpixel_t swrMirrorBlendPixel(uintpixel_t color, const SWMirrorPass* passes, int layers, int column)
+{
+    for (const SWMirrorPass* pass = passes; pass != passes + layers; pass++) {
+        uintpixel_t pixel = pass->tintColor;
+        if (pass->source != NULL) {
+            pixel = swrMirrorTexel(pass->source + pass->sourceRow * pass->texWidth, pass->columns[column]);
+            if (!swrIsOpaque(pixel)) continue;
+            pixel = tint(pass->tintColor, pixel);
+        }
+        color = swrBlendPremultiplied(color, swrSpreadRedBlue(pixel) * pass->alpha, swrGreen(pixel) * pass->alpha, 256 - pass->alpha);
+    }
+    return color;
+}
+
+// Works a whole stack out for the unflipped quarter, row by row, and copies each row to all four quarters. What lies
+// under the stack is either one known colour, so the buffer is not read at all, or (readUnder) the same in all four
+// quarters and read from the unflipped one. `step` is 1, or 2 to work out every second pixel each way and repeat it
+// (swrFavorSpeed).
 static void swrMirrorCompose(SWRenderer* swr, int layers, int step, bool readUnder)
 {
-    typedef struct {
-        const uintpixel_t* buffer;
-        const uintpixel_t* srcline;
-        int texWidth, sx, sy, xstep, ystep;
-        uintpixel_t tintColor;
-        uint32_t alpha, dstalpha, srcRedBlue, srcGreen, lastPixel;
-        bool solid;
-    } Active;
-    Active active[SW_MIRROR_MAX_LAYERS];
-    int count = 0;
+    static uint32_t blockWords[SWR_MIRROR_MAX_W / 8 * (SWR_MIRROR_UNDER + SW_MIRROR_MAX_LAYERS * SWR_MIRROR_LAYER)];
+    static uint32_t line[SWR_MIRROR_MAX_W];       // a row of both halves together
+    static uintpixel_t tinted[SWR_MIRROR_MAX_W];  // a source row
+    static uint16_t layerColumns[SW_MIRROR_MAX_LAYERS][SWR_MIRROR_MAX_W], underColumns[SWR_MIRROR_MAX_W];
+    const int fp_prec = 14, pixelBytes = (int) sizeof(uintpixel_t);
+    int cx = swr->mirrorCx, cy = swr->mirrorCy, w = swr->mirrorW, h = swr->mirrorH;
+    int columns = (w + step - 1) / step, blocks = (columns + 7) / 8; // the last block is filled up with the last column
+    uint32_t* middle = line + SWR_MIRROR_MAX_W / 2;
+    // Over one colour, the lowest layer (always a picture: a fill only joins a stack) is blended when it is sampled, and
+    // takes the place of what is under the others.
+    int first = readUnder ? 0 : 1, stride = SWR_MIRROR_UNDER + (layers - first) * SWR_MIRROR_LAYER;
     
+    SWMirrorPass passes[SW_MIRROR_MAX_LAYERS];
     for (int layer = 0; layer < layers; layer++)
     {
         const SWMirrorLayer* held = &swr->mirrorStack[layer];
         const SWSpriteCall* call = &held->calls[0];
-        Active* a = &active[count];
-        a->solid = held->solid;
-        a->alpha = (uint32_t) call->alpha;
-        a->dstalpha = 256 - a->alpha;
-        a->tintColor = call->tintColor;
-        if (held->solid) {
-            a->srcRedBlue = swrSpreadRedBlue(call->tintColor) * a->alpha;
-            a->srcGreen = swrGreen(call->tintColor) * a->alpha;
-        } else {
-            if (call->alpha < swrMirrorFaintAlpha) continue;
-            a->buffer = call->texture->buffer;
-            a->texWidth = call->texture->width;
-            a->sx = held->sx; a->sy = held->sy;
-            a->xstep = held->xstep; a->ystep = held->ystep;
-            a->lastPixel = 0xFFFFFFFF;
-            a->srcRedBlue = a->srcGreen = 0;
+        SWMirrorPass* pass = &passes[layer];
+        memset(pass, 0, sizeof(*pass));
+        pass->tintColor = call->tintColor;
+        pass->alpha = (uint32_t) call->alpha;
+        pass->opaque = true;
+        pass->sourceRow = -1;
+        if (!held->solid) {
+            pass->source = &call->texture->buffer[held->sy * call->texture->width + held->sx];
+            pass->texWidth = call->texture->width;
+            pass->ystep = held->ystep;
+            pass->columns = layerColumns[layer];
+            for (int i = 0; i < 8 * blocks; i++)
+                layerColumns[layer][i] = (uint16_t) (((int32_t) (swrMin(i, columns - 1) * step * held->xstep) >> fp_prec) * pixelBytes);
         }
-        count++;
+        if (layer < first) continue;
+        uint32_t* words = blockWords + SWR_MIRROR_UNDER + (layer - first) * SWR_MIRROR_LAYER;
+        for (int block = 0; block < blocks; block++, words += stride) {
+            words[0] = 256 - pass->alpha;
+            for (int pair = 0; held->solid && pair < 4; pair++)
+                swrMirrorSplit(words + 1 + 3 * pair, swrPixelPair(pass->tintColor, pass->tintColor), pass->alpha, NULL);
+        }
     }
-    
-    const int fp_prec = 14;
-    int cx = swr->mirrorCx, cy = swr->mirrorCy, w = swr->mirrorW, h = swr->mirrorH;
-    uintpixel_t under = swr->mirrorUnder;
-    swrDirtyRect(swr, cx - w - 1, cy - h - 1, cx + w + 1, cy + h + 1); // mirrored both ways; a step of 2 can reach one past
+    uint32_t under[3];
+    swrMirrorSplit(under, swrPixelPair(swr->mirrorUnder, swr->mirrorUnder), 256 - passes[0].alpha, NULL);
+    for (int i = 0; i < 8 * blocks; i++) underColumns[i] = (uint16_t) (swrMin(i, columns - 1) * step * pixelBytes);
+    swrDirtyRect(swr, cx - w, cy - h, cx + w, cy + h);
     
     for (int y = 0; y < h; y += step)
     {
-        for (int i = 0; i < count; i++) {
-            Active* a = &active[i];
-            if (!a->solid)
-                a->srcline = &a->buffer[(a->sy + (int) (((int32_t) y * a->ystep) >> fp_prec)) * a->texWidth + a->sx];
-        }
-        uintpixel_t* below = &swr->fb[(cy + y) * swr->fbPitch + cx];
-        uintpixel_t* above = &swr->fb[(cy - 1 - y) * swr->fbPitch + cx];
-        bool second = step == 2 && y + 1 < h;
-        uintpixel_t* below2 = below + swr->fbPitch;
-        uintpixel_t* above2 = above - swr->fbPitch;
-        
-        for (int x = 0; x < w; x += step)
+        const uintpixel_t* below = &swr->fb[(cy + y) * swr->fbPitch + cx];
+        bool changed = readUnder, opaque = true;
+        if (readUnder) swrMirrorSampleLayer(blockWords, blocks, stride, below, underColumns, 1);
+        for (int layer = 0; layer < layers; layer++)
         {
-            uintpixel_t color = readUnder ? below[x] : under;
-            for (int i = 0; i < count; i++)
+            SWMirrorPass* pass = &passes[layer];
+            if (pass->source == NULL) continue;
+            int sourceRow = (int) (((int32_t) y * pass->ystep) >> fp_prec);
+            if (sourceRow != pass->sourceRow)
             {
-                Active* a = &active[i];
-                if (!a->solid) {
-                    uintpixel_t pixel = a->srcline[(int) (((int32_t) x * a->xstep) >> fp_prec)];
-                    if (!swrIsOpaque(pixel)) continue;
-                    if (pixel != a->lastPixel) {
-                        uintpixel_t tinted = tint(a->tintColor, pixel);
-                        a->srcRedBlue = swrSpreadRedBlue(tinted) * a->alpha;
-                        a->srcGreen = swrGreen(tinted) * a->alpha;
-                        a->lastPixel = pixel;
-                    }
+                const uintpixel_t* texels = pass->source + sourceRow * pass->texWidth;
+                if ((pass->tintColor & 0x7FFF) != 0x7FFF) {
+                    for (int i = pass->columns[columns - 1] / pixelBytes; i >= 0; i--) tinted[i] = tint(pass->tintColor, texels[i]);
+                    texels = tinted;
                 }
-                color = swrBlendPremultiplied(color, a->srcRedBlue, a->srcGreen, a->dstalpha);
+                if (layer < first)
+                    pass->opaque = swrMirrorSampleOver(blockWords, blocks, stride, texels, pass->columns, pass->alpha, under);
+                else
+                    pass->opaque = swrMirrorSampleLayer(blockWords + SWR_MIRROR_UNDER + (layer - first) * SWR_MIRROR_LAYER + 1, blocks, stride,
+                                                        texels, pass->columns, pass->alpha);
+                pass->sourceRow = sourceRow;
+                changed = true;
             }
-            
-            below[x] = color; below[-1 - x] = color;
-            above[x] = color; above[-1 - x] = color;
-            if (step == 2) {
-                bool wide = x + 1 < w;
-                if (wide) {
-                    below[x + 1] = color; below[-2 - x] = color;
-                    above[x + 1] = color; above[-2 - x] = color;
-                }
-                if (second) {
-                    below2[x] = color; below2[-1 - x] = color;
-                    above2[x] = color; above2[-1 - x] = color;
-                    if (wide) {
-                        below2[x + 1] = color; below2[-2 - x] = color;
-                        above2[x + 1] = color; above2[-2 - x] = color;
-                    }
-                }
+            opaque = opaque && pass->opaque;
+        }
+        if (changed) // else it is the row above again
+        {
+            if (opaque)
+                swrMirrorBlend(middle, blockWords, blocks, layers - first);
+            else for (int i = 0; i < 4 * blocks; i++) {
+                int left = swrMin(2 * i, columns - 1), right = swrMin(2 * i + 1, columns - 1);
+                uintpixel_t leftColor = swrMirrorBlendPixel(readUnder ? below[left * step] : swr->mirrorUnder, passes, layers, left);
+                uintpixel_t rightColor = swrMirrorBlendPixel(readUnder ? below[right * step] : swr->mirrorUnder, passes, layers, right);
+                swrMirrorStore(middle, i, swrPixelPair(leftColor, rightColor));
             }
+            for (int i = 4 * blocks - 1; i >= 0 && step == 2; i--) { // each column twice, from the far end so that none is lost
+                uint32_t pair = middle[i];
+                swrMirrorStore(middle, 2 * i, ((pair >> SWR_FIRST_SHIFT) & 0xFFFF) * 0x10001u);
+                swrMirrorStore(middle, 2 * i + 1, ((pair >> (16 - SWR_FIRST_SHIFT)) & 0xFFFF) * 0x10001u);
+            }
+        }
+        for (int row = y; row < y + step && row < h; row++) {
+            memcpy(&swr->fb[(cy + row) * swr->fbPitch + cx - w], (uintpixel_t*) middle - w, (size_t) (2 * w * pixelBytes));
+            memcpy(&swr->fb[(cy - 1 - row) * swr->fbPitch + cx - w], (uintpixel_t*) middle - w, (size_t) (2 * w * pixelBytes));
         }
     }
+}
+
+// A held stack over one known colour writes every pixel of its area, and quarters half the main buffer's size cover all
+// of it: a clear that is still held need not be written first.
+static void swrMirrorTakeClear(SWRenderer* swr)
+{
+    if (swr->mirrorLayers == 0 || !swr->mirrorUnderKnown || !swr->clearHeld ||
+        2 * swr->mirrorW != swr->mainWidth || 2 * swr->mirrorH != swr->mainHeight) return;
+    swrHeldUnderDiscard(swr);
+    swr->clearHeld = false;
+    swrTiledOwedDrop(swr);
 }
 
 // Mirrored layers. Deltarune's character creation screens draw a small image
@@ -1221,6 +1474,7 @@ static void swrMirrorFlush(SWRenderer* swr)
 {
     int layers = swr->mirrorLayers, stage = swr->mirrorStage;
     if (layers == 0 && stage == 0) return;
+    swrMirrorTakeClear(swr);
     swrTileRunsFlush(swr); // tile pictures and a clear still held are older than the layers
     swrClearSettle(swr);
     swr->mirrorLayers = 0;
@@ -1270,7 +1524,6 @@ static void swrMirrorFlush(SWRenderer* swr)
                 swrMirrorFillRows(swr, cx - w, cy - h, 2 * w, 2 * h, held->calls[0].tintColor, held->calls[0].alpha);
                 continue;
             }
-            if (held->calls[0].alpha < swrMirrorFaintAlpha) continue;
             for (int quarter = 0; quarter < 4; quarter++)
                 swrMirrorReplay(swr, &held->calls[quarter]);
             swrOverlayFlushHeld(swr);
@@ -1306,7 +1559,7 @@ static bool swrMirrorHold(SWRenderer* swr, const SWSpriteCall* call, int dx, int
 {
     if (swrGridHeld()) return false; // nothing is held over a held grid (see SWRenderer_drawSpriteGrid)
     bool eligible = swrMirrorMerge && swr->blendMode == bm_normal && swrIsPartialAlpha(call->alpha) &&
-                    dw * dh >= SW_MIRROR_MIN_PIXELS && xstep <= unit && ystep <= unit;
+                    dw * dh >= SW_MIRROR_MIN_PIXELS && dw <= SWR_MIRROR_MAX_W && xstep <= unit && ystep <= unit;
     if (!eligible) {
         // A draw too faint to change anything (alphaBlend skips it) is no reason to let a stack out.
         bool invisible = swr->blendMode == bm_normal && call->alpha < 4;
@@ -1332,7 +1585,7 @@ static bool swrMirrorHold(SWRenderer* swr, const SWSpriteCall* call, int dx, int
         if (match) {
             held->calls[stage] = *call;
             if (stage == 3) {
-                swr->mirrorLayers++;
+                if (call->alpha >= swrMirrorFaintAlpha) swr->mirrorLayers++; // else it is left out
                 swr->mirrorStage = 0;
             } else
                 swr->mirrorStage = stage + 1;
@@ -2806,6 +3059,7 @@ void swrOverlayFlush(SWRenderer* swr)
     // A held grid lies between the two. With anything else held as well, all of it goes.
     bool othersHeld = swr->mirrorLayers != 0 || swr->mirrorStage != 0 || swr->overlayCount != 0 || swr->pipeCount != 0;
     if (!swr->tileRunEntering || othersHeld) {
+        swrMirrorTakeClear(swr);
         swrTileRunsFlush(swr);
         swrGridFlush(swr);
         swrClearSettle(swr);
@@ -3134,7 +3388,7 @@ static void swrDrawSpriteUnpinned(
             if (swr->pipePlan != NULL) {
                 *swr->pipePlan = (SWPipeLayer) { halved.buffer, halved.halfRowBounds, halved.halfFullBounds, coverage,
                     halfW, dx, dy, dw, dh, sx, sy, sx + dw - 1, sy + dh - 1,
-                    1 << 14, 1 << 14, tintColor, alpha, false, false };
+                    1 << 14, 1 << 14, tintColor, alpha, false, false, NULL };
                 return;
             }
             SWR_PROBE_STOP(5);
@@ -3261,7 +3515,7 @@ static void swrDrawSpriteUnpinned(
         if (solid != NULL && box) solid += texture->height * 2;
         *swr->pipePlan = (SWPipeLayer) { texture->buffer, bounds, solid, NULL, texture->width,
             dx, dy, dw, dh, sx, sy, sx + sw - 1, sy + sh - 1, (int) xstep,
-            dh == sh && !box ? 1 << fp_prec : (int) ystep, tintColor, alpha, flipX, box };
+            dh == sh && !box ? 1 << fp_prec : (int) ystep, tintColor, alpha, flipX, box, NULL };
         return;
     }
     // Nothing comes of a draw this faint: alphaBlend skips it, and a 16-bit texel is opaque or absent.
@@ -3567,8 +3821,9 @@ static void swrDrawSpriteUnpinned(
         const uint16_t* rowBounds = NULL;
         if (!solid && untinted && !flipX && xstep == (1 << fp_prec) && dh == sh)
             rowBounds = texture->buffer == texture->halfBuffer ? texture->halfRowBounds : swrRowBounds(texture); // the half-size copy stands in as a texture of its own
+        const SWColorSpans* runs = !solid && untinted && xstep == (1 << fp_prec) && dw >= 16 && texture == source ? swrOpaqueRuns(texture) : NULL;
         const uint16_t* pointBounds = NULL;
-        if (!solid && (flipX || xstep > (1 << fp_prec)) && xstep >= (1 << fp_prec) && dw >= 32 &&
+        if (!solid && runs == NULL && (flipX || xstep > (1 << fp_prec)) && xstep >= (1 << fp_prec) && dw >= 32 &&
             texture->width <= 512 && texture->height <= 512 && texture->buffer != texture->halfBuffer)
             pointBounds = swrRowBounds(texture);
         
@@ -3626,6 +3881,7 @@ static void swrDrawSpriteUnpinned(
                         if (to > dw) to = dw;
                     }
                     swrCopyOntoClean(marks, clean, keep, dstline, srcline, &spans->runs[spans->rows[srcRow]], &spans->runs[spans->rows[srcRow + 1]],
+                                     runs != NULL ? &runs->runs[runs->rows[srcRow]] : NULL, runs != NULL ? &runs->runs[runs->rows[srcRow + 1]] : NULL,
                                      sx, dx, dy + y, from, to, solid);
                     continue;
                 }
@@ -3633,7 +3889,11 @@ static void swrDrawSpriteUnpinned(
             baseWhole = false;
             swrDirtyRow(swr, dy + y, dx, dx + dw);
             
-            if (untinted && !flipX && xstep == (1 << fp_prec) && solid)
+            if (runs != NULL)
+            {
+                swrCopyRuns(dstline, srcline - sx, &runs->runs[runs->rows[srcRow]], &runs->runs[runs->rows[srcRow + 1]], sx, sx + dw, flipX);
+            }
+            else if (untinted && !flipX && xstep == (1 << fp_prec) && solid)
             {
                 // Nothing transparent anywhere in the texture: the row goes over as it is.
                 memcpy(dstline, srcline, (size_t) dw * sizeof(uintpixel_t));
@@ -3754,8 +4014,14 @@ static SWRotation swrSpriteRotation(SWRenderer* swr, float angleDeg)
     SWRotation* entry = &swr->rotationCache[hash >> 26];
     if (key != 0 && entry->angleBits == key) return *entry;
 
-    float radians = -angleDeg * M_PI / 180.0f;
+    float radians = GMLReal_radians(-angleDeg);
+#if defined(OF_FAST_LOOP) && !defined(OF_PC) && defined(USE_FLOAT_REALS)
+    float sine, cosine;
+    exactSinCosf(radians, &sine, &cosine); /* musl's sinf and cosf, bit for bit */
+    SWRotation result = { key, cosine, sine };
+#else
     SWRotation result = { key, cosf(radians), sinf(radians) };
+#endif
     *entry = result;
     return result;
 }
@@ -4010,126 +4276,445 @@ static void swrDrawGrowingVineRows(SWRenderer* swr, const SWVineGrowthRows* rows
 }
 #endif
 
-#if PIXEL_SIZE == 16 && !defined SW_DITHERED_BLENDING
-// A turned sprite's opaque texels, as bands of texture rows: each band the
-// rows' extent from its first opaque texel to the one after its last
-// (swrRowBounds), in texel coordinates relative to the sprite's corner and
-// widened by a texel each way. A sprite that is mostly transparent around a
-// shape (Asgore's trident) then has most of its turned rectangle left out
-// row by row, rather than every pixel there finding its texel transparent.
-#define SWR_TURNED_BANDS 12
+#ifdef SW_HAS_PREMUL_BLEND
+// ==== Turned sprites ====
+//
+// Three things keep a turned sprite cheap. Only pixels inside its outline are looked at, the convex shape round its
+// opaque texels, which is worked out once for each sprite and then turned with it. Where a lot in there is transparent
+// all the same, each transparent texel says how far it is to the nearest opaque one, and as many pixels are passed over.
+// And along a row the texel is followed in whole numbers. The sum in swrTurnedTexel is what decides which texel a pixel
+// takes, and the whole numbers are never far from it, so only a pixel close to a line between two texels needs the sum.
+
+// Rows of texels an outline is made from; those of a taller sprite are taken a few at a time.
+enum { SWR_OUTLINE_ROWS = 64, SWR_OUTLINES_KEPT = 32 };
+// How much wider the outline is than the texels, in texels. Turning it and following its edges down the screen is
+// off by far less.
+#define SWR_OUTLINE_SPARE 0.0625f
+
+typedef struct { uint16_t x, y; bool left, upper; } SWOutlineCorner; // left, upper: where outwards is
+typedef struct SWTurnedOutline {
+    struct SWTurnedOutline* next;
+    uint16_t sx, sy, sw, sh;
+    bool blank, sparse;        // every transparent texel is 0; a quarter of the outline or more is transparent
+    int drawn;                 // while it could do with gaps and has none: how many pixels its draws came to
+    uintpixel_t* gaps;         // see swrMakeGaps, or NULL
+    int count;                 // 0: nothing in it is opaque
+    SWOutlineCorner corners[]; // in texels from the sprite's corner: up its left side, then down its right
+} SWTurnedOutline;
+
+// What to add to pass over the pixels up to the next that may be opaque.
+typedef struct { int32_t bytes; uint32_t u, v; } SWTurnedJump;
+enum { SWR_GAP_MOST = 15, SWR_GAP_TEXELS = 32768 }; // the furthest gap told apart, the largest sprite they are worked out for
+
+typedef struct { int x, y; } SWOutlinePoint;
+
+// Adds a point to one side of an outline, dropping those before it that it leaves inside.
+static int swrOutlineAdd(SWOutlinePoint* side, int count, int x, int y)
+{
+    while (count >= 2) {
+        SWOutlinePoint a = side[count - 2], b = side[count - 1];
+        if ((b.x - a.x) * (y - b.y) - (b.y - a.y) * (x - b.x) > 0) break;
+        count--;
+    }
+    side[count] = (SWOutlinePoint) { x, y };
+    return count + 1;
+}
+
+static SWTurnedOutline* swrMakeOutline(const SWTexture* texture, int sx, int sy, int sw, int sh)
+{
+    // How far left and right the opaque texels just above or below each line between rows reach.
+    int left[SWR_OUTLINE_ROWS + 1], right[SWR_OUTLINE_ROWS + 1];
+    int rowsPer = (sh + SWR_OUTLINE_ROWS - 1) / SWR_OUTLINE_ROWS, lines = (sh + rowsPer - 1) / rowsPer;
+    for (int i = 0; i <= lines; i++) { left[i] = sw; right[i] = 0; }
+    for (int i = 0; i < lines; i++) {
+        int from = sw, to = 0;
+        for (int y = i * rowsPer; y < sh && y < (i + 1) * rowsPer; y++) {
+            const uintpixel_t* row = &texture->buffer[(sy + y) * texture->width + sx];
+            int x = 0;
+            while (x < from && !swrIsOpaque(row[x])) x++;
+            from = x;
+            for (x = sw; x > to && !swrIsOpaque(row[x - 1]);) x--;
+            to = x;
+        }
+        if (from >= to) continue;
+        for (int line = i; line <= i + 1; line++) {
+            left[line] = swrMin(left[line], from);
+            right[line] = swrMax(right[line], to);
+        }
+    }
+    SWOutlinePoint points[2 * (SWR_OUTLINE_ROWS + 1)];
+    int lefts = 0, count;
+    for (int i = lines; i >= 0; i--)
+        if (left[i] < right[i]) lefts = swrOutlineAdd(points, lefts, left[i], swrMin(i * rowsPer, sh));
+    count = lefts;
+    for (int i = 0; i <= lines; i++)
+        if (left[i] < right[i]) count = lefts + swrOutlineAdd(points + lefts, count - lefts, right[i], swrMin(i * rowsPer, sh));
+
+    SWTurnedOutline* outline = (SWTurnedOutline*) malloc(sizeof(*outline) + (size_t) count * sizeof(outline->corners[0]));
+    if (outline == NULL) return NULL;
+    int opaque = 0, area = 0;
+    uint32_t colors = 0; // of the transparent texels
+    for (int y = 0; y < sh; y++) {
+        const uintpixel_t* row = &texture->buffer[(sy + y) * texture->width + sx];
+        for (int x = 0; x < sw; x++) {
+            if (swrIsOpaque(row[x])) opaque++;
+            else colors |= row[x];
+        }
+    }
+    for (int i = 0, last = count - 1; i < count; last = i++) area += points[last].x * points[i].y - points[i].x * points[last].y; // twice
+    *outline = (SWTurnedOutline) { .sx = (uint16_t) sx, .sy = (uint16_t) sy, .sw = (uint16_t) sw, .sh = (uint16_t) sh,
+                                   .blank = colors == 0, .sparse = 8 * opaque <= 3 * swrAbs(area), .count = count };
+    for (int i = 0; i < count; i++) {
+        // Each side has a straight upright piece in the middle, with one corner above it and one below.
+        int x = points[i].x, next = points[i + 1 < count ? i + 1 : 0].x;
+        bool onLeft = i < lefts;
+        outline->corners[i] = (SWOutlineCorner) { (uint16_t) x, (uint16_t) points[i].y, onLeft, onLeft ? next > x : next >= x };
+    }
+    return outline;
+}
+
+FORCE_INLINE int swrGapFrom(uintpixel_t texel) { return swrIsOpaque(texel) ? 0 : texel; }
+
+// A copy of the sprite's texels in which each transparent one is its gap: how many texels, across, down or both, it is
+// from the nearest opaque one, up to SWR_GAP_MOST, times the size of an SWTurnedJump. The first column and the first row
+// are in it twice, because a mirrored draw shows them so. NULL when there is no memory for it.
+static uintpixel_t* swrMakeGaps(const SWTexture* texture, int sx, int sy, int sw, int sh)
+{
+    int pitch = sw + 1;
+    uintpixel_t* gaps = (uintpixel_t*) malloc((size_t) pitch * (sh + 1) * sizeof(uintpixel_t));
+    if (gaps == NULL) return NULL;
+    // Down from the top left, each from those above and before it; then back up from the bottom right.
+    for (int pass = 0; pass < 2; pass++) {
+        int step = pass == 0 ? 1 : -1;
+        for (int j = 0; j < sh; j++) {
+            int y = pass == 0 ? j : sh - 1 - j;
+            uintpixel_t* row = &gaps[(y + 1) * pitch + 1];
+            const uintpixel_t* beside = row - step * pitch; // the row done before, when there is one
+            const uintpixel_t* source = &texture->buffer[(sy + y) * texture->width + sx];
+            for (int i = 0; i < sw; i++) {
+                int x = pass == 0 ? i : sw - 1 - i;
+                if (swrIsOpaque(source[x])) { row[x] = source[x]; continue; }
+                int gap = (SWR_GAP_MOST - 1) * (int) sizeof(SWTurnedJump);
+                if (i > 0) gap = swrMin(gap, swrGapFrom(row[x - step]));
+                if (j > 0) {
+                    gap = swrMin(gap, swrGapFrom(beside[x]));
+                    if (i > 0) gap = swrMin(gap, swrGapFrom(beside[x - step]));
+                    if (i < sw - 1) gap = swrMin(gap, swrGapFrom(beside[x + step]));
+                }
+                gap += (int) sizeof(SWTurnedJump);
+                row[x] = (uintpixel_t) (pass == 0 ? gap : swrMin(gap, row[x]));
+            }
+        }
+    }
+    for (int y = 1; y <= sh; y++) gaps[y * pitch] = gaps[y * pitch + 1];
+    memcpy(gaps, gaps + pitch, (size_t) pitch * sizeof(uintpixel_t));
+    return gaps;
+}
+
+// The outline of texels [sx, sx + sw) x [sy, sy + sh), or NULL when there is no memory for it. The last ones used are kept.
+static SWTurnedOutline* swrTurnedOutline(SWTexture* texture, int sx, int sy, int sw, int sh)
+{
+    SWTurnedOutline** link = &texture->turnedOutlines;
+    SWTurnedOutline* found = NULL;
+    for (int i = 1; *link != NULL; link = &(*link)->next, i++) {
+        SWTurnedOutline* have = *link;
+        if (have->sx == sx && have->sy == sy && have->sw == sw && have->sh == sh) {
+            found = have;
+            *link = have->next;
+            break;
+        }
+        if (i == SWR_OUTLINES_KEPT) {
+            free(have->gaps);
+            free(have);
+            *link = NULL;
+            break;
+        }
+    }
+    if (found == NULL) found = swrMakeOutline(texture, sx, sy, sw, sh);
+    if (found == NULL) return NULL;
+    found->next = texture->turnedOutlines;
+    texture->turnedOutlines = found;
+    return found;
+}
+
+static void swrFreeOutlines(SWTexture* texture)
+{
+    while (texture->turnedOutlines != NULL) {
+        SWTurnedOutline* next = texture->turnedOutlines->next;
+        free(texture->turnedOutlines->gaps);
+        free(texture->turnedOutlines);
+        texture->turnedOutlines = next;
+    }
+}
+
+// A texel's place in whole numbers has 20 bits below the point. It is kept a little too high, by `slack`, so that a
+// pixel is within `slack` of a line between texels exactly when the bits of `lines` are all clear.
+#define SWR_TURNED_BITS 20
+#define SWR_TURNED_PORT 640      // the widest and highest target it is made for
+#define SWR_TURNED_REACH 1024.0f // how far from the pivot
+
 typedef struct {
-    int count;
-    float u0[SWR_TURNED_BANDS], u1[SWR_TURNED_BANDS]; // texel columns
-    float v0[SWR_TURNED_BANDS], v1[SWR_TURNED_BANDS]; // texel rows
-} SWTurnedBands;
+    // A mirrored draw takes the whole part of (size - 1 - place), and 0 when that is below 0: seen from the other end it
+    // is a draw like any other, with the first texel there twice. So for one, `texels` and all places start a texel early.
+    const uintpixel_t* texels; // the sprite's first; a transparent one is 0 or its gap
+    int pitch, sw, sh;
+    bool flipX, flipY;
+    // For the sum: the rotation, the point it turns about on the screen and in the sprite, the sprite's size on the
+    // screen and texels per pixel.
+    float cosine, sine, aboutX, aboutY, pivotX, pivotY, width, height, scaleX, scaleY;
+    // The texel's place at column 0 of the first row, and what a step across and a row down add to it.
+    uint32_t firstU, firstV, acrossU, acrossV, downU, downV, limitU, limitV, lines;
+    int top, first, rows; // first: the first row with a pixel to look at, counted from top
+    bool whole;           // none of it is off the target
+    uintpixel_t tintColor;
+    int alpha;
+    SWTurnedJump jump[SWR_GAP_MOST + 1]; // for each gap, and for 0 the next pixel
+    struct { int16_t from, to; } row[SWR_TURNED_PORT]; // the pixels inside the outline
+} SWTurnedDraw;
 
-// Fills the bands for texels [sx, sx + sw) x [sy, sy + sh) of the texture; false
-// when there are none to use or they would leave out too little to pay. The
-// rows start as bands of their own (a tall sprite's in groups, at most 64
-// bands), and the two neighbours whose joining adds the least area are joined
-// until SWR_TURNED_BANDS are left: a trident's shaft rows stay apart from the
-// narrow rows of its prongs.
-static bool swrTurnedBands(SWTexture* texture, int sx, int sy, int sw, int sh, SWTurnedBands* bands)
+FORCE_INLINE void swrTurnedPlace(const SWTurnedDraw* t, int x, int y, float* u, float* v)
 {
-    if (!texture->immutable || sw <= 0 || sh <= 0 || sx < 0 || sy < 0 ||
-        sx + sw > texture->width || sy + sh > texture->height) return false;
-    const uint16_t* bounds = swrRowBounds(texture);
-    if (bounds == NULL) return false;
-    enum { MOST = 64 };
-    int r0[MOST], r1[MOST], lo[MOST], hi[MOST];
-    int rowsPer = (sh + MOST - 1) / MOST;
-    int n = 0;
-    for (int first = 0; first < sh; first += rowsPer) {
-        int last = swrMin(first + rowsPer, sh);
-        int a = sw, z = 0;
-        for (int r = first; r < last; r++) {
-            int from = (int) bounds[2 * (sy + r)] - sx, end = (int) bounds[2 * (sy + r) + 1] - sx;
-            if (from < 0) from = 0;
-            if (end > sw) end = sw;
-            if (from >= end) continue; // nothing opaque in the sprite's part of the row
-            if (a > from) a = from;
-            if (z < end) z = end;
-        }
-        if (a >= z) continue;
-        r0[n] = first; r1[n] = last; lo[n] = a; hi[n] = z;
-        n++;
-    }
-    while (n > SWR_TURNED_BANDS) {
-        int best = 0;
-        long bestAdded = LONG_MAX;
-        for (int i = 0; i + 1 < n; i++) {
-            long joined = (long) (r1[i + 1] - r0[i]) * (swrMax(hi[i], hi[i + 1]) - swrMin(lo[i], lo[i + 1]));
-            long added = joined - (long) (r1[i] - r0[i]) * (hi[i] - lo[i]) - (long) (r1[i + 1] - r0[i + 1]) * (hi[i + 1] - lo[i + 1]);
-            if (added < bestAdded) { bestAdded = added; best = i; }
-        }
-        r1[best] = r1[best + 1];
-        lo[best] = swrMin(lo[best], lo[best + 1]);
-        hi[best] = swrMax(hi[best], hi[best + 1]);
-        for (int i = best + 1; i + 1 < n; i++) { r0[i] = r0[i + 1]; r1[i] = r1[i + 1]; lo[i] = lo[i + 1]; hi[i] = hi[i + 1]; }
-        n--;
-    }
-    long covered = 0;
-    for (int i = 0; i < n; i++) {
-        bands->u0[i] = (float) (lo[i] - 1);
-        bands->u1[i] = (float) (hi[i] + 1);
-        bands->v0[i] = (float) (r0[i] - 1);
-        bands->v1[i] = (float) (r1[i] + 1);
-        covered += (long) (r1[i] - r0[i]) * (hi[i] - lo[i]);
-    }
-    bands->count = n;
-    return n > 0 && covered * 4 <= (long) sw * sh * 3;
+    float ox = (float) x + 0.5f - t->aboutX, oy = (float) y + 0.5f - t->aboutY;
+    float lx =  t->cosine * ox + t->sine * oy;
+    float ly = -t->sine * ox + t->cosine * oy;
+    *u = lx + t->pivotX;
+    *v = ly + t->pivotY;
 }
 
-// Narrows [*from, *to] to the pixels cx of a row where a + ax * cx is in [lo, hi).
-FORCE_INLINE void swrTurnedRange(float a, float ax, float invAx, float lo, float hi, float* from, float* to)
+// The texel a pixel takes, by the sum. 0 when it is outside the sprite.
+static NOINLINE uintpixel_t swrTurnedTexel(const SWTurnedDraw* t, int x, int y)
 {
-    if (ax > 1.0e-6f || ax < -1.0e-6f) {
-        float p = (lo - a) * invAx, q = (hi - a) * invAx;
-        if (p > q) { float t = p; p = q; q = t; }
-        if (*from < p) *from = p;
-        if (*to > q) *to = q;
-    } else if (a < lo || a >= hi) {
-        // Level along the row: all of it or none, by more than the bands' spare texel.
-        *to = *from - 1.0f;
+    float u, v;
+    swrTurnedPlace(t, x, y, &u, &v);
+    if (u < 0 || v < 0 || u >= t->width || v >= t->height) return 0;
+    u *= t->scaleX; v *= t->scaleY;
+    int tx = t->flipX ? 1 + (int) ((float) (t->sw - 1) - u) : swrMin((int) u, t->sw - 1);
+    int ty = t->flipY ? 1 + (int) ((float) (t->sh - 1) - v) : swrMin((int) v, t->sh - 1);
+    return t->texels[ty * t->pitch + tx];
+}
+
+typedef enum { SWR_TURNED_PLAIN, SWR_TURNED_TINTED, SWR_TURNED_BLENDED, SWR_TURNED_OTHER } SWTurnedKind;
+
+// Where the opaque pixels of a draw went, a run at a time, counted from (x, y).
+typedef struct { int16_t x, y; uint16_t count, offset; } SWRasterSpan; // offset: how many pixels the runs before it have
+typedef struct {
+    SWRasterSpan* spans;
+    int limit, count, pixels; // more than `limit` are counted and not kept
+    int x, y;
+} SWTurnedNote;
+
+FORCE_INLINE void swrNoteRun(SWTurnedNote* note, int x, int y, int count)
+{
+    if (note->count < note->limit)
+        note->spans[note->count] = (SWRasterSpan) { (int16_t) (x - note->x), (int16_t) (y - note->y), (uint16_t) count, (uint16_t) note->pixels };
+    note->count++;
+    note->pixels += count;
+}
+
+FORCE_INLINE void swrDrawTurnedRows(SWRenderer* swr, const SWTurnedDraw* t, SWTurnedKind kind, SWTurnedNote* note)
+{
+    const uintpixel_t* texels = t->texels;
+    uint32_t pitch = (uint32_t) t->pitch, acrossU = t->acrossU, acrossV = t->acrossV, lines = t->lines;
+    uint32_t rowU = t->firstU, rowV = t->firstV;
+    // What the last texel gave, for a blended draw over the last pixel it went onto: most sprites have few colours, and
+    // much of what is under them only one. No opaque texel is 0.
+    uint32_t last = 0;
+    uintpixel_t color = 0;
+    for (int i = t->first; i < t->rows; i++, rowU += t->downU, rowV += t->downV) {
+        int from = swrMax(t->row[i].from, swr->portX), to = swrMin(t->row[i].to, swr->portX + swr->portW), y = t->top + i;
+        if (from >= to) continue;
+        // The outline reaches past the sprite's edges by its spare part.
+        uint32_t u = rowU + (uint32_t) from * acrossU, v = rowV + (uint32_t) from * acrossV;
+        while (u >= t->limitU || v >= t->limitV) {
+            if (++from == to) break;
+            u += acrossU; v += acrossV;
+        }
+        uint32_t endU = rowU + (uint32_t) (to - 1) * acrossU, endV = rowV + (uint32_t) (to - 1) * acrossV;
+        while (to > from && (endU >= t->limitU || endV >= t->limitV)) { to--; endU -= acrossU; endV -= acrossV; }
+        if (from == to) continue;
+        swrDirtyRow(swr, y, from, to);
+        uintpixel_t* dst = swr->fb + y * swr->fbPitch + from;
+        const uintpixel_t* end = dst + (to - from);
+        const uintpixel_t* run = dst; // when noting them down: where the run under way began
+        do {
+            int32_t texel; // below 0 when it is opaque: the top bit says so
+            if (LIKELY((u & lines) != 0) && LIKELY((v & lines) != 0)) texel = (int16_t) texels[(v >> SWR_TURNED_BITS) * pitch + (u >> SWR_TURNED_BITS)];
+            else texel = (int16_t) swrTurnedTexel(t, to - (int) (end - dst), y);
+            if (LIKELY(texel < 0)) {
+                if (kind == SWR_TURNED_PLAIN) {
+                    *dst = (uintpixel_t) texel;
+                } else if (kind == SWR_TURNED_TINTED) {
+                    if (UNLIKELY((uint32_t) texel != last)) {
+                        last = (uint32_t) texel;
+                        color = tint(t->tintColor, (uintpixel_t) texel);
+                    }
+                    *dst = color;
+                } else if (kind == SWR_TURNED_BLENDED) {
+                    uint32_t both = (uint32_t) texel << 16 | *dst;
+                    if (UNLIKELY(both != last)) {
+                        last = both;
+                        uint32_t over = tint(t->tintColor, (uintpixel_t) texel), alpha = (uint32_t) t->alpha;
+                        color = swrBlendPremultiplied((uintpixel_t) both, swrSpreadRedBlue(over) * alpha, swrGreen(over) * alpha, 256 - alpha);
+                    }
+                    *dst = color;
+                } else {
+                    alphaBlend(dst, tint(t->tintColor, (uintpixel_t) texel), swr->blendMode, t->alpha);
+                }
+                dst++; u += acrossU; v += acrossV;
+            } else {
+                const SWTurnedJump* jump = (const SWTurnedJump*) ((const char*) t->jump + texel);
+                if (note != NULL && run != dst) swrNoteRun(note, to - (int) (end - run), y, (int) (dst - run));
+                run = dst;
+                if ((const char*) end - (const char*) dst <= jump->bytes) break;
+                dst = (uintpixel_t*) ((char*) dst + jump->bytes); u += jump->u; v += jump->v;
+                run = dst;
+            }
+        } while (dst != end);
+        if (note != NULL && run != dst) swrNoteRun(note, to - (int) (end - run), y, (int) (dst - run));
     }
 }
 
-// The parts of row [rowFrom, rowTo) whose pixels can take an opaque texel, in
-// order and apart, given the texel coordinate along the row: column u0 + ux * cx
-// and row v0 + vx * cx at pixel centre cx + 0.5 (here folded into u0 and v0).
-// Each part is widened by a pixel each way. Returns how many.
-static int swrTurnedRowParts(const SWTurnedBands* bands, float u0, float ux, float invUx, float v0, float vx, float invVx,
-                             int rowFrom, int rowTo, int* from, int* to)
+static NOINLINE void swrDrawTurnedPlain(SWRenderer* swr, const SWTurnedDraw* t) { swrDrawTurnedRows(swr, t, SWR_TURNED_PLAIN, NULL); }
+static NOINLINE void swrDrawTurnedTinted(SWRenderer* swr, const SWTurnedDraw* t) { swrDrawTurnedRows(swr, t, SWR_TURNED_TINTED, NULL); }
+static NOINLINE void swrDrawTurnedBlended(SWRenderer* swr, const SWTurnedDraw* t) { swrDrawTurnedRows(swr, t, SWR_TURNED_BLENDED, NULL); }
+static NOINLINE void swrDrawTurnedOther(SWRenderer* swr, const SWTurnedDraw* t) { swrDrawTurnedRows(swr, t, SWR_TURNED_OTHER, NULL); }
+static NOINLINE void swrDrawTurnedNoting(SWRenderer* swr, const SWTurnedDraw* t, SWTurnedNote* note) { swrDrawTurnedRows(swr, t, SWR_TURNED_TINTED, note); }
+
+// The pixels of each row that are inside the outline, once turned; false when it is nowhere on the target.
+static bool swrTurnOutline(const SWRenderer* swr, SWTurnedDraw* t, const SWTurnedOutline* outline)
 {
-    int parts = 0;
-    for (int b = 0; b < bands->count; b++) {
-        float lo = (float) rowFrom, hi = (float) rowTo;
-        swrTurnedRange(v0, vx, invVx, bands->v0[b], bands->v1[b], &lo, &hi);
-        swrTurnedRange(u0, ux, invUx, bands->u0[b], bands->u1[b], &lo, &hi);
-        if (lo > hi) continue;
-        int a = swrFloor(lo) - 1, z = swrCeiling(hi) + 2;
-        if (a < rowFrom) a = rowFrom;
-        if (z > rowTo) z = rowTo;
-        if (a >= z) continue;
-        // Insert in order of start, joining what touches.
-        int i = parts;
-        while (i > 0 && from[i - 1] > a) { from[i] = from[i - 1]; to[i] = to[i - 1]; i--; }
-        from[i] = a;
-        to[i] = z;
-        parts++;
+    // From texels to the screen: the sum the other way round. Mirrored one way, going round it turns the other way.
+    float perTexelX = 1.0f / t->scaleX, perTexelY = 1.0f / t->scaleY, fromX = -t->pivotX, fromY = -t->pivotY;
+    float left = SWR_OUTLINE_SPARE, above = SWR_OUTLINE_SPARE;
+    if (t->flipX) { fromX += (float) (t->sw - 1) * perTexelX; perTexelX = -perTexelX; left += 1.0f; }
+    if (t->flipY) { fromY += (float) (t->sh - 1) * perTexelY; perTexelY = -perTexelY; above += 1.0f; }
+    bool mirrored = t->flipX != t->flipY;
+    float xx = t->cosine * perTexelX, xy = -t->sine * perTexelY, yx = t->sine * perTexelX, yy = t->cosine * perTexelY;
+    float atX = t->aboutX + (t->cosine * fromX - t->sine * fromY), atY = t->aboutY + (t->sine * fromX + t->cosine * fromY);
+    struct { float x, y; } corners[2 * (SWR_OUTLINE_ROWS + 1) + 1];
+    int count = outline->count;
+    float minX = FLT_MAX, maxX = -FLT_MAX, minY = FLT_MAX, maxY = -FLT_MAX;
+    for (int i = 0; i < count; i++) {
+        SWOutlineCorner corner = outline->corners[i];
+        float u = (float) corner.x + (corner.left ? -left : SWR_OUTLINE_SPARE), v = (float) corner.y + (corner.upper ? -above : SWR_OUTLINE_SPARE);
+        float x = xx * u + xy * v + atX, y = yx * u + yy * v + atY;
+        corners[i].x = x; corners[i].y = y;
+        if (x < minX) minX = x;
+        if (x > maxX) maxX = x;
+        if (y < minY) minY = y;
+        if (y > maxY) maxY = y;
     }
-    int kept = 0;
-    for (int i = 0; i < parts; i++) {
-        if (kept > 0 && from[i] <= to[kept - 1]) {
-            if (to[kept - 1] < to[i]) to[kept - 1] = to[i];
+    corners[count] = corners[0];
+    int top = swrMax(swrCeiling(minY - 0.5f), swr->portY), bottom = swrMin(swrCeiling(maxY - 0.5f), swr->portY + swr->portH);
+    if (top >= bottom || maxX < (float) swr->portX || minX > (float) (swr->portX + swr->portW)) return false;
+    t->top = top;
+    t->rows = bottom - top;
+    t->whole = minX >= (float) swr->portX && maxX <= (float) (swr->portX + swr->portW) && minY >= (float) swr->portY && maxY <= (float) (swr->portY + swr->portH);
+    for (int i = 0; i < t->rows; i++) { t->row[i].from = INT16_MAX; t->row[i].to = INT16_MIN; }
+    for (int i = 0; i < count; i++) {
+        // Going round it, an edge that leads up is on the left and one that leads down on the right.
+        bool leadsUp = corners[i + 1].y < corners[i].y, onLeft = leadsUp != mirrored;
+        int a = leadsUp ? i + 1 : i, b = leadsUp ? i : i + 1; // its upper end and its lower one
+        int from = swrMax(swrCeiling(corners[a].y - 0.5f), top), to = swrMin(swrCeiling(corners[b].y - 0.5f), bottom);
+        if (from >= to) continue;
+        float slope = (corners[b].x - corners[a].x) / (corners[b].y - corners[a].y), x = corners[a].x + ((float) from + 0.5f - corners[a].y) * slope;
+        // The first pixel whose middle is right of a left edge, and the first whose middle is right of a right one.
+        int32_t at = (int32_t) (x * 65536.0f) + 32767, step = to - from > 1 ? (int32_t) (slope * 65536.0f) : 0;
+        if (onLeft) {
+            for (int r = from - top; r < to - top; r++, at += step) if (t->row[r].from > at >> 16) t->row[r].from = (int16_t) (at >> 16);
         } else {
-            from[kept] = from[i];
-            to[kept] = to[i];
-            kept++;
+            for (int r = from - top; r < to - top; r++, at += step) if (t->row[r].to < at >> 16) t->row[r].to = (int16_t) (at >> 16);
         }
     }
-    return kept;
+    return true;
+}
+
+typedef enum { SWR_TURNED_UNFIT, SWR_TURNED_NOTHING, SWR_TURNED_DRAW } SWTurnedUse;
+
+// Works out all that a draw needs. UNFIT: it is not one this is made for. NOTHING: it draws nothing.
+static SWTurnedUse swrPrepareTurned(SWRenderer* swr, SWTurnedDraw* t, int dx, int dy, int dw, int dh,
+                                    SWTexture* texture, int sx, int sy, int sw, int sh, bool flipX, bool flipY,
+                                    uintpixel_t tintColor, int alpha, SWRotation rotation, float pivotX, float pivotY)
+{
+    if (!texture->immutable || swr->portW > SWR_TURNED_PORT || swr->portH > SWR_TURNED_PORT ||
+        dw <= 0 || dh <= 0 || dw > 4096 || dh > 4096 || sw <= 0 || sh <= 0 || sw > 1024 || sh > 1024 || sw >= 8 * dw || sh >= 8 * dh ||
+        sx < 0 || sy < 0 || sx + sw > texture->width || sy + sh > texture->height) return SWR_TURNED_UNFIT;
+    t->cosine = rotation.cosine; t->sine = rotation.sine;
+    t->aboutX = pivotX + dx; t->aboutY = pivotY + dy;
+    t->pivotX = t->aboutX - dx; t->pivotY = t->aboutY - dy;
+    t->width = (float) dw; t->height = (float) dh;
+    t->scaleX = (float) sw / dw; t->scaleY = (float) sh / dh;
+    t->sw = sw; t->sh = sh;
+    t->flipX = flipX; t->flipY = flipY;
+    // What the sum adds up has to be small enough for its rounding to stay well inside `slack`.
+    float portX = (float) swr->portX - t->aboutX, portY = (float) swr->portY - t->aboutY;
+    if (!(fabsf(t->pivotX) <= SWR_TURNED_REACH && fabsf(t->pivotY) <= SWR_TURNED_REACH &&
+          portX >= -SWR_TURNED_REACH && portX + (float) swr->portW <= SWR_TURNED_REACH &&
+          portY >= -SWR_TURNED_REACH && portY + (float) swr->portH <= SWR_TURNED_REACH &&
+          fabsf(t->cosine) <= 1.0f && fabsf(t->sine) <= 1.0f)) return SWR_TURNED_UNFIT;
+    if (swr->blendMode == bm_normal && alpha < 4) return SWR_TURNED_NOTHING; // as alphaBlend
+    SWTurnedOutline* outline = swrTurnedOutline(texture, sx, sy, sw, sh);
+    if (outline == NULL) return SWR_TURNED_UNFIT;
+    if (outline->count == 0 || !swrTurnOutline(swr, t, outline)) return SWR_TURNED_NOTHING;
+    // The gaps are worked out once the sprite has been drawn at as many pixels as it has texels: then they pay.
+    bool mirrored = flipX || flipY;
+    if (outline->gaps == NULL && sw * sh <= SWR_GAP_TEXELS) {
+        if (mirrored || outline->sparse) outline->drawn = swrMin(outline->drawn + dw * dh, sw * sh);
+        if (!outline->blank || outline->drawn == sw * sh) outline->gaps = swrMakeGaps(texture, sx, sy, sw, sh);
+    }
+    if (outline->gaps == NULL && (mirrored || !outline->blank)) return SWR_TURNED_UNFIT;
+
+    t->pitch = outline->gaps != NULL ? sw + 1 : texture->width;
+    t->texels = outline->gaps != NULL ? outline->gaps + (flipY ? 0 : t->pitch) + (flipX ? 0 : 1) : &texture->buffer[sy * texture->width + sx];
+    t->tintColor = tintColor;
+    t->alpha = alpha;
+    // The whole numbers are within `slack` of the sum: half a unit a step at the most, over at most 640 steps each way,
+    // and what the sum itself is off by, which grows with the texels to a pixel.
+    uint32_t slack = 1u << (sw <= 2 * dw && sh <= 2 * dh ? 11 : 13);
+    t->lines = (1u << SWR_TURNED_BITS) - 2 * slack;
+    t->limitU = ((uint32_t) sw << SWR_TURNED_BITS) + 2 * slack;
+    t->limitV = ((uint32_t) sh << SWR_TURNED_BITS) + 2 * slack;
+    float unit = (float) (1 << SWR_TURNED_BITS);
+    float scaleU = (flipX ? -t->scaleX : t->scaleX) * unit, scaleV = (flipY ? -t->scaleY : t->scaleY) * unit;
+    t->acrossU = (uint32_t) (int32_t) floorf( t->cosine * scaleU + 0.5f);
+    t->acrossV = (uint32_t) (int32_t) floorf(-t->sine   * scaleV + 0.5f);
+    t->downU   = (uint32_t) (int32_t) floorf( t->sine   * scaleU + 0.5f);
+    t->downV   = (uint32_t) (int32_t) floorf( t->cosine * scaleV + 0.5f);
+    // A pixel's texel is as far from the last one's as the step says, give or take twice `slack`.
+    int reach = swrMax(swrAbs((int32_t) t->acrossU), swrAbs((int32_t) t->acrossV));
+    for (int gap = 0; gap <= (outline->gaps != NULL ? SWR_GAP_MOST : 0); gap++) {
+        int pixels = gap < 2 ? 1 : 1 + (((gap - 1) << SWR_TURNED_BITS) - (1 << 14)) / reach;
+        t->jump[gap] = (SWTurnedJump) { pixels * (int) sizeof(uintpixel_t), (uint32_t) pixels * t->acrossU, (uint32_t) pixels * t->acrossV };
+    }
+    // Followed from the first pixel there is to look at.
+    int x, right = swr->portX + swr->portW;
+    for (t->first = 0;; t->first++) {
+        if (t->first == t->rows) return SWR_TURNED_NOTHING;
+        x = swrMax(t->row[t->first].from, swr->portX);
+        if (x < swrMin(t->row[t->first].to, right)) break;
+    }
+    float u, v;
+    swrTurnedPlace(t, x, t->top + t->first, &u, &v);
+    u *= t->scaleX; v *= t->scaleY;
+    if (flipX) u = (float) sw - u;
+    if (flipY) v = (float) sh - v;
+    t->firstU = (uint32_t) (int32_t) floorf(u * unit + 0.5f) + slack - (uint32_t) x * t->acrossU;
+    t->firstV = (uint32_t) (int32_t) floorf(v * unit + 0.5f) + slack - (uint32_t) x * t->acrossV;
+    return SWR_TURNED_DRAW;
+}
+
+// Draws a turned sprite; false, with nothing drawn, for one it is not made for.
+static bool swrDrawTurnedSprite(SWRenderer* swr, int dx, int dy, int dw, int dh, SWTexture* texture, int sx, int sy, int sw, int sh, bool flipX, bool flipY,
+                                uintpixel_t tintColor, int alpha, SWRotation rotation, float pivotX, float pivotY)
+{
+    SWTurnedDraw t;
+    SWTurnedUse use = swrPrepareTurned(swr, &t, dx, dy, dw, dh, texture, sx, sy, sw, sh, flipX, flipY, tintColor, alpha, rotation, pivotX, pivotY);
+    if (use != SWR_TURNED_DRAW) return use == SWR_TURNED_NOTHING;
+    if (swr->blendMode != bm_normal) swrDrawTurnedOther(swr, &t);
+    else if (alpha <= 253) swrDrawTurnedBlended(swr, &t);
+    else if ((tintColor & 0x7fff) == 0x7fff) swrDrawTurnedPlain(swr, &t);
+    else swrDrawTurnedTinted(swr, &t);
+    return true;
 }
 #endif
 
@@ -4151,6 +4736,10 @@ static void swrDrawSpriteRotatedInternal(
     if (dh < 0) { dh = -dh; dy -= dh; pivotY = dh - pivotY; flipY = true; }
     
     SWRotation rotation = swrSpriteRotation(swr, angleDeg);
+#ifdef SW_HAS_PREMUL_BLEND
+    if (capture == NULL && !floweyGrowth &&
+        swrDrawTurnedSprite(swr, dx, dy, dw, dh, texture, sx, sy, sw, sh, flipX, flipY, tintColor, alpha, rotation, pivotX, pivotY)) return;
+#endif
     float cosA = rotation.cosine, sinA = rotation.sine;
     
     float cnrx[4], cnry[4];
@@ -4266,12 +4855,6 @@ static void swrDrawSpriteRotatedInternal(
     // (alphaBlend's copy), worked out again only when the texel changes.
     bool plainCopy = blendmode == bm_normal && alpha > 253;
     uintpixel_t lastTexel = 0, lastTinted = 0; // no opaque texel is 0
-    SWTurnedBands bands;
-    bool banded = capture == NULL && !cachedRows && !flipX && !flipY && swrTurnedBands(texture, sx, sy, sw, sh, &bands);
-    // Where along a row the texel is, as the per-pixel sums below give it.
-    float bandUx = sw_dw * cosA, bandVx = -sh_dh * sinA;
-    float bandInvUx = (bandUx > 1.0e-6f || bandUx < -1.0e-6f) ? 1.0f / bandUx : 0.0f;
-    float bandInvVx = (bandVx > 1.0e-6f || bandVx < -1.0e-6f) ? 1.0f / bandVx : 0.0f;
 #endif
 
     // Half of the box round a turned sprite is outside the sprite, and the
@@ -4282,11 +4865,6 @@ static void swrDrawSpriteRotatedInternal(
     // Each edge's x for a row is its x at its first corner plus the row's
     // distance from that corner times its slope; a level edge crosses no row.
     #define SWR_TURNED_SPARE 2.0f
-#if PIXEL_SIZE == 16 && !defined SW_DITHERED_BLENDING
-    #define SWR_TURNED_PARTS_MAX SWR_TURNED_BANDS
-#else
-    #define SWR_TURNED_PARTS_MAX 1
-#endif
     float edgeSlope[4], edgeLow[4], edgeHigh[4], edgeReach[4];
     bool edgeLevel[4];
     for (int e = 0; !cachedRows && e < 4; e++) // not i: a compiler without C99 for-scoping still has the corners' i
@@ -4400,9 +4978,6 @@ static void swrDrawSpriteRotatedInternal(
             dst = capture->pixels + row * capture->width + rowFrom - minXc;
         } else {
             dst = swr->fb + cy * swr->fbPitch + rowFrom;
-#if PIXEL_SIZE == 16 && !defined SW_DITHERED_BLENDING
-            if (!banded) // marked below, part by part
-#endif
             swrDirtyRow(swr, cy, rowFrom, rowTo);
         }
         float oy = rowY - pya;
@@ -4433,31 +5008,7 @@ static void swrDrawSpriteRotatedInternal(
             }
         }
         
-        int partFrom[SWR_TURNED_PARTS_MAX], partTo[SWR_TURNED_PARTS_MAX];
-        int parts = 1;
-        partFrom[0] = rowFrom;
-        partTo[0] = rowTo;
-#if PIXEL_SIZE == 16 && !defined SW_DITHERED_BLENDING
-        if (banded) {
-            float alongU = sw_dw * (cosA * (0.5f - pxa) + sinA * oy + localPivotX);
-            float alongV = sh_dh * (-sinA * (0.5f - pxa) + cosA * oy + localPivotY);
-            parts = swrTurnedRowParts(&bands, alongU, bandUx, bandInvUx, alongV, bandVx, bandInvVx,
-                                      rowFrom, rowTo, partFrom, partTo);
-            // Only the parts can be written, so only they stop holding the
-            // clear's colour: the next partial clear has less to rewrite.
-            for (int part = 0; part < parts; part++) swrDirtyRow(swr, cy, partFrom[part], partTo[part]);
-        }
-#endif
-        uintpixel_t* rowDst = dst;
-        int32_t rowTexX = texX, rowTexY = texY;
-        for (int part = 0; part < parts; part++)
-        {
-        // The same values the steps from rowFrom reach, and the same wrap.
-        uint32_t skipped = (uint32_t) (partFrom[part] - rowFrom);
-        dst = rowDst + skipped;
-        texX = (int32_t) ((uint32_t) rowTexX + skipped * (uint32_t) texStepX);
-        texY = (int32_t) ((uint32_t) rowTexY + skipped * (uint32_t) texStepY);
-        for (int cx = partFrom[part]; cx < partTo[part]; cx++, dst++, texX += texStepX, texY += texStepY)
+        for (int cx = rowFrom; cx < rowTo; cx++, dst++, texX += texStepX, texY += texStepY)
         {
             int tx, ty;
             // Far enough from every line between texels (the sprite's edges are two of them)?
@@ -4532,10 +5083,8 @@ static void swrDrawSpriteRotatedInternal(
                 swrCalculateAlphaBlending(dst, src, tintColor, alpha, blendmode);
 #endif
         }
-        }
     }
     #undef SWR_TURNED_SPARE
-    #undef SWR_TURNED_PARTS_MAX
     #undef SWR_TURNED_COLUMNS
     #undef SWR_TURNED_NEAR
     #undef SWR_TURNED_STEP_SPAN
@@ -4946,6 +5495,7 @@ static bool swrFillKnownTiles(SWRenderer* swr, int x1i, int y1i, int xd, int yd,
         uintpixel_t* line = &swr->fb[y * swr->fbPitch];
         uint32_t marked = before[y >> SWR_DIRTY_TILE_H_SHIFT];
         uint32_t span = swrDirtyMask(dx, end);
+        if ((marked & span) == 0 && !changes && !check) continue;
         if ((marked & span) == span) {
             swrDrawHLineInt((Renderer*) swr, dx, y, dw, color, color, alpha);
             continue;
@@ -4982,7 +5532,52 @@ static bool swrFillKnownTiles(SWRenderer* swr, int x1i, int y1i, int xd, int yd,
 }
 #endif
 
-static void swrTiledOwedFill(SWRenderer* swr, int x0, int y0, int x1, int y1);
+static bool swrTiledOwedFill(SWRenderer* swr, int x0, int y0, int x1, int y1);
+
+#ifdef SW_HAS_PREMUL_BLEND
+// Forgets what the main buffer's marks are about, if every tile has one, and has them be about `color` from here on
+// (see SWDirtyBuffer): a tile that is filled with it can then do without.
+static void swrDirtyAbout(SWRenderer* swr, uintpixel_t color)
+{
+    SWDirtyBuffer* d = swr->dirty;
+    if (d == NULL || d->fb != swr->mainFb || d->width != swr->mainWidth || d->height != swr->mainHeight ||
+        (swr->dirtyMark != NULL && swr->dirtyMark != d) || swr->baseMode != 0) return;
+    if (!d->known || d->color != color) {
+        uint32_t all = swrDirtyMask(0, d->width);
+        for (int r = (d->height - 1) >> SWR_DIRTY_TILE_H_SHIFT; r >= 0; r--)
+            if (((d->rows[r] | d->baseRows[r]) & all) != all) return;
+        for (int r = 0; r < SWR_DIRTY_MAX_ROWS; r++) { d->rows[r] |= d->baseRows[r]; d->baseRows[r] = 0; }
+        d->baseValid = false;
+        d->tilePicture.count = 0;
+        d->known = true;
+        d->color = color;
+    }
+    swr->dirtyMark = d;
+}
+
+// An opaque fill of columns x0 to x1 and rows y0 to y1 was made: where its colour is the one the main buffer's marks are
+// about, the tiles it covered hold only that again.
+static void swrDirtyFilled(SWRenderer* swr, int x0, int y0, int x1, int y1, uintpixel_t color)
+{
+    SWDirtyBuffer* d = swr->dirty;
+    if (d == NULL || swr->dirtyMark != d || !d->known || d->color != color || swr->baseMode != 0 ||
+        swr->fb != swr->mainFb || d->fb != swr->mainFb || swr->fbPitch != d->width || d->width != swr->mainWidth) return;
+    x0 = swrMax(swrMax(x0, swr->portX), 0); x1 = swrMin(swrMin(x1, swr->maxX), d->width);
+    y0 = swrMax(swrMax(y0, swr->portY), 0); y1 = swrMin(swrMin(y1, swr->maxY), d->height);
+    // The last tiles across and down end where the buffer does.
+    const int w = 1 << SWR_DIRTY_TILE_W_SHIFT, h = 1 << SWR_DIRTY_TILE_H_SHIFT;
+    if (x1 == d->width) x1 += w - 1;
+    if (y1 == d->height) y1 += h - 1;
+    x0 = (x0 + w - 1) & -w; x1 &= -w;
+    y0 = (y0 + h - 1) & -h; y1 &= -h;
+    if (x0 >= x1) return;
+    uint32_t covered = swrDirtyMask(x0, x1);
+    for (int r = y0 >> SWR_DIRTY_TILE_H_SHIFT; r < y1 >> SWR_DIRTY_TILE_H_SHIFT; r++) {
+        d->rows[r] &= ~covered;
+        d->baseRows[r] &= ~covered;
+    }
+}
+#endif
 
 void swrFillRectangle(Renderer* renderer, float x1, float y1, float x2, float y2, uintpixel_t pxcolor, float alpha)
 {
@@ -5044,7 +5639,7 @@ void swrFillRectangle(Renderer* renderer, float x1, float y1, float x2, float y2
         swr->clearHeld = true;
         swrClearSettle(swr);
     }
-    if (opaque) swrTiledOwedFill(swr, x1i, y1i, x1i + xd, y1i + yd + 1);
+    bool overOwed = opaque && swrTiledOwedFill(swr, x1i, y1i, x1i + xd, y1i + yd + 1);
     if (wholeBuffer && opaque && holdable) {
         swr->clearHeld = true;
         swr->clearHeldColor = pxcolor;
@@ -5053,18 +5648,153 @@ void swrFillRectangle(Renderer* renderer, float x1, float y1, float x2, float y2
         return;
     }
     
+    bool drawn = false;
 #ifdef SW_HAS_PREMUL_BLEND
+    // A panel over a background that is written every frame, its rows left out: the next time this buffer comes, what
+    // nothing was drawn on since is still the panel.
+    if (overOwed) swrDirtyAbout(swr, pxcolor);
     // (An opaque fill of the whole buffer goes the usual way below, which keeps it as the buffer's one colour.)
-    if ((!opaque || !wholeBuffer) && swrFillKnownTiles(swr, x1i, y1i, xd, yd, pxcolor, alphaInt)) return;
+    drawn = (!opaque || !wholeBuffer) && swrFillKnownTiles(swr, x1i, y1i, xd, yd, pxcolor, alphaInt);
+#else
+    (void) overOwed;
 #endif
-    for (int y = 0; y <= yd; y++) {
+    for (int y = 0; y <= yd && !drawn; y++) {
         swrDrawHLineInt(renderer, x1i, y1i + y, xd, pxcolor, pxcolor, alphaInt);
     }
+#ifdef SW_HAS_PREMUL_BLEND
+    if (opaque && swr->blendMode == bm_normal) swrDirtyFilled(swr, x1i, y1i, x1i + xd, y1i + yd + 1, pxcolor);
+#endif
     if (wholeBuffer && opaque) {
         swr->uniformValid = true;
         swr->uniformColor = pxcolor;
     }
 }
+
+#if PIXEL_SIZE == 16 && defined SW_HAS_PREMUL_BLEND && !defined SW_DITHERED_BLENDING
+#define SWR_WAVED_MAX_BANDS 32
+#define SWR_WAVED_MAX_PIXELS 4096
+
+bool swrDrawWavedPicture(SWRenderer* swr, const SWTexture* texture, int sx, int sy, int width, const SWWavedPicture* picture,
+                         float fillY1, float fillY2)
+{
+    static uintpixel_t pixels[SWR_WAVED_MAX_PIXELS]; // the picture as it shows through the fill
+    static uint32_t lineWords[SWR_DIRTY_MAX_W / 2];  // one of its rows, copied across
+    uintpixel_t* line = (uintpixel_t*) (void*) lineWords;
+    int bands = picture->bands, bandRows = picture->bandRows, height = bands * bandRows;
+    int left = swr->portX, top = swr->portY, right = swr->maxX, bottom = swr->maxY;
+    int alpha = swrIntAlpha(picture->fillAlpha);
+    // Unscaled opaque copies on the main buffer only, in a view no smaller than one of them.
+    if (swr->fb != swr->mainFb || swr->blendMode != bm_normal || swr->scaleX != 1.0f || swr->scaleY != 1.0f ||
+        swrIntAlpha(picture->alpha) <= 253 || !swrIsPartialAlpha(alpha) ||
+        bands < 1 || bands > SWR_WAVED_MAX_BANDS || bandRows < 2 || width < 2 || width * height > SWR_WAVED_MAX_PIXELS ||
+        picture->across < 1 || picture->down < 1 ||
+        left < 0 || top < 0 || right > swr->mainWidth || bottom > swr->mainHeight || right > SWR_DIRTY_MAX_W ||
+        right - left < width || bottom - top < height ||
+        sx < 0 || sy < 0 || sx + width > texture->width || sy + height > texture->height)
+        return false;
+
+    // The fill has to reach every pixel of the view (its rows and columns as in swrFillRectangle).
+    float fillX1 = picture->fillX1, fillX2 = picture->fillX2;
+    swrTransformPosIfNeeded(swr, &fillX1, &fillY1);
+    swrTransformPosIfNeeded(swr, &fillX2, &fillY2);
+    if (swrFloor(fillX1) > left || swrCeiling(fillX2) < right || swrFloor(fillY1) > top || swrCeiling(fillY2) < bottom - 1) return false;
+
+    // Where the copies land. The positions are added up as the game does it, so that they round alike, and the copies
+    // must meet: then each band covers one stretch of the columns, and all of them one stretch of the rows.
+    // A copy cut by the edge of the view down to a single column or row is not drawn (the clip in swrDrawSpriteUnpinned
+    // takes one texel more than it cuts off).
+    int first[SWR_WAVED_MAX_BANDS], from[SWR_WAVED_MAX_BANDS], to[SWR_WAVED_MAX_BANDS], firstRow = 0;
+    bool whole = left == 0 && top == 0 && right == swr->mainWidth && bottom == swr->mainHeight && swr->fbPitch == swr->mainWidth;
+    for (int band = 0; band < bands; band++) {
+        float x = picture->x[band], y = picture->y + (float) (band * bandRows);
+        from[band] = to[band] = left;
+        for (int copy = 0; copy < picture->across; copy++, x += (float) width) {
+            float at = x;
+            swrTransformPosIfNeeded(swr, &at, NULL);
+            if (!(at > -10000.0f && at < 10000.0f)) return false;
+            int dx = swrFloor(at);
+            if (copy == 0) first[band] = dx;
+            if (dx != first[band] + copy * width) return false;
+            int start = swrMax(dx, left), end = swrMin(dx + width, right);
+            if (end - start < 2) continue;
+            if (from[band] == to[band]) from[band] = start;
+            to[band] = end;
+        }
+        for (int copy = 0; copy < picture->down; copy++, y += (float) height) {
+            float at = y;
+            swrTransformPosIfNeeded(swr, NULL, &at);
+            if (!(at > -10000.0f && at < 10000.0f)) return false;
+            int dy = swrFloor(at);
+            if (band == 0 && copy == 0) firstRow = dy;
+            if (dy != firstRow + band * bandRows + copy * height) return false;
+        }
+        whole = whole && from[band] == left && to[band] == right;
+    }
+    int start = firstRow, end = firstRow + picture->down * height;
+    if (start < top) {
+        int shown = bandRows - (top - start) % bandRows;
+        start = shown < 2 ? top + shown : top;
+    }
+    if (end > bottom) {
+        int shown = (bottom - firstRow) % bandRows;
+        end = shown == 1 ? bottom - 1 : bottom;
+    }
+    if (start >= end) return false;
+    whole = whole && start == top && end == bottom;
+
+    uintpixel_t color = swrConvertPixel(picture->fillColor);
+    uint32_t srcRedBlue = swrSpreadRedBlue(color) * (uint32_t) alpha, srcGreen = swrGreen(color) * (uint32_t) alpha;
+    bool opaque = true;
+    for (int row = 0; row < height; row++) {
+        const uintpixel_t* source = &texture->buffer[(sy + row) * texture->width + sx];
+        uintpixel_t* shaded = &pixels[row * width];
+        for (int x = 0; x < width; x++) {
+            opaque = opaque && swrIsOpaque(source[x]);
+            shaded[x] = source[x];
+        }
+        swrBlendSolidRow(shaded, (size_t) width, srcRedBlue, srcGreen, (uint32_t) (256 - alpha));
+    }
+    if (!opaque) return false;
+
+    if (whole) {
+        // Nothing drawn or held so far would show.
+        if (swr->layerBatchPending) swrLayerBatchSettle(swr);
+        swrHeldUnderDiscard(swr);
+        swr->clearHeld = false;
+        swrTiledOwedDrop(swr);
+    }
+    swrOverlayFlush(swr);
+    if (whole) swrDirtyAll(swr);
+    Renderer* renderer = &swr->base;
+    for (int y = top; y < start; y++) swrDrawHLineInt(renderer, left, y, right - left, color, color, alpha);
+    for (int row = 0; row < height; row++) {
+        int band = row / bandRows, x0 = from[band], x1 = to[band];
+        const uintpixel_t* shaded = &pixels[row * width];
+        for (int x = x0, column = (x0 - first[band]) % width; x < x1; column = 0) {
+            int count = swrMin(width - column, x1 - x);
+            memcpy(&line[x], &shaded[column], (size_t) count * sizeof(*line));
+            x += count;
+        }
+        int y = firstRow + row;
+        if (y < start) y += (start - y + height - 1) / height * height;
+        for (; y < end; y += height) {
+            if (left < x0) swrDrawHLineInt(renderer, left, y, x0 - left, color, color, alpha);
+            swrDirtyRow(swr, y, x0, x1);
+            memcpy(&swr->fb[y * swr->fbPitch + x0], &line[x0], (size_t) (x1 - x0) * sizeof(*line));
+            if (x1 < right) swrDrawHLineInt(renderer, x1, y, right - x1, color, color, alpha);
+        }
+    }
+    for (int y = end; y < bottom; y++) swrDrawHLineInt(renderer, left, y, right - left, color, color, alpha);
+    return true;
+}
+#else
+bool swrDrawWavedPicture(SWRenderer* swr, const SWTexture* texture, int sx, int sy, int width, const SWWavedPicture* picture,
+                         float fillY1, float fillY2)
+{
+    (void) swr; (void) texture; (void) sx; (void) sy; (void) width; (void) picture; (void) fillY1; (void) fillY2;
+    return false;
+}
+#endif
 
 void swrFillRectangleColor(Renderer* renderer, float x1, float y1, float x2, float y2, uintpixel_t pxcolor1, uintpixel_t pxcolor2, uintpixel_t pxcolor3, uintpixel_t pxcolor4, float alpha)
 {
@@ -5193,6 +5923,8 @@ typedef struct {
     const uintpixel_t* upper;
     const uintpixel_t* lower;
     const uint8_t* coverage;
+    const uint32_t* run; // up to runEnd, when the layer is copied by runs
+    const uint32_t* runEnd;
     SWPipeSpan visible, solid;
 } SWPipeRow;
 
@@ -5237,6 +5969,11 @@ static SWPipeRow swrPipeRow(const SWPipeLayer* layer, int y)
     row.upper = layer->pixels + sy * layer->pitch;
     if (sy2 >= 0) row.lower = layer->pixels + sy2 * layer->pitch;
     if (layer->coverage != NULL) row.coverage = layer->coverage + sy * layer->pitch;
+    if (layer->runs != NULL) {
+        const SWColorSpans* runs = layer->runs->texture;
+        row.run = &runs->runs[runs->rows[sy]];
+        row.runEnd = &runs->runs[runs->rows[sy + 1]];
+    }
 
     int from = 0, to = layer->dw;
     if (layer->box) {
@@ -5264,6 +6001,18 @@ static void swrDrawPipeSpan(const SWPipeRow* row, uintpixel_t* dst, int from, in
 {
     if (from >= to) return;
     const SWPipeLayer* layer = row->layer;
+    if (layer->runs != NULL) {
+        // Which of the layer's own columns these are, counted as its texture's go.
+        int first = layer->flipX ? layer->dx + layer->dw - to : from - layer->dx, end = first + (to - from);
+        for (int i = 0; i < layer->runs->stretches; ++i) {
+            SWPipeStretch s = layer->runs->stretch[i];
+            int a = swrMax(first, s.from), b = swrMin(end, s.to);
+            if (a >= b) continue;
+            uintpixel_t* target = dst + layer->dx + (layer->flipX ? layer->dw - b : a);
+            swrCopyRuns(target, row->upper, row->run, row->runEnd, s.column + a - s.from, s.column + b - s.from, layer->flipX);
+        }
+        return;
+    }
     int col = from - layer->dx;
     int step = layer->xstep;
     if (layer->flipX) { col = layer->dw - 1 - col; step = -step; }
@@ -5330,9 +6079,34 @@ static void swrDrawPipeRow(const SWPipeRow* row, uintpixel_t* dst, SWPipeSpan fi
     swrDrawPipeSpan(row, dst, from, to);
 }
 
+// Has a layer copied by its texture's runs, if it is not averaged from several texels, hardly stretched across, and its
+// tint stays the same from frame to frame. `runs` is for the layer to keep.
+static void swrPipeLayerByRuns(SWRenderer* swr, SWPipeLayer* layer, SWTexture* texture, SWPipeRuns* runs)
+{
+    if (layer->dh == 0 || layer->box || layer->pixels != texture->buffer) return;
+    int count = 0;
+    for (int col = 0; col < layer->dw; ++col) {
+        int column = layer->sx + ((col * layer->xstep) >> 14);
+        SWPipeStretch* last = count > 0 ? &runs->stretch[count - 1] : NULL;
+        if (last == NULL || last->column + (col - last->from) != column) {
+            if (count == SWR_PIPE_STRETCHES) return;
+            last = &runs->stretch[count++];
+            *last = (SWPipeStretch) { (int16_t) col, 0, (int16_t) column };
+        }
+        last->to = (int16_t) (col + 1);
+    }
+    runs->stretches = count;
+    runs->texture = swrOpaqueRuns(texture);
+    const uintpixel_t* texels = (layer->tint & 0x7fff) == 0x7fff ? texture->buffer : swrTintedTexels(swr, texture, layer->tint);
+    if (runs->texture == NULL || texels == NULL) return;
+    layer->pixels = texels;
+    layer->runs = runs;
+}
+
 static void swrComposePipeLayers(SWRenderer* swr)
 {
     SWPipeLayer layers[3] = {0};
+    SWPipeRuns runs[3];
     int top = swr->maxY, bottom = swr->portY;
     swr->pipeCount = 0;
     // Prepare back to front so the first half-size draw still picks the phase.
@@ -5343,6 +6117,7 @@ static void swrComposePipeLayers(SWRenderer* swr)
                               call->sx, call->sy, call->sw, call->sh, call->tintColor, call->alpha,
                               false, SWR_CONTRAST_NONE);
         if (layers[i].dh == 0) continue;
+        swrPipeLayerByRuns(swr, &layers[i], call->texture, &runs[i]);
         top = swrMin(top, layers[i].dy);
         bottom = swrMax(bottom, layers[i].dy + layers[i].dh);
     }
@@ -6170,6 +6945,8 @@ static void swrTiledRowsWrite(SWRenderer* swr, uintpixel_t color, int count, int
 //  - so does whatever reads the buffer, the end of the frame included.
 // The passes and fills they are worked out from stay in swrTiledHeld and
 // swrFillHeld until then. A wrong guess costs nothing but the bookkeeping.
+// Until they are written, the tiles in them still hold what was drawn there
+// the last time the buffer was used, and keep the marks they have from then.
 #define SWR_TILED_OWED_MIN 16 // fewer covered rows are not worth it
 static struct {
     int y0, y1;         // the rows owed; y0 == y1: none
@@ -6184,7 +6961,23 @@ static SWDirtyBuffer swrTiledOwedMark; // stands in for dirtyMark while rows are
 static void swrTiledOwedClear(SWRenderer* swr)
 {
     swrTiledOwed.y0 = swrTiledOwed.y1 = 0;
-    if (swr->dirtyMark == &swrTiledOwedMark) swr->dirtyMark = NULL; // all marked, as swrDirtyAll left it
+    if (swr->dirtyMark == &swrTiledOwedMark) swr->dirtyMark = swr->dirty;
+}
+
+// Marks everything but the tiles wholly in rows y0 to y1, about to be owed, which stay as they are.
+static void swrTiledOwedMarks(SWRenderer* swr, int y0, int y1)
+{
+    SWDirtyBuffer* d = swr->dirty;
+    if (d == NULL) return;
+    bool known = d->known && d->fb == swr->mainFb && d->width == swr->mainWidth && d->height == swr->mainHeight;
+    int first = (y0 + (1 << SWR_DIRTY_TILE_H_SHIFT) - 1) >> SWR_DIRTY_TILE_H_SHIFT;
+    int end = y1 >= d->height ? SWR_DIRTY_MAX_ROWS : y1 >> SWR_DIRTY_TILE_H_SHIFT;
+    for (int r = 0; r < SWR_DIRTY_MAX_ROWS; r++) {
+        d->rows[r] = known && r >= first && r < end ? d->rows[r] | d->baseRows[r] : ~0u;
+        d->baseRows[r] = 0;
+    }
+    d->baseValid = false;
+    d->tilePicture.count = 0;
 }
 
 static void swrTiledOwedWrite(SWRenderer* swr, int y0, int y1)
@@ -6197,6 +6990,7 @@ void swrTiledOwedSettle(SWRenderer* swr)
     if (swrTiledOwed.y0 == swrTiledOwed.y1) return;
     int y0 = swrTiledOwed.y0, y1 = swrTiledOwed.y1;
     swrTiledOwedClear(swr);
+    swrDirtyAll(swr);
     swrTiledOwedWrite(swr, y0, y1);
 }
 
@@ -6210,13 +7004,13 @@ NOINLINE void swrTiledOwedTouched(SWRenderer* swr, int y0, int y1)
     if (y0 < swrTiledOwed.y1 && y1 > swrTiledOwed.y0) swrTiledOwedSettle(swr);
 }
 
-// An opaque fill of columns x0 to x1 and rows y0 to y1 is about to be made.
-static void swrTiledOwedFill(SWRenderer* swr, int x0, int y0, int x1, int y1)
+// An opaque fill of columns x0 to x1 and rows y0 to y1 is about to be made. Returns whether it covers rows that were owed.
+static bool swrTiledOwedFill(SWRenderer* swr, int x0, int y0, int x1, int y1)
 {
     bool owed = swrTiledOwed.y0 != swrTiledOwed.y1;
-    if (!owed && !swrTiledOwed.watching) return;
-    if (swr->fb != swr->mainFb || swr->fbPitch != swr->mainWidth || swr->blendMode != bm_normal) return;
-    if (x0 > 0 || x1 < swr->mainWidth || swr->portX > 0 || swr->maxX < swr->mainWidth) return;
+    if (!owed && !swrTiledOwed.watching) return false;
+    if (swr->fb != swr->mainFb || swr->fbPitch != swr->mainWidth || swr->blendMode != bm_normal) return false;
+    if (x0 > 0 || x1 < swr->mainWidth || swr->portX > 0 || swr->maxX < swr->mainWidth) return false;
     if (y0 < swr->portY) y0 = swr->portY;
     if (y1 > swr->maxY) y1 = swr->maxY;
     if (y0 < 0) y0 = 0;
@@ -6229,18 +7023,22 @@ static void swrTiledOwedFill(SWRenderer* swr, int x0, int y0, int x1, int y1)
         swrTiledOwed.coverHeight = swr->mainHeight;
     }
     int from = swrTiledOwed.y0, to = swrTiledOwed.y1;
-    if (!owed || y0 >= to || y1 <= from) return;
+    if (!owed || y0 >= to || y1 <= from) return false;
     swrTiledOwedClear(swr);
+    swrDirtyRect(swr, 0, from, swr->mainWidth, y0);
     swrTiledOwedWrite(swr, from, y0);
+    swrDirtyRect(swr, 0, y1, swr->mainWidth, to);
     swrTiledOwedWrite(swr, y1, to);
+    return true;
 }
 #else
 void swrTiledOwedSettle(SWRenderer* swr) { (void) swr; }
 void swrTiledOwedDrop(SWRenderer* swr) { (void) swr; }
 void swrTiledOwedTouched(SWRenderer* swr, int y0, int y1) { (void) swr; (void) y0; (void) y1; }
-static void swrTiledOwedFill(SWRenderer* swr, int x0, int y0, int x1, int y1)
+static bool swrTiledOwedFill(SWRenderer* swr, int x0, int y0, int x1, int y1)
 {
     (void) swr; (void) x0; (void) y0; (void) x1; (void) y1;
+    return false;
 }
 #endif
 
@@ -6249,8 +7047,8 @@ static void swrTiledOwedFill(SWRenderer* swr, int x0, int y0, int x1, int y1)
 void swrTiledHeldWrite(SWRenderer* swr, uintpixel_t color)
 {
     swrTiledOwedDrop(swr); // everything is written again
-    swrDirtyAll(swr);
 #if PIXEL_SIZE != 16 || !defined SW_HAS_PREMUL_BLEND || defined SW_DITHERED_BLENDING
+    swrDirtyAll(swr);
     swrFillPixels(swr->mainFb, (size_t) swr->mainWidth * swr->mainHeight, color);
 #else
     static int off = -1, check;
@@ -6272,9 +7070,12 @@ void swrTiledHeldWrite(SWRenderer* swr, uintpixel_t color)
     swrTiledOwed.coverY0 = swrTiledOwed.coverY1 = 0;
     swrTiledOwed.watching = !off;
     if (y0 == y1) {
+        swrDirtyAll(swr);
         swrTiledRowsWrite(swr, color, count, fills, 0, height);
         return;
     }
+    if (check) swrDirtyAll(swr);
+    else swrTiledOwedMarks(swr, y0, y1);
     swrTiledRowsWrite(swr, color, count, fills, 0, y0);
     swrTiledRowsWrite(swr, color, count, fills, y1, height);
     // BS_CHECK_COVERED=1 (a desktop check): a draw that uses an owed row without saying so shows up as this colour.
@@ -6302,7 +7103,6 @@ typedef struct {
     uint32_t tint;
     int screenX, screenY, portX, portY, portW, portH;
 } SWRasterKey;
-typedef struct { int16_t x, y; uint16_t count, offset; } SWRasterSpan;
 typedef struct {
     SWRasterKey key;
     size_t bytes;
@@ -6345,46 +7145,87 @@ static void swrDropRotatedRaster(SWRotatedRasterCache* cache)
     cache->count--;
 }
 
-static SWRotatedRaster* swrBuildRotatedRaster(SWRenderer* swr, SWRotatedRasterCache* cache,
-                                              SWTexture* texture, const SWRasterKey* key,
-                                              int radius, bool stationary, bool speedVine, int slots, size_t limit)
+// A new raster in the cache, to be filled in with its runs and then their pixels. NULL when there is no room for it.
+static SWRotatedRaster* swrAddRotatedRaster(SWRotatedRasterCache* cache, const SWRasterKey* key, int spans, int pixels, int slots, size_t limit)
+{
+    size_t bytes = sizeof(SWRotatedRaster) + spans * sizeof(SWRasterSpan) + pixels * sizeof(uintpixel_t);
+    if (pixels > UINT16_MAX || bytes > limit - sizeof(*cache)) return NULL;
+    while (cache->count > 0 && (cache->count >= slots || bytes > limit - cache->bytes ||
+                                bytes > SWR_TOTAL_RASTER_BYTES - swrRotatedRasterBytes))
+        swrDropRotatedRaster(cache);
+    SWRotatedRaster* entry = bytes <= SWR_TOTAL_RASTER_BYTES - swrRotatedRasterBytes ? malloc(bytes) : NULL;
+    if (entry == NULL) return NULL;
+    entry->key = *key;
+    entry->bytes = bytes;
+    entry->count = spans;
+    cache->entries[(cache->first + cache->count++) % SWR_RASTER_CAPACITY] = entry;
+    cache->bytes += bytes;
+    swrRotatedRasterBytes += bytes;
+    return entry;
+}
+
+// Draws a sprite in a pose there is no raster for. Where its pixels went is noted down on the way, for one to be made
+// from them, unless some of it is off the target and the raster is not for this place alone. OTHER: it drew nothing.
+static SWRasterPath swrDrawNewRaster(SWRenderer* swr, SWRotatedRasterCache* cache, SWTexture* texture, int x, int y,
+                                     const SWRasterKey* key, bool stationary, int slots, size_t limit)
+{
+    enum { MOST_RUNS = 2048 };
+    bool flipX = key->dw < 0, flipY = key->dh < 0;
+    int w = swrAbs(key->dw), h = swrAbs(key->dh);
+    SWTurnedDraw t;
+    SWTurnedUse use = swrPrepareTurned(swr, &t, flipX ? x - w : x, flipY ? y - h : y, w, h, texture, key->sx, key->sy, key->sw, key->sh,
+                                       flipX, flipY, (uintpixel_t) key->tint, 256, swrSpriteRotation(swr, key->angle),
+                                       flipX ? w - key->px : key->px, flipY ? h - key->py : key->py);
+    if (use != SWR_TURNED_DRAW) return use == SWR_TURNED_NOTHING ? SWR_RASTER_BUILT : SWR_RASTER_OTHER;
+    SWTurnedNote note = { .limit = MOST_RUNS, .x = x, .y = y };
+    if (stationary || t.whole) note.spans = (SWRasterSpan*) malloc(MOST_RUNS * sizeof(SWRasterSpan));
+    if (note.spans == NULL) {
+        if ((key->tint & 0x7fff) == 0x7fff) swrDrawTurnedPlain(swr, &t);
+        else swrDrawTurnedTinted(swr, &t);
+        return SWR_RASTER_BUILT;
+    }
+    swrDrawTurnedNoting(swr, &t, &note);
+    SWRotatedRaster* entry = note.count <= note.limit ? swrAddRotatedRaster(cache, key, note.count, note.pixels, slots, limit) : NULL;
+    if (entry != NULL) {
+        uintpixel_t* colors = (uintpixel_t*) (entry->spans + entry->count);
+        memcpy(entry->spans, note.spans, (size_t) entry->count * sizeof(SWRasterSpan));
+        for (int i = 0; i < entry->count; ++i) {
+            SWRasterSpan span = entry->spans[i];
+            swrCopyPixels(colors + span.offset, swr->fb + (y + span.y) * swr->fbPitch + x + span.x, span.count);
+        }
+    }
+    free(note.spans);
+    return SWR_RASTER_BUILT;
+}
+
+// The raster of Speed's fully grown vine.
+static SWRotatedRaster* swrBuildVineRaster(SWRenderer* swr, SWRotatedRasterCache* cache, SWTexture* texture, const SWRasterKey* key)
 {
     SWRotatedCapture raster = {0};
-    if (stationary && key->portX >= 0) {
+    int x = key->screenX, y = key->screenY;
+    if (key->portX >= 0) {
         // Keep the real viewport and coordinates for the long vine's sampler.
-        swrDrawSpriteRotatedInternal(&swr->base, key->screenX, key->screenY, key->dw, key->dh, texture,
+        swrDrawSpriteRotatedInternal(&swr->base, x, y, key->dw, key->dh, texture,
                                      key->sx, key->sy, key->sw, key->sh,
                                      (uintpixel_t) key->tint, 256, key->angle, key->px, key->py, &raster,
-                                     speedVine && key->dw == (SWR_VINE_W + 1) / 2 && key->dh == SWR_GROWTH_HEIGHT &&
-                                     key->py == 5.5f);
-        if (raster.pixels == NULL) return NULL;
-        raster.x -= key->screenX;
-        raster.y -= key->screenY;
+                                     key->dw == (SWR_VINE_W + 1) / 2 && key->dh == SWR_GROWTH_HEIGHT && key->py == 5.5f);
     } else {
-        int side = radius * 2 + 1;
-        int x = radius + (key->dw < 0 ? (int) key->px : -(int) key->px);
-        int y = radius + (key->dh < 0 ? (int) key->py : -(int) key->py);
+        // The negative clip starts mark a vine captured with a shake margin.
         SWRenderer scratch = {0};
-        scratch.portW = scratch.maxX = scratch.portH = scratch.maxY = side;
         scratch.blendMode = bm_normal;
-        if (stationary) {
-            // The negative clip starts mark a vine captured with a shake margin.
-            x = key->screenX;
-            y = key->screenY;
-            scratch.portX = key->portX;
-            scratch.portY = key->portY;
-            scratch.portW = key->portW;
-            scratch.portH = key->portH;
-            scratch.maxX = scratch.portX + scratch.portW;
-            scratch.maxY = scratch.portY + scratch.portH;
-        }
+        scratch.portX = key->portX;
+        scratch.portY = key->portY;
+        scratch.portW = key->portW;
+        scratch.portH = key->portH;
+        scratch.maxX = scratch.portX + scratch.portW;
+        scratch.maxY = scratch.portY + scratch.portH;
         swrDrawSpriteRotatedInternal(&scratch.base, x, y, key->dw, key->dh, texture,
                                      key->sx, key->sy, key->sw, key->sh,
-                                     (uintpixel_t) key->tint, 256, key->angle, key->px, key->py, &raster, stationary);
-        if (raster.pixels == NULL) return NULL;
-        raster.x -= x;
-        raster.y -= y;
+                                     (uintpixel_t) key->tint, 256, key->angle, key->px, key->py, &raster, true);
     }
+    if (raster.pixels == NULL) return NULL;
+    raster.x -= x;
+    raster.y -= y;
 
     int spans = 0, opaque = 0;
     for (int row = 0; row < raster.height; ++row) {
@@ -6397,19 +7238,8 @@ static SWRotatedRaster* swrBuildRotatedRaster(SWRenderer* swr, SWRotatedRasterCa
             inside = covered;
         }
     }
-    size_t bytes = sizeof(SWRotatedRaster) + spans * sizeof(SWRasterSpan) + opaque * sizeof(*raster.pixels);
-    if (opaque > UINT16_MAX || bytes > limit - sizeof(*cache)) {
-        free(raster.pixels);
-        return NULL;
-    }
-    while (cache->count > 0 && (cache->count >= slots || bytes > limit - cache->bytes ||
-                                bytes > SWR_TOTAL_RASTER_BYTES - swrRotatedRasterBytes))
-        swrDropRotatedRaster(cache);
-    SWRotatedRaster* entry = bytes <= SWR_TOTAL_RASTER_BYTES - swrRotatedRasterBytes ? malloc(bytes) : NULL;
+    SWRotatedRaster* entry = swrAddRotatedRaster(cache, key, spans, opaque, SWR_SPEED_VINE_SLOTS, SWR_VINE_BYTES);
     if (entry != NULL) {
-        entry->key = *key;
-        entry->bytes = bytes;
-        entry->count = spans;
         uintpixel_t* colors = (uintpixel_t*) (entry->spans + spans);
         int index = 0, offset = 0;
         for (int row = 0; row < raster.height; ++row) {
@@ -6425,9 +7255,6 @@ static SWRotatedRaster* swrBuildRotatedRaster(SWRenderer* swr, SWRotatedRasterCa
                 offset += length;
             }
         }
-        cache->entries[(cache->first + cache->count++) % SWR_RASTER_CAPACITY] = entry;
-        cache->bytes += bytes;
-        swrRotatedRasterBytes += bytes;
     }
     free(raster.pixels);
     return entry;
@@ -6475,13 +7302,12 @@ static SWRasterPath swrDrawRotatedRaster(SWRenderer* swr, SWTexture* texture, in
         int buildLimit = speedVine ? SWR_SPEED_VINE_BUILDS : stationary ? 1 :
                          eye ? SWR_EYE_BUILDS : SWR_RASTER_BUILDS;
         if (cache->builds >= buildLimit) return SWR_RASTER_OTHER;
-        // The Manhattan extent bounds the rotated corners in both axes.
-        int radius = stationary ? 0 : swrCeiling(fmaxf(key->px, w - key->px) + fmaxf(key->py, h - key->py)) + 2;
-        if (radius > 64) return SWR_RASTER_OTHER;
         cache->builds++;
-        int slots = speedVine ? SWR_SPEED_VINE_SLOTS : stationary ? SWR_VINE_SLOTS : turned ? SWR_TURNED_SLOTS : SWR_RASTER_SLOTS;
-        size_t limit = stationary ? SWR_VINE_BYTES : eye ? SWR_EYE_BYTES : SWR_RASTER_BYTES;
-        entry = swrBuildRotatedRaster(swr, cache, texture, key, radius, stationary, speedVine, slots, limit);
+        if (!speedVine)
+            return swrDrawNewRaster(swr, cache, texture, x, y, key, stationary,
+                                    stationary ? SWR_VINE_SLOTS : turned ? SWR_TURNED_SLOTS : SWR_RASTER_SLOTS,
+                                    stationary ? SWR_VINE_BYTES : eye ? SWR_EYE_BYTES : SWR_RASTER_BYTES);
+        entry = swrBuildVineRaster(swr, cache, texture, key);
         if (entry == NULL) return SWR_RASTER_OTHER;
         path = SWR_RASTER_BUILT;
     }
@@ -6527,6 +7353,7 @@ void swrFreeRotatedRasters(SWTexture* texture)
     swrFreeRasterCache(&texture->eyeRasters);
     free(texture->vineGrowthRows);
     texture->vineGrowthRows = NULL;
+    swrFreeOutlines(texture);
 #else
     (void) texture;
 #endif

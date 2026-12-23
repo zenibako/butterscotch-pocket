@@ -3043,14 +3043,14 @@ static RValue builtin_arctan2(MAYBE_UNUSED VMContext* ctx, RValue* args, int32_t
 static RValue builtin_darctan(MAYBE_UNUSED VMContext* ctx, RValue* args, int32_t argCount) {
     REQUIRE_ARGC_AT_LEAST("darctan", 1, RValue_makeReal(0.0));
     GMLReal y = RValue_toReal(args[0]);
-    return RValue_makeReal(GMLReal_atan(y) * (180.0 / M_PI));
+    return RValue_makeReal(GMLReal_degrees(GMLReal_atan(y)));
 }
 
 static RValue builtin_darctan2(MAYBE_UNUSED VMContext* ctx, RValue* args, int32_t argCount) {
     REQUIRE_ARGC_AT_LEAST("darctan2", 2, RValue_makeReal(0.0));
     GMLReal y = RValue_toReal(args[0]);
     GMLReal x = RValue_toReal(args[1]);
-    return RValue_makeReal(GMLReal_atan2(y, x) * (180.0 / M_PI));
+    return RValue_makeReal(GMLReal_degrees(GMLReal_atan2(y, x)));
 }
 
 static RValue builtin_sin(MAYBE_UNUSED VMContext* ctx, RValue* args, int32_t argCount) {
@@ -3075,37 +3075,37 @@ static RValue builtin_arccos(MAYBE_UNUSED VMContext* ctx, RValue* args, int32_t 
 
 static RValue builtin_dsin(MAYBE_UNUSED VMContext* ctx, RValue* args, int32_t argCount) {
     REQUIRE_ARGC_AT_LEAST("dsin", 1, RValue_makeReal(0.0));
-    return RValue_makeReal(GMLReal_sin(RValue_toReal(args[0]) * (M_PI / 180.0)));
+    return RValue_makeReal(GMLReal_sin(GMLReal_radians(RValue_toReal(args[0]))));
 }
 
 static RValue builtin_dcos(MAYBE_UNUSED VMContext* ctx, RValue* args, int32_t argCount) {
     REQUIRE_ARGC_AT_LEAST("dcos", 1, RValue_makeReal(0.0));
-    return RValue_makeReal(GMLReal_cos(RValue_toReal(args[0]) * (M_PI / 180.0)));
+    return RValue_makeReal(GMLReal_cos(GMLReal_radians(RValue_toReal(args[0]))));
 }
 
 static RValue builtin_dtan(MAYBE_UNUSED VMContext* ctx, RValue* args, int32_t argCount) {
     REQUIRE_ARGC_AT_LEAST("dtan", 1, RValue_makeReal(0.0));
-    return RValue_makeReal(GMLReal_tan(RValue_toReal(args[0]) * (M_PI / 180.0)));
+    return RValue_makeReal(GMLReal_tan(GMLReal_radians(RValue_toReal(args[0]))));
 }
 
 static RValue builtin_darcsin(MAYBE_UNUSED VMContext* ctx, RValue* args, int32_t argCount) {
     REQUIRE_ARGC_AT_LEAST("darcsin", 1, RValue_makeReal(0.0));
-    return RValue_makeReal(GMLReal_asin(RValue_toReal(args[0]) * (M_PI / 180.0)));
+    return RValue_makeReal(GMLReal_asin(GMLReal_radians(RValue_toReal(args[0]))));
 }
 
 static RValue builtin_darccos(MAYBE_UNUSED VMContext* ctx, RValue* args, int32_t argCount) {
     REQUIRE_ARGC_AT_LEAST("darccos", 1, RValue_makeReal(0.0));
-    return RValue_makeReal(GMLReal_acos(RValue_toReal(args[0]) * (M_PI / 180.0)));
+    return RValue_makeReal(GMLReal_acos(GMLReal_radians(RValue_toReal(args[0]))));
 }
 
 static RValue builtin_degtorad(MAYBE_UNUSED VMContext* ctx, RValue* args, int32_t argCount) {
     REQUIRE_ARGC_AT_LEAST("degtorad", 1, RValue_makeReal(0.0));
-    return RValue_makeReal(RValue_toReal(args[0]) * (M_PI / 180.0));
+    return RValue_makeReal(GMLReal_radians(RValue_toReal(args[0])));
 }
 
 static RValue builtin_radtodeg(MAYBE_UNUSED VMContext* ctx, RValue* args, int32_t argCount) {
     REQUIRE_ARGC_AT_LEAST("radtodeg", 1, RValue_makeReal(0.0));
-    return RValue_makeReal(RValue_toReal(args[0]) * (180.0 / M_PI));
+    return RValue_makeReal(GMLReal_degrees(RValue_toReal(args[0])));
 }
 
 static RValue builtin_clamp(MAYBE_UNUSED VMContext* ctx, RValue* args, int32_t argCount) {
@@ -3317,7 +3317,7 @@ static RValue builtin_point_direction(MAYBE_UNUSED VMContext* ctx, RValue* args,
         else if (y < 0) return RValue_makeReal(90.0);
         else return RValue_makeReal(0.0);
     } else {
-        GMLReal dd = 180.0 * GMLReal_atan2(y, x) / M_PI;
+        GMLReal dd = GMLReal_degrees(GMLReal_atan2(y, x));
         dd = GMLReal_bankersRound(dd * 1000000.0) / 1000000.0;
         if (dd <= 0.0) {
             return RValue_makeReal(-dd);
@@ -3341,7 +3341,7 @@ static RValue builtin_move_towards_point(VMContext* ctx, RValue* args, MAYBE_UNU
     Instance* inst = ctx->currentCallFrame->self;
     GMLReal dx = targetX - inst->x;
     GMLReal dy = targetY - inst->y;
-    GMLReal dir = GMLReal_atan2(-dy, dx) * (180.0 / M_PI);
+    GMLReal dir = GMLReal_degrees(GMLReal_atan2(-dy, dx));
     if (dir < 0.0) dir += 360.0;
     inst->direction = (float) dir;
     inst->speed = (float) spd;
@@ -3397,7 +3397,7 @@ static RValue builtin_move_wrap(VMContext* ctx, RValue* args, MAYBE_UNUSED int32
 static RValue builtin_lengthdir_x(MAYBE_UNUSED VMContext* ctx, RValue* args, int32_t argCount) {
     REQUIRE_ARGC_AT_LEAST("lengthdir_x", 2, RValue_makeReal(0.0));
     GMLReal len = RValue_toReal(args[0]);
-    GMLReal dir = RValue_toReal(args[1]) * (M_PI / 180.0);
+    GMLReal dir = GMLReal_radians(RValue_toReal(args[1]));
     GMLReal result = len * GMLReal_cos(dir);
     if ((GMLReal) 1e-4 > GMLReal_fabs(result)) result = 0.0;
     return RValue_makeReal(result);
@@ -3406,7 +3406,7 @@ static RValue builtin_lengthdir_x(MAYBE_UNUSED VMContext* ctx, RValue* args, int
 static RValue builtin_lengthdir_y(MAYBE_UNUSED VMContext* ctx, RValue* args, int32_t argCount) {
     REQUIRE_ARGC_AT_LEAST("lengthdir_y", 2, RValue_makeReal(0.0));
     GMLReal len = RValue_toReal(args[0]);
-    GMLReal dir = RValue_toReal(args[1]) * (M_PI / 180.0);
+    GMLReal dir = GMLReal_radians(RValue_toReal(args[1]));
     GMLReal result = -len * GMLReal_sin(dir);
     if ((GMLReal) 1e-4 > GMLReal_fabs(result)) result = 0.0;
     return RValue_makeReal(result);
@@ -7751,7 +7751,7 @@ static RValue builtinMpLinearStepCommon(VMContext* ctx, GMLReal goalX, GMLReal g
     // Check whether free
     if (!mpTestFree(runner, inst, newX, newY, objIndex, checkall)) return RValue_makeBool(reached);
 
-    inst->direction = (float) (GMLReal_atan2(-(newY - inst->y), newX - inst->x) * (180.0 / M_PI));
+    inst->direction = (float) GMLReal_degrees(GMLReal_atan2(-(newY - inst->y), newX - inst->x));
     inst->x = (float) newX;
     inst->y = (float) newY;
     SpatialGrid_markInstanceAsDirty(ctx->runner->spatialGrid, inst);
@@ -7795,7 +7795,7 @@ static bool mpTryDir(GMLReal dir, Runner* runner, Instance* inst, GMLReal speed,
     // See whether angle is acceptable
     if (mpDiffDir(dir, inst->direction) > runner->mpPotMaxrot) return false;
 
-    GMLReal dirRad = dir * (M_PI / 180.0);
+    GMLReal dirRad = GMLReal_radians(dir);
     GMLReal cosDir = GMLReal_cos(dirRad);
     GMLReal sinDir = GMLReal_sin(dirRad);
 
@@ -7831,7 +7831,7 @@ static RValue builtinMpPotentialStepCommon(VMContext* ctx, GMLReal goalX, GMLRea
     GMLReal dist = GMLReal_sqrt(dx * dx + dy * dy);
     if (stepsize >= dist) {
         if (mpTestFree(runner, inst, goalX, goalY, objIndex, checkall)) {
-            GMLReal dir = GMLReal_atan2(-(goalY - inst->y), goalX - inst->x) * (180.0 / M_PI);
+            GMLReal dir = GMLReal_degrees(GMLReal_atan2(-(goalY - inst->y), goalX - inst->x));
             inst->direction = (float) dir;
             inst->x = (float) goalX;
             inst->y = (float) goalY;
@@ -7841,7 +7841,7 @@ static RValue builtinMpPotentialStepCommon(VMContext* ctx, GMLReal goalX, GMLRea
     }
 
     // Try directions as much as possible towards the goal
-    GMLReal goaldir = GMLReal_atan2(-(goalY - inst->y), goalX - inst->x) * (180.0 / M_PI);
+    GMLReal goaldir = GMLReal_degrees(GMLReal_atan2(-(goalY - inst->y), goalX - inst->x));
     GMLReal curdir = 0.0;
     while (180.0 > curdir) {
         if (mpTryDir(goaldir - curdir, runner, inst, stepsize, objIndex, checkall)) return RValue_makeBool(false);
@@ -10844,8 +10844,8 @@ static void moveBounceCommon(Runner* runner, Instance* inst, bool advanced, bool
         GMLReal rdir = dir;
         for (int32_t i = 1; 2 * n > i; i++) {
             ldir -= 180.0 / (GMLReal) n;
-            GMLReal xn = xx + inst->speed * GMLReal_cos(ldir * (M_PI / 180.0));
-            GMLReal yn = yy - inst->speed * GMLReal_sin(ldir * (M_PI / 180.0));
+            GMLReal xn = xx + inst->speed * GMLReal_cos(GMLReal_radians(ldir));
+            GMLReal yn = yy - inst->speed * GMLReal_sin(GMLReal_radians(ldir));
             if (bounceTestFree(runner, inst, xn, yn, useall)) {
                 break;
             }
@@ -10854,8 +10854,8 @@ static void moveBounceCommon(Runner* runner, Instance* inst, bool advanced, bool
         {
         for (int32_t i = 1; 2 * n > i; i++) {
             rdir += 180.0 / (GMLReal) n;
-            GMLReal xn = xx + inst->speed * GMLReal_cos(rdir * (M_PI / 180.0));
-            GMLReal yn = yy - inst->speed * GMLReal_sin(rdir * (M_PI / 180.0));
+            GMLReal xn = xx + inst->speed * GMLReal_cos(GMLReal_radians(rdir));
+            GMLReal yn = yy - inst->speed * GMLReal_sin(GMLReal_radians(rdir));
             if (bounceTestFree(runner, inst, xn, yn, useall)) {
                 break;
             }
@@ -10915,7 +10915,7 @@ static RValue builtin_move_bounce_all(VMContext* ctx, RValue* args, int32_t argC
 // Steps the current instance up to maxdist pixels in "dir" (degrees), stopping the unit before it would collide. useall=true tests all instances, false tests only solids.
 static void moveContactCommon(Runner* runner, Instance* inst, GMLReal dir, GMLReal maxdist, bool useall) {
     int32_t steps = (maxdist <= 0.0) ? 1000 : (int32_t) GMLReal_bankersRound(maxdist);
-    GMLReal rad = dir * (M_PI / 180.0);
+    GMLReal rad = GMLReal_radians(dir);
     GMLReal dx = GMLReal_cos(rad);
     GMLReal dy = -GMLReal_sin(rad);
     if (!bounceTestFree(runner, inst, inst->x, inst->y, useall)) {
@@ -10963,7 +10963,7 @@ static RValue builtin_action_move_contact(VMContext* ctx, RValue* args, MAYBE_UN
 // Moves the current instance up to maxdist pixels in "dir" (degrees) until it is no longer colliding (lands in a free spot). The inverse of moveContactCommon: if the current position is already free the instance is not moved. useall=true tests all instances, false tests only solids.
 static void moveOutsideCommon(Runner* runner, Instance* inst, GMLReal dir, GMLReal maxdist, bool useall) {
     int32_t steps = (maxdist <= 0.0) ? 1000 : (int32_t) GMLReal_bankersRound(maxdist);
-    GMLReal rad = dir * (M_PI / 180.0);
+    GMLReal rad = GMLReal_radians(dir);
     GMLReal dx = GMLReal_cos(rad);
     GMLReal dy = -GMLReal_sin(rad);
     if (bounceTestFree(runner, inst, inst->x, inst->y, useall)) {
@@ -13316,7 +13316,7 @@ static RValue builtin_motion_add(VMContext* ctx, RValue* args, int32_t argCount)
 
     GMLReal dir = RValue_toReal(args[0]);
     GMLReal spd = RValue_toReal(args[1]);
-    GMLReal rad = dir * (M_PI / 180.0);
+    GMLReal rad = GMLReal_radians(dir);
 
     inst->hspeed += (float)(GMLReal_cos(rad) * spd);
     inst->vspeed += (float)(-GMLReal_sin(rad) * spd);
@@ -13333,7 +13333,7 @@ static RValue builtin_motion_set(VMContext* ctx, RValue* args, int32_t argCount)
 
     GMLReal dir = RValue_toReal(args[0]);
     GMLReal spd = RValue_toReal(args[1]);
-    GMLReal rad = dir * (M_PI / 180.0);
+    GMLReal rad = GMLReal_radians(dir);
 
     inst->hspeed = (float)(GMLReal_cos(rad) * spd);
     inst->vspeed = (float)(-GMLReal_sin(rad) * spd);
@@ -21168,8 +21168,8 @@ static void particleUpdateSystem(Runner* runner, int32_t systemId) {
         if (type->gravityAmount != 0.0) {
             // Gravity folds into the velocity vector permanently, so later speed/direction increments
             // apply on top of it. Matches GameMaker, where gravity bends a particle's course for good.
-            GMLReal baseRadians = particle->direction * PARTICLE_DEG2RAD;
-            GMLReal gravityRadians = type->gravityDirection * PARTICLE_DEG2RAD;
+            GMLReal baseRadians = GMLReal_radians(particle->direction);
+            GMLReal gravityRadians = GMLReal_radians(type->gravityDirection);
             GMLReal hspeed = particle->speed * GMLReal_cos(baseRadians) + type->gravityAmount * GMLReal_cos(gravityRadians);
             GMLReal vspeed = -particle->speed * GMLReal_sin(baseRadians) - type->gravityAmount * GMLReal_sin(gravityRadians);
             particle->speed = GMLReal_sqrt(hspeed * hspeed + vspeed * vspeed);
@@ -21181,7 +21181,7 @@ static void particleUpdateSystem(Runner* runner, int32_t systemId) {
         GMLReal effectiveSpeed = particle->speed + type->speedWiggle * particleWiggleSpeed(age, particle->seed);
         GMLReal effectiveDirection = particle->direction + type->dirWiggle * particleWiggleDirection(age, particle->seed);
 
-        GMLReal radians = effectiveDirection * PARTICLE_DEG2RAD;
+        GMLReal radians = GMLReal_radians(effectiveDirection);
         particle->x += effectiveSpeed * GMLReal_cos(radians);
         particle->y -= effectiveSpeed * GMLReal_sin(radians); // GML's y axis grows downward
 

@@ -360,6 +360,31 @@ sprite-clipping-fixture: $(PC_OBJS)
 solid-fill-fixture: $(PC_OBJS)
 	$(PC_CC) $(ALL_PC_CFLAGS) $(PC_SDL_CFLAGS) tests/solid-fill.c $(filter-out $(PC_OBJ_DIR)/main.o $(filter %/sw_drawing.o,$(PC_OBJS)),$(PC_OBJS)) $(PC_SDL_LIBS) $(PC_EXTRA_CFLAGS) -lm -o $(PC_BIN)_solid_fill_fixture
 
+# Asset-free: Hotland's lava drawn in one pass against the draws it stands in for.
+.PHONY: waved-picture-fixture
+waved-picture-fixture: $(PC_OBJS)
+	$(PC_CC) $(ALL_PC_CFLAGS) $(PC_SDL_CFLAGS) tests/waved-picture.c $(filter-out $(PC_OBJ_DIR)/main.o $(filter %/sw_renderer.o,$(PC_OBJS)),$(PC_OBJS)) $(PC_SDL_LIBS) $(PC_EXTRA_CFLAGS) -lm -o $(PC_BIN)_waved_picture_fixture
+
+# Asset-free: stacks of mirrored layers against the same draws made one by one.
+.PHONY: mirrored-layers-fixture
+mirrored-layers-fixture: $(PC_OBJS)
+	$(PC_CC) $(ALL_PC_CFLAGS) $(PC_SDL_CFLAGS) tests/mirrored-layers.c $(filter-out $(PC_OBJ_DIR)/main.o $(filter %/sw_renderer.o,$(PC_OBJS)),$(PC_OBJS)) $(PC_SDL_LIBS) $(PC_EXTRA_CFLAGS) -lm -o $(PC_BIN)_mirrored_layers_fixture
+
+# Asset-free check that turned sprites get the texels the general loop gives them, pixel by pixel.
+.PHONY: turned-sprites-fixture
+turned-sprites-fixture: $(PC_OBJS)
+	$(PC_CC) $(ALL_PC_CFLAGS) $(PC_SDL_CFLAGS) tests/turned-sprites.c $(filter-out $(PC_OBJ_DIR)/main.o $(filter %/sw_drawing.o,$(PC_OBJS)),$(PC_OBJS)) $(PC_SDL_LIBS) $(PC_EXTRA_CFLAGS) -lm -o $(PC_BIN)_turned_sprites_fixture
+
+# Asset-free check of pictures copied by their opaque runs and of kept rasters, as Photoshop Flowey needs them.
+.PHONY: picture-runs-fixture
+picture-runs-fixture: $(PC_OBJS)
+	$(PC_CC) $(ALL_PC_CFLAGS) $(PC_SDL_CFLAGS) tests/picture-runs.c $(filter-out $(PC_OBJ_DIR)/main.o $(filter %/sw_drawing.o %/sw_renderer.o,$(PC_OBJS)),$(PC_OBJS)) $(PC_SDL_LIBS) $(PC_EXTRA_CFLAGS) -lm -o $(PC_BIN)_picture_runs_fixture
+
+# Asset-free check that Deltarune's glowing letters in one pass are the nine draws they stand in for.
+.PHONY: glowing-text-fixture
+glowing-text-fixture: $(PC_OBJS)
+	$(PC_CC) $(ALL_PC_CFLAGS) $(PC_SDL_CFLAGS) tests/glowing-text.c $(filter-out $(PC_OBJ_DIR)/main.o $(filter %/sw_renderer.o,$(PC_OBJS)),$(PC_OBJS)) $(PC_SDL_LIBS) $(PC_EXTRA_CFLAGS) -lm -o $(PC_BIN)_glowing_text_fixture
+
 # Asset-free check that gathered layer-batch parts keep their place under whatever is drawn after them.
 .PHONY: layer-batch-fixture
 layer-batch-fixture: $(PC_OBJS)
@@ -424,7 +449,22 @@ collision-work-fixture: $(PC_OBJS)
 drawable-order-fixture: $(PC_OBJS)
 	$(PC_CC) $(ALL_PC_CFLAGS) $(PC_SDL_CFLAGS) tests/drawable-order.c $(filter-out $(PC_OBJ_DIR)/main.o $(PC_OBJ_DIR)/up/runner.o $(filter %/src/runner.o,$(PC_OBJS)),$(PC_OBJS)) $(PC_SDL_LIBS) $(PC_EXTRA_CFLAGS) -lm -o $(PC_BIN)_drawable_order_fixture
 
+# Asset-free: what an older game's room draws, and in which order, through changes between and during frames.
+.PHONY: room-draw-order-fixture
+room-draw-order-fixture: $(PC_OBJS)
+	$(PC_CC) $(ALL_PC_CFLAGS) $(PC_SDL_CFLAGS) tests/room-draw-order.c $(filter-out $(PC_OBJ_DIR)/main.o $(PC_OBJ_DIR)/up/runner.o $(filter %/src/runner.o,$(PC_OBJS)),$(PC_OBJS)) $(PC_SDL_LIBS) $(PC_EXTRA_CFLAGS) -lm -o $(PC_BIN)_room_draw_order_fixture
+
 # Asset-free spatial membership/recovery and bounded-update-work checks.
+.PHONY: opword-size-fixture
+opword-size-fixture:
+	$(PC_CC) $(ALL_PC_CFLAGS) tests/opword-size.c -o $(PC_BIN)_opword_size_fixture
+
+# Asset-free check of exact_trig.h against musl's sinf/cosf and the double angle conversions
+# (every 251st float; pass "all" for all 2^32).
+.PHONY: exact-trig-fixture
+exact-trig-fixture:
+	$(PC_CC) $(ALL_PC_CFLAGS) tests/exact-trig.c -lm -o $(PC_BIN)_exact_trig_fixture
+
 .PHONY: spatial-grid-fixture
 spatial-grid-fixture: $(PC_OBJS)
 	$(PC_CC) $(ALL_PC_CFLAGS) $(PC_SDL_CFLAGS) tests/spatial-grid.c $(filter-out $(PC_OBJ_DIR)/main.o $(filter %/spatial_grid.o,$(PC_OBJS)),$(PC_OBJS)) $(PC_SDL_LIBS) $(PC_EXTRA_CFLAGS) -lm -o $(PC_BIN)_spatial_grid_fixture
@@ -470,6 +510,11 @@ flowey-pipes-fixture: $(PC_OBJS)
 locals-growth-fixture: $(PC_OBJS)
 	$(PC_CC) $(ALL_PC_CFLAGS) $(PC_SDL_CFLAGS) tests/locals-growth.c $(filter-out $(PC_OBJ_DIR)/main.o $(PC_OBJ_DIR)/up/vm.o $(filter %/src/vm.o,$(PC_OBJS)),$(PC_OBJS)) $(PC_SDL_LIBS) $(PC_EXTRA_CFLAGS) -lm -o $(PC_BIN)_locals_growth_fixture
 
+# Asset-free: random scripts through the interpreter's short paths and through the general code, which have to agree.
+.PHONY: vm-short-paths-fixture
+vm-short-paths-fixture: $(PC_OBJS)
+	$(PC_CC) $(ALL_PC_CFLAGS) $(PC_SDL_CFLAGS) tests/vm-short-paths.c tests/vm-general.c $(filter-out $(PC_OBJ_DIR)/main.o $(PC_OBJ_DIR)/up/log.o $(filter %/src/log.o,$(PC_OBJS)),$(PC_OBJS)) $(PC_SDL_LIBS) $(PC_EXTRA_CFLAGS) -lm -o $(PC_BIN)_vm_short_paths_fixture
+
 .PHONY: background-lookup-fixture
 background-lookup-fixture: $(PC_OBJS)
 	$(PC_CC) $(ALL_PC_CFLAGS) $(PC_SDL_CFLAGS) -finstrument-functions -fno-inline-functions tests/background-lookup.c $(filter-out $(PC_OBJ_DIR)/main.o $(PC_OBJ_DIR)/up/vm.o $(filter %/src/vm.o,$(PC_OBJS)),$(PC_OBJS)) $(PC_SDL_LIBS) $(PC_EXTRA_CFLAGS) -lm -o $(PC_BIN)_background_lookup_fixture
@@ -493,6 +538,21 @@ tile-stripes-fixture: $(PC_OBJS)
 .PHONY: writer-draw-fixture
 writer-draw-fixture: $(PC_OBJS)
 	$(PC_CC) $(ALL_PC_CFLAGS) $(PC_SDL_CFLAGS) -finstrument-functions -fno-inline-functions tests/writer-draw.c $(filter-out $(PC_OBJ_DIR)/main.o $(PC_OBJ_DIR)/up/vm.o $(filter %/src/vm.o,$(PC_OBJS)),$(PC_OBJS)) $(PC_SDL_LIBS) $(PC_EXTRA_CFLAGS) -lm -o $(PC_BIN)_writer_draw_fixture
+
+# Real-asset variable/trail oracle for Deltarune's obj_caterpillarchara End Step stand-in.
+.PHONY: dr-caterpillar-fixture
+dr-caterpillar-fixture: $(PC_OBJS)
+	$(PC_CC) $(ALL_PC_CFLAGS) $(PC_SDL_CFLAGS) -finstrument-functions -fno-inline-functions tests/dr-caterpillar.c $(filter-out $(PC_OBJ_DIR)/main.o $(PC_OBJ_DIR)/up/vm.o $(filter %/src/vm.o,$(PC_OBJS)),$(PC_OBJS)) $(PC_SDL_LIBS) $(PC_EXTRA_CFLAGS) -lm -o $(PC_BIN)_dr_caterpillar_fixture
+
+# Real-asset state/RNG/command oracle for Undertale's obj_base_writer Draw stand-in.
+.PHONY: ut-writer-draw-fixture
+ut-writer-draw-fixture: $(PC_OBJS)
+	$(PC_CC) $(ALL_PC_CFLAGS) $(PC_SDL_CFLAGS) -finstrument-functions -fno-inline-functions tests/ut-writer-draw.c $(filter-out $(PC_OBJ_DIR)/main.o $(PC_OBJ_DIR)/up/vm.o $(filter %/src/vm.o,$(PC_OBJS)),$(PC_OBJS)) $(PC_SDL_LIBS) $(PC_EXTRA_CFLAGS) -lm -o $(PC_BIN)_ut_writer_draw_fixture
+
+# Real-asset call/variable oracle for Undertale's Hotland lava stand-ins.
+.PHONY: ut-hotland-fixture
+ut-hotland-fixture: $(PC_OBJS)
+	$(PC_CC) $(ALL_PC_CFLAGS) $(PC_SDL_CFLAGS) -finstrument-functions -fno-inline-functions tests/ut-hotland.c $(filter-out $(PC_OBJ_DIR)/main.o $(PC_OBJ_DIR)/up/vm.o $(filter %/src/vm.o,$(PC_OBJS)),$(PC_OBJS)) $(PC_SDL_LIBS) $(PC_EXTRA_CFLAGS) -lm -o $(PC_BIN)_ut_hotland_fixture
 
 # Requires an SDK staged with the matching save-state-enabled os20 runtime.
 # Keep this output separate from the ordinary two-game core. Both games share

@@ -35,21 +35,15 @@ static inline int32_t OpWord_branchOffset(OpWord opword) {
     return ((int32_t) (opword.value << 9)) >> 7;
 }
 
-static uint32_t OpWord_operandSize(OpWord opword) {
+// Two bits for each type: how many words an operand of that type takes
+#define OPWORD_OPERAND_WORDS (2u << 2 * GML_TYPE_DOUBLE | 1u << 2 * GML_TYPE_FLOAT | 1u << 2 * GML_TYPE_INT32 | 2u << 2 * GML_TYPE_INT64 \
+    | 1u << 2 * GML_TYPE_BOOL | 1u << 2 * GML_TYPE_VARIABLE | 1u << 2 * GML_TYPE_STRING)
+
+static inline uint32_t OpWord_operandSize(OpWord opword) {
     if (!OpWord_hasOperand(opword))
         return 0;
 
-    switch (OpWord_type1(opword)) {
-        case GML_TYPE_DOUBLE: return 8;
-        case GML_TYPE_INT64:  return 8;
-        case GML_TYPE_FLOAT:  return 4;
-        case GML_TYPE_INT32:  return 4;
-        case GML_TYPE_BOOL:   return 4;
-        case GML_TYPE_VARIABLE: return 4;
-        case GML_TYPE_STRING: return 4;
-        case GML_TYPE_INT16:  return 0;
-        default:              return 0;
-    }
+    return (OPWORD_OPERAND_WORDS >> 2 * OpWord_type1(opword) & 3u) * 4u;
 }
 
 #endif
