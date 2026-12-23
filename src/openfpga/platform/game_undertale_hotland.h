@@ -199,7 +199,7 @@ static bool trueLavawaverDraw(VMContext *ctx) {
     if (tpagIndex < 0) return false;
     const TexturePageItem *tpag = &ctx->dataWin->tpag.items[tpagIndex];
     if (tpag->targetX != 0 || tpag->targetY != 0 || (float) RValue_toReal(width) != (float) tpag->sourceWidth ||
-        tpag->sourceHeight != BANDS * BAND_ROWS) return false;
+        tpag->sourceHeight != BANDS * BAND_ROWS || tpag->sourceWidth != 100) return false; // the script steps by 100
 
     // scr_true_lavawaver(boff, coff): where each band's first copy goes.
     float xs[BANDS];
@@ -278,6 +278,13 @@ static bool trueAntiwaverDraw(VMContext *ctx) {
     RValue xscale = VMBuiltins_getVariable(ctx, self, BUILTIN_VAR_IMAGE_XSCALE, "image_xscale", -1);
     RValue osType = VMBuiltins_getVariable(ctx, self, BUILTIN_VAR_OS_TYPE, "os_type", -1);
     if (!hlNumber(siner) || !hlNumber(x) || !hlNumber(y) || !hlNumber(xscale) || !hlNumber(osType)) return false;
+    /* The corners overflow to infinity only for a huge scale or place, which the bytecode draws and
+     * hlFillRectangle refuses: leave that to the bytecode while nothing has been written. */
+    if (!hlNumber(uwAdd(x, uwMul(RValue_makeInt32(20), xscale)))) return false;
+    for (int k = 0; k < 8; k++) {
+        RValue step = uwMul(RValue_makeReal((GMLReal) k), RValue_makeInt32(5));
+        if (!hlNumber(uwSub(uwAdd(y, RValue_makeInt32(16)), step)) || !hlNumber(uwSub(uwAdd(y, RValue_makeInt32(20)), step))) return false;
+    }
     siner = uwAdd(siner, RValue_makeInt32(1));
     siner.gmlStackType = GML_TYPE_VARIABLE;
     Instance_setSelfVar(self, hlVars[HL_SINER], siner);
