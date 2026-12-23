@@ -80,6 +80,10 @@ static void pxStore(Instance *self, int var, RValue value) {
     value.gmlStackType = GML_TYPE_VARIABLE;
     Instance_setSelfVar(self, pxVars[var], value);
 }
+/* A Pop.v.i of a whole-number literal: stored as a real, which RValue_makeReal marks as a double. */
+static void pxStoreLiteral(Instance *self, int var, int32_t value) {
+    Instance_setSelfVar(self, pxVars[var], RValue_makeReal((GMLReal) value));
+}
 
 static RValue pxI(int32_t value) { return RValue_makeInt32(value); }
 static RValue pxD(GMLReal value) { return RValue_makeReal(value); }
@@ -142,8 +146,13 @@ static RValue pxSwell(VMContext *ctx, const PxState *s, RValue i, int var) {
 #endif
     RValue offs = uwMul(pxTrig(ctx, PX_FN_SIN, uwDiv(uwAdd(s->siner, uwMul(i, pxI(4))), pxD(6))), pxI(2));
     pxStore(s->self, var, offs);
-    offs = uwCompare(ctx, offs, pxI(1)) > 0 ? uwDiv(uwSub(offs, pxI(1)), pxD(3)) : pxD(0);
-    pxStore(s->self, var, offs);
+    if (uwCompare(ctx, offs, pxI(1)) > 0) {
+        offs = uwDiv(uwSub(offs, pxI(1)), pxD(3));
+        pxStore(s->self, var, offs);
+    } else {
+        offs = pxD(0);
+        pxStoreLiteral(s->self, var, 0);
+    }
     return offs;
 }
 
@@ -195,7 +204,7 @@ static bool pxBegin(VMContext *ctx, PxState *s, bool hasDebug) {
     if (uwCompare(ctx, flash, pxI(0)) == 0) {
         /* push.i 16777215; pop.v.i: stored as a real */
         VMBuiltins_setVariable(ctx, self, BUILTIN_VAR_IMAGE_BLEND, "image_blend", pxD(16777215), -1);
-        pxStore(self, PX_BLEND2, pxD(16777215));
+        pxStoreLiteral(self, PX_BLEND2, 16777215);
     }
     return true;
 }
@@ -236,7 +245,7 @@ static bool floweyPipeExact1(VMContext *ctx) {
     }
     for (int side = 0; side < 2; side++) {
         RValue i = pxD(0);
-        pxStore(s.self, PX_I, i);
+        pxStoreLiteral(s.self, PX_I, 0);
         while (uwCompare(ctx, i, pxI(10)) < 0) {
             RValue angle = uwDiv(uwSub(i, pxI(45)), pxD(3));
             RValue across = uwMul(pxTrig(ctx, PX_FN_SIN, angle), pxI(60));
@@ -257,7 +266,7 @@ static bool floweyPipeExact1(VMContext *ctx) {
                 offy = uwAdd(base, uwMul(bob, pxI(4)));
                 pxStore(s.self, offyVar, offy);
                 offs = pxD(0);
-                pxStore(s.self, offsVar, offs);
+                pxStoreLiteral(s.self, offsVar, 0);
                 tint = pxI(8421504);
             }
             RValue scale = uwAdd(pxI(1), offs);
@@ -298,7 +307,7 @@ static bool floweyPipeExact2(VMContext *ctx) {
     }
     for (int side = 0; side < 2; side++) {
         RValue i = pxD(0);
-        pxStore(s.self, PX_I, i);
+        pxStoreLiteral(s.self, PX_I, 0);
         while (uwCompare(ctx, i, pxI(13)) < 0) {
             RValue across = uwMul(pxTrig(ctx, PX_FN_SIN, uwDiv(uwSub(i, pxI(49)), pxD(3))), pxI(85));
             RValue offx = side == 0 ? uwAdd(s.x, across) : uwAdd(uwSub(s.x, across), s.op);
@@ -361,7 +370,7 @@ static bool floweyPipeExact3(VMContext *ctx) {
     }
     for (int side = 0; side < 2; side++) {
         RValue i = pxD(0);
-        pxStore(s.self, PX_I, i);
+        pxStoreLiteral(s.self, PX_I, 0);
         while (uwCompare(ctx, i, pxI(16)) < 0) {
             RValue angle = uwDiv(uwSub(i, pxI(34)), pxD(3));
             RValue across = uwMul(pxTrig(ctx, PX_FN_SIN, angle), pxI(45));

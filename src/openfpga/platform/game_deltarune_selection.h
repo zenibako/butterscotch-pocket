@@ -87,8 +87,8 @@ static bool selectionMatrixScript(VMContext *ctx, RValue *args, int32_t argCount
     RValue rectangle[5] = { x, y, cbAdd(x, cbInt(210)), cbAdd(y, cbInt(3)), RValue_makeBool(false) };
     smDiscard(ctx, SMF_RECT, rectangle, 5);
     RValue right = cbAdd(x, cbInt(210)), bottom = cbAdd(y, cbInt(33));
-    RValue i = cbReal(0); /* pushi 0; pop.v.i */
-    smStore(self, SM_I, i);
+    RValue i = cbReal(0);
+    Instance_setSelfVar(self, selectionVars[SM_I], i); /* pushi 0; pop.v.i: a real, marked as a double */
     while (cbCmp(i, cbInt(12)) < 0) {
         RValue phase = cbAdd(siner, cbMul(i, cbReal((GMLReal) 31.415926535897931)));
         smStore(self, SM_MYXX, phase);
