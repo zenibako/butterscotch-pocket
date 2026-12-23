@@ -113,6 +113,7 @@ static int32_t utScopedVarID(VMContext *ctx, const char *name, int32_t scope) {
 
 static int floweyxStepResolved; /* game_undertale_floweyx.h: 0 not yet, 1 usable, -1 missing */
 static int pipeExactResolved; /* game_undertale_pipes.h: 0 not yet, 1 usable, -1 missing */
+static int barrierResolved; /* game_undertale_barrier.h: 0 not yet, 1 usable, -1 missing */
 static int hotlandVarsResolved; /* game_undertale_hotland.h: 0 not yet, 1 usable, -1 missing built-ins */
 static int writerVarsResolved; /* game_undertale_writer.h: 0 not yet, 1 usable, -1 the callees differ */
 #ifndef ENABLE_VM_TRACING
@@ -146,6 +147,7 @@ static void forgetNativeVm(void) {
     gradientVarsResolved = false;
     bulletVarsResolved = false;
     writerVarsResolved = 0;
+    barrierResolved = 0;
     hotlandVarsResolved = 0;
     pipeExactResolved = 0;
     floweyxStepResolved = 0;
@@ -244,6 +246,7 @@ static bool readNativeNumber(Instance *instance, int32_t id, GMLReal *out) {
 #include "game_undertale_hotland.h"
 #include "game_undertale_pipes.h"
 #include "game_undertale_floweyx.h"
+#include "game_undertale_barrier.h"
 
 #ifndef ENABLE_VM_TRACING
 static const OfNativeScript g_nativeScripts[] = {
@@ -253,6 +256,7 @@ static const OfNativeScript g_nativeScripts[] = {
     { "gml_Object_obj_floweyx_mouth_Draw_0", FLOWEY_MOUTH_DRAW_LENGTH, 0xee4dc253c9466abbull, floweyMouthDraw },
     { "gml_Script_ossafe_fill_rectangle", 356, 0xb051b73858f42022ull, ossafeFillRectangle },
     { "gml_Script_scr_true_lavawaver", 472, 0x3df3bc26eab106f0ull, trueLavawaver },
+    { "gml_Script_scr_colorcycle", 380, 0xa9e36243eb842707ull, colorCycleScript },
 };
 #endif
 
@@ -334,6 +338,7 @@ static const OfNativeCode g_natives[] = {
     { "gml_Object_obj_bouncersteam_Step_0", 160, 0xaa3854a5bc18ddb1ull, bouncerSteamStep },
     { "gml_Object_obj_bounceright_Step_0", 1300, 0x5c4848169a0625edull, bounceRightStep },
     { "gml_Object_obj_steamplume2_Step_0", 208, 0xb89ba253346d9257ull, steamPlumeStep },
+    { "gml_Object_obj_finalbarrier_Draw_0", 156, 0x327f20f73ff47280ull, finalBarrierDraw },
 };
 
 /* Save states (of_state_requests.c) are taken anywhere the runner can store
