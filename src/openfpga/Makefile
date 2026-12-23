@@ -425,6 +425,10 @@ drawable-order-fixture: $(PC_OBJS)
 	$(PC_CC) $(ALL_PC_CFLAGS) $(PC_SDL_CFLAGS) tests/drawable-order.c $(filter-out $(PC_OBJ_DIR)/main.o $(PC_OBJ_DIR)/up/runner.o $(filter %/src/runner.o,$(PC_OBJS)),$(PC_OBJS)) $(PC_SDL_LIBS) $(PC_EXTRA_CFLAGS) -lm -o $(PC_BIN)_drawable_order_fixture
 
 # Asset-free spatial membership/recovery and bounded-update-work checks.
+.PHONY: opword-size-fixture
+opword-size-fixture:
+	$(PC_CC) $(ALL_PC_CFLAGS) tests/opword-size.c -o $(PC_BIN)_opword_size_fixture
+
 .PHONY: trig-cache-fixture
 trig-cache-fixture: $(PC_OBJS)
 	$(PC_CC) $(ALL_PC_CFLAGS) $(PC_SDL_CFLAGS) tests/trig-cache.c $(filter-out $(PC_OBJ_DIR)/main.o,$(PC_OBJS)) $(PC_SDL_LIBS) $(PC_EXTRA_CFLAGS) -lm -o $(PC_BIN)_trig_cache_fixture

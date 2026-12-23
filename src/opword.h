@@ -35,21 +35,13 @@ static inline int32_t OpWord_branchOffset(OpWord opword) {
     return ((int32_t) (opword.value << 9)) >> 7;
 }
 
-static uint32_t OpWord_operandSize(OpWord opword) {
-    if (!OpWord_hasOperand(opword))
-        return 0;
+// Bytes of operand after the instruction word, by type1 (GML_TYPE_*): double and int64 8; float, int32, bool,
+// variable and string 4; int16 (in the word itself) and the unused codes 0. A table, not a switch: it is asked
+// for on every instruction the interpreter steps over.
+static const uint8_t OpWord_operandSizes[16] = { 8, 4, 4, 8, 4, 4, 4, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
 
-    switch (OpWord_type1(opword)) {
-        case GML_TYPE_DOUBLE: return 8;
-        case GML_TYPE_INT64:  return 8;
-        case GML_TYPE_FLOAT:  return 4;
-        case GML_TYPE_INT32:  return 4;
-        case GML_TYPE_BOOL:   return 4;
-        case GML_TYPE_VARIABLE: return 4;
-        case GML_TYPE_STRING: return 4;
-        case GML_TYPE_INT16:  return 0;
-        default:              return 0;
-    }
+static inline uint32_t OpWord_operandSize(OpWord opword) {
+    return OpWord_hasOperand(opword) ? OpWord_operandSizes[OpWord_type1(opword)] : 0;
 }
 
 #endif
