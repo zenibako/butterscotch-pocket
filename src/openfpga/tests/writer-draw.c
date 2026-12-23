@@ -15,8 +15,9 @@ static bool observe;
 static uint64_t trace;
 static int button1, button2, button3, debug;
 static const char *builtins[] = {"draw_set_font", "draw_set_color", "draw_get_color", "draw_text_color", "draw_text",
-                                "random", "string_char_at", "string_length", "string_hash_to_newline"};
-static BuiltinFunc originals[9];
+                                "random", "string_char_at", "string_length", "string_hash_to_newline",
+                                "draw_set_alpha", "sin"};
+static BuiltinFunc originals[11];
 static uint32_t color;
 __attribute__((no_instrument_function)) void __cyg_profile_func_enter(void *fn, void *caller) {
     (void)caller;
@@ -42,13 +43,13 @@ static RValue traced(int which, VMContext *vm, RValue *args, int32_t n) {
     RValue result;
     if (which == 1) color = (uint32_t)RValue_toInt32(args[0]);
     if (which == 2) result = RValue_makeReal(color);
-    else if (which < 5) result = RValue_makeUndefined();
+    else if (which < 5 || which == 9) result = RValue_makeUndefined();
     else result = originals[which](vm, args, n);
     value(result); return result;
 }
 #define WRAP(n) static RValue trace##n(VMContext *vm, RValue *a, int32_t c) { return traced(n, vm, a, c); }
-WRAP(0) WRAP(1) WRAP(2) WRAP(3) WRAP(4) WRAP(5) WRAP(6) WRAP(7) WRAP(8)
-static BuiltinFunc wrappers[] = {trace0, trace1, trace2, trace3, trace4, trace5, trace6, trace7, trace8};
+WRAP(0) WRAP(1) WRAP(2) WRAP(3) WRAP(4) WRAP(5) WRAP(6) WRAP(7) WRAP(8) WRAP(9) WRAP(10)
+static BuiltinFunc wrappers[] = {trace0, trace1, trace2, trace3, trace4, trace5, trace6, trace7, trace8, trace9, trace10};
 #define INPUT(name, input, id) static bool name(VMContext *vm, RValue *a, int32_t n, RValue *out) { \
     (void)vm; (void)a; (void)n; word(id); *out = RValue_makeReal(input); return true; }
 INPUT(key1, button1, 101) INPUT(key2, button2, 102) INPUT(key3, button3, 103) INPUT(isDebug, debug, 104)
@@ -96,13 +97,25 @@ static Outcome run(const char *text, int pos, int scenario, bool native) {
     if (scenario == 7) set(vm, self, "wxskip", RValue_makeReal(1));
     if (scenario == 26) set(vm, self, "myfont", RValue_makeReal(6)); /* dialogue outside battle */
     if (scenario == 27) set(vm, self, "myfont", RValue_makeInt32(4));
+    if (scenario == 29 || scenario == 30) { set(vm, self, "special", RValue_makeReal(2)); set(vm, self, "myfont", RValue_makeReal(6)); }
+    if (scenario == 29) set(vm, self, "specfade", RValue_makeReal(0.7));
+    if (scenario == 30) set(vm, self, "specfade", RValue_makeInt32(1));
+    if (scenario == 31) { set(vm, self, "special", RValue_makeReal(2)); set(vm, self, "specfade", RValue_makeString("1")); }
+    if (scenario == 32) set(vm, self, "special", RValue_makeReal(3));
+    if (scenario == 33) { set(vm, self, "special", RValue_makeReal(2)); set(vm, self, "myfont", RValue_makeReal(6)); set(vm, self, "specfade", RValue_makeReal(0.5)); }
+    if (scenario == 36 || scenario == 37) {
+        set(vm, self, "special", RValue_makeReal(2)); set(vm, self, "myfont", RValue_makeReal(6));
+        set(vm, self, "specfade", RValue_makeReal(1)); set(vm, self, "skippable", RValue_makeReal(0));
+    }
+    if (scenario == 34) set(vm, self, "mystring", RValue_makeString("\\E1* Plain"));
+    if (scenario == 35) set(vm, self, "mystring", RValue_makeString("* Plain\\M"));
     if (scenario == 28) set(vm, self, "myfont", RValue_makeReal(11.0000001)); /* font 11 within epsilon: kerning, bytecode */
     if (scenario == 8) set(vm, self, "skippable", RValue_makeReal(0));
     if (scenario == 9) {
         set(vm, self, "automash_timer", RValue_makeReal(1));
         button3 = debug = 1;
     }
-    bool decline = (scenario >= 10 && scenario <= 23) || scenario == 25;
+    bool decline = (scenario >= 10 && scenario <= 23) || scenario == 25 || scenario == 31 || scenario == 32 || scenario == 34 || scenario == 35 || scenario == 37 || scenario == 38;
     if (scenario == 10) set(vm, self,"formatted",RValue_makeReal(0));
     if (scenario == 11) set(vm, self,"special",RValue_makeReal(2));
     if (scenario == 12) set(vm, self,"mycolor",RValue_makeReal(0));
@@ -123,7 +136,7 @@ static Outcome run(const char *text, int pos, int scenario, bool native) {
         bool installed = VM_setNativeScript(vm, scripts[i], len, hash, funcs[i]);
         assert(installed);
     }
-    for (int i = 0; i < 9; ++i) {
+    for (int i = 0; i < 11; ++i) {
         originals[i] = VM_findBuiltin(vm, builtins[i]); assert(originals[i]);
         shput(vm->builtinMap, builtins[i], wrappers[i]);
         for (uint32_t j = 0; j < dw->func.functionCount; ++j)
@@ -169,7 +182,7 @@ static Outcome run(const char *text, int pos, int scenario, bool native) {
     Outcome out = {.commands=trace, .calls=calls, .entries=writerEntries, .random=r.random, .mask=self->activeAlarmMask, .owner=vm->currentArrayOwner};
     memcpy(out.alarms, self->alarm, sizeof(out.alarms));
     trace = 1469598103934665603ULL;
-    out.state = stateHash(vm,self);
+    out.state = stateHash(vm,self) ^ (stateHash(vm,global) * 31u); /* global.flag too: \\M writes flag[20] */
     Instance_free(self); Instance_free(global); vm->currentCallFrame = NULL; vm->globalScopeInstance = NULL;
     VM_free(vm); DataWin_free(dw); return out;
 }
@@ -182,6 +195,7 @@ static void pair(const char *text, int pos, int scenario, bool fast) {
     assert(a.commands == b.commands && a.calls == b.calls && a.state == b.state);
     assert(!memcmp(&a.random,&b.random,sizeof(a.random)) && !memcmp(a.alarms,b.alarms,sizeof(a.alarms)) && a.mask == b.mask && a.owner == b.owner);
     if (fast && b.entries != 0) ++failures;
+    if (!fast && b.entries != 1) fprintf(stderr,"ENTRIES scenario%d pos%d entries%u [%s]\n",scenario,pos,b.entries,text);
     if (!fast) assert(b.entries == 1);
     ++checks;
 }
@@ -195,7 +209,25 @@ int main(int argc, char **argv) {
     for (int pos = 1; pos <= 45; ++pos) pair("* A necklace of Rudinns blocks&||your path.",pos,26,true);
     pair("* A plain sentence.",8,27,true);
     pair("* wimmy",8,28,false);
-    pair("* Control^1text",8,0,false);
+    for (int pos = 1; pos <= 45; ++pos) pair("* A necklace of Rudinns blocks&||your path.",pos,29,true);
+    pair("ARE YOU THERE?",15,30,true);
+    run("* Plain text",8,31,true); ++checks;
+    run("* Plain text",8,32,true); ++checks;
+    for (int pos = 1; pos <= 26; ++pos) pair("\\M0* Hello?\\M2 Are you& \\M9there?",pos,0,true);
+    for (int pos = 1; pos <= 26; ++pos) pair("\\M0* Hello?\\M2 Are you& \\M9there?",pos,33,true);
+    pair("* Hi\\M1",9,0,true);
+    run("* Plain text",8,34,true); ++checks;
+    run("* Plain text",8,35,true); ++checks;
+    /* The creation screens' talk: pauses, mouth commands, a final % not yet reached. */
+    for (int pos = 1; pos <= 25; ++pos) pair("^6 \\M0ARE WE^6&CONNECTED^2?",pos,36,true);
+    for (int pos = 1; pos <= 18; ++pos) pair("\\M2 \\M0  NOW^4.\\M1 ^7 %",pos,36,true);
+    for (int pos = 1; pos <= 18; ++pos) pair("\\M2 \\M0  NOW^4.\\M1 ^7 %",pos,0,false); /* skippable: bytecode */
+    pair("^^1^",4,36,true); pair("a^",3,36,true);
+    run("* Hi /%",7,37,true); ++checks; /* the / is reached */
+    run("* Hi /%",9,37,true); ++checks;
+    run("* Hi %",3,38,true); ++checks;  /* skippable could jump to the % */
+    pair("* Control^1text",8,0,true);
+    for (int pos = 1; pos <= 16; ++pos) pair("* Control^1text",pos,0,true);
     pair("* First&||second",16,7,true);
     pair("",1,0,true); pair("",2,0,true);
     for (int s = 10; s <= 23; ++s) { run("* Plain text",8,s,true); ++checks; }
