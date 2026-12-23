@@ -370,6 +370,11 @@ waved-picture-fixture: $(PC_OBJS)
 mirrored-layers-fixture: $(PC_OBJS)
 	$(PC_CC) $(ALL_PC_CFLAGS) $(PC_SDL_CFLAGS) tests/mirrored-layers.c $(filter-out $(PC_OBJ_DIR)/main.o $(filter %/sw_renderer.o,$(PC_OBJS)),$(PC_OBJS)) $(PC_SDL_LIBS) $(PC_EXTRA_CFLAGS) -lm -o $(PC_BIN)_mirrored_layers_fixture
 
+# Asset-free check that turned sprites get the texels the general loop gives them, pixel by pixel.
+.PHONY: turned-sprites-fixture
+turned-sprites-fixture: $(PC_OBJS)
+	$(PC_CC) $(ALL_PC_CFLAGS) $(PC_SDL_CFLAGS) tests/turned-sprites.c $(filter-out $(PC_OBJ_DIR)/main.o $(filter %/sw_drawing.o,$(PC_OBJS)),$(PC_OBJS)) $(PC_SDL_LIBS) $(PC_EXTRA_CFLAGS) -lm -o $(PC_BIN)_turned_sprites_fixture
+
 # Asset-free check that gathered layer-batch parts keep their place under whatever is drawn after them.
 .PHONY: layer-batch-fixture
 layer-batch-fixture: $(PC_OBJS)

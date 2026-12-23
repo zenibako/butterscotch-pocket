@@ -118,6 +118,7 @@ make battle-contrast-fixture # checks shared speech, battle labels and buttons
 make solid-fill-fixture      # builds exact RGB555 fill/blending and boundary checks
 make waved-picture-fixture   # checks Hotland's one-pass lava against the draws it stands in for
 make mirrored-layers-fixture # checks stacks of mirrored layers (Deltarune's creation screens) against single draws
+make turned-sprites-fixture  # checks turned sprites (spinning bullets) against the general loop, pixel by pixel
 make bench-scene-fixture     # builds asset-free benchmark room/live-object checks
 make spatial-grid-fixture    # builds asset-free grid recovery/update checks
 make exact-trig-fixture      # checks exact_trig.h against musl's sinf/cosf (pass "all" to the binary for every float)
