@@ -281,6 +281,18 @@ static GMLReal writerGlowAlpha(GMLReal wave, GMLReal depth, GMLReal base, GMLRea
     GMLReal sum = base + product;
     return sum * fade;
 }
+/* A glowing character's nine draws in one pass. False, with nothing drawn, when the renderer can't promise the same
+ * pixels, and for the two characters that string_hash_to_newline looks at. */
+static bool writerDrawGlow(VMContext *ctx, const char *character, const GMLReal alpha[3]) {
+    if (character[0] == '#' || character[0] == '\\') return false;
+    GMLReal x = RValue_toReal(writerGet(ctx,W_WX)), y = RValue_toReal(writerGet(ctx,W_WY));
+    SWGlowingText glow = {
+        { (float)x, (float)(x + 1), (float)(x + (GMLReal)-1) },
+        { (float)y, (float)(y + 1), (float)(y + (GMLReal)-1) },
+        { (float)alpha[0], (float)alpha[1], (float)alpha[2] }
+    };
+    return SWRenderer_drawGlowingText(ctx->runner->renderer, character, &glow);
+}
 static bool writerDraw(VMContext *ctx) {
     if (ctx->currentCallFrame->self == NULL || ctx->globalScopeInstance == NULL || ctx->runner == NULL ||
         ctx->runner->renderer == NULL || ctx->runner->mathEpsilon != GML_MATH_EPSILON) return false;
@@ -414,6 +426,17 @@ static bool writerDraw(VMContext *ctx) {
         ctx->currentCallFrame->self->alarm[0] = ctx->currentCallFrame->self->alarm[1] = -1;
         ctx->currentCallFrame->self->activeAlarmMask &= (uint16_t)~3u;
     }
+    /* siner and specfade stay as they are while the characters are drawn: the glow's three alphas, worked out once. */
+    GMLReal glowAlpha[3] = {0, 0, 0};
+    if (glow) {
+        RValue angle = RValue_makeReal(RValue_toReal(writerGet(ctx,W_SINER)) / (GMLReal)14);
+        RValue wave = fn[SIN](ctx,&angle,1);
+        GMLReal fade = RValue_toReal(writerGet(ctx,W_SPECFADE));
+        glowAlpha[0] = fade;
+        glowAlpha[1] = writerGlowAlpha(RValue_toReal(wave), (GMLReal)0.1, (GMLReal)0.3, fade);
+        glowAlpha[2] = writerGlowAlpha(RValue_toReal(wave), (GMLReal)0.04, (GMLReal)0.08, fade);
+        RValue_free(&wave);
+    }
     writerNumber(ctx,W_N,1);
     for (GMLReal n = 1; lessThan(n,pos,epsilon); n = n + 1) {
         writerNumber(ctx,W_ACCEPT,1);
@@ -452,27 +475,24 @@ static bool writerDraw(VMContext *ctx) {
             character = writerGet(ctx,W_CHAR);
         }
         if (glow && writerEqual(writerGet(ctx,W_ACCEPT),1,epsilon)) {
-            /* draw_set_alpha(1 * specfade): 1 * x is x, of x's type. */
-            RValue fade = writerGet(ctx,W_SPECFADE);
-            writerDiscard(ctx,fn[ALPHA],&fade,1);
-            static const signed char around[9][2] = {{0,0},{1,0},{-1,0},{0,1},{0,-1},{1,1},{-1,-1},{-1,1},{1,-1}};
-            for (int k = 0; k < 9; ++k) {
-                if (k == 1 || k == 5) {
-                    RValue angle = RValue_makeReal(RValue_toReal(writerGet(ctx,W_SINER)) / (GMLReal)14);
-                    RValue wave = fn[SIN](ctx,&angle,1);
-                    GMLReal base = k == 1 ? (GMLReal)0.3 : (GMLReal)0.08, depth = k == 1 ? (GMLReal)0.1 : (GMLReal)0.04;
-                    GMLReal level = writerGlowAlpha(RValue_toReal(wave), depth, base, RValue_toReal(writerGet(ctx,W_SPECFADE)));
-                    RValue_free(&wave);
-                    RValue alpha = RValue_makeReal(level);
-                    writerDiscard(ctx,fn[ALPHA],&alpha,1);
+            if (!writerDrawGlow(ctx,character.string,glowAlpha)) {
+                /* draw_set_alpha(1 * specfade): 1 * x is x, of x's type. */
+                RValue fade = writerGet(ctx,W_SPECFADE);
+                writerDiscard(ctx,fn[ALPHA],&fade,1);
+                static const signed char around[9][2] = {{0,0},{1,0},{-1,0},{0,1},{0,-1},{1,1},{-1,-1},{-1,1},{1,-1}};
+                for (int k = 0; k < 9; ++k) {
+                    if (k == 1 || k == 5) {
+                        RValue alpha = RValue_makeReal(glowAlpha[k == 1 ? 1 : 2]);
+                        writerDiscard(ctx,fn[ALPHA],&alpha,1);
+                    }
+                    RValue text = fn[NEWLINE](ctx,&character,1);
+                    RValue wx = writerGet(ctx,W_WX), wy = writerGet(ctx,W_WY);
+                    if (around[k][0]) wx = RValue_makeReal(RValue_toReal(wx) + (GMLReal)around[k][0]);
+                    if (around[k][1]) wy = RValue_makeReal(RValue_toReal(wy) + (GMLReal)around[k][1]);
+                    RValue draw[3] = {wx,wy,text};
+                    writerDiscard(ctx,fn[TEXT],draw,3);
+                    RValue_free(&text);
                 }
-                RValue text = fn[NEWLINE](ctx,&character,1);
-                RValue wx = writerGet(ctx,W_WX), wy = writerGet(ctx,W_WY);
-                if (around[k][0]) wx = RValue_makeReal(RValue_toReal(wx) + (GMLReal)around[k][0]);
-                if (around[k][1]) wy = RValue_makeReal(RValue_toReal(wy) + (GMLReal)around[k][1]);
-                RValue draw[3] = {wx,wy,text};
-                writerDiscard(ctx,fn[TEXT],draw,3);
-                RValue_free(&text);
             }
             RValue one = RValue_makeInt32(1);
             writerDiscard(ctx,fn[ALPHA],&one,1);

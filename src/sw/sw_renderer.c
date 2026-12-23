@@ -4707,6 +4707,16 @@ bool SWRenderer_drawWavedPicture(Renderer* renderer, const SWWavedPicture* pictu
     return drawn;
 }
 
+bool SWRenderer_drawGlowingText(Renderer* renderer, const char* text, const SWGlowingText* glow)
+{
+    if (renderer == NULL || renderer->vtable != &swrVtable) return false;
+    SWRenderer* swr = (SWRenderer*) renderer;
+    if (SWR_SKIPPED(swr)) return true;
+    bool drawn;
+    SWR_PROFILED(SWR_PROF_TEXT, drawn = swrDrawGlowingText(swr, text, glow));
+    return drawn;
+}
+
 static bool swrAssetNamed(const char* name, const char* const* names, size_t count)
 {
     if (name == NULL) return false;

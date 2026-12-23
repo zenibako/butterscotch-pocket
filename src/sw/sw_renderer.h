@@ -82,6 +82,15 @@ typedef struct {
 } SWWavedPicture;
 /* Returns false, having drawn nothing, when those draws might come out differently: the caller then makes them. */
 bool SWRenderer_drawWavedPicture(Renderer* renderer, const SWWavedPicture* picture);
+/* Deltarune's glowing writer (special 2): a character nine times over itself, in the middle, then a pixel to each side,
+ * then a pixel off both ways, each lot with an alpha of its own. Here every pixel is read and written once. */
+typedef struct {
+    float x[3], y[3]; // the middle copy's place, then a pixel further and a pixel back, as the game gives them to draw_text
+    float alpha[3];   // that of the middle copy, of the four at its sides and of the four at its corners
+} SWGlowingText;
+/* Takes the text as drawText does. Returns false, having drawn nothing, when those draws might come out differently: the
+ * caller then makes them. */
+bool SWRenderer_drawGlowingText(Renderer* renderer, const char* text, const SWGlowingText* glow);
 // The renderer clears a platform display buffer only where it drew since that
 // buffer's last clear. A platform that writes into one of those buffers itself
 // (an overlay, a menu, a copy) calls this, so the next clear is a whole one.
