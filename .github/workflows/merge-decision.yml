@@ -44,7 +44,14 @@ jobs:
           # The push this job is for: auto-merge turned on later is kept.
           PUSHED_SHA: ${{ github.event.pull_request.head.sha }}
           PUSHED_AT: ${{ github.event.pull_request.updated_at }}
-        run: python3 scripts/ci/merge_decision.py --reset-auto-merge
+        # Like the decider, this comes from the default branch. Until the
+        # default branch has the reset, skip rather than run the decider.
+        run: |
+          if ! grep -q -- '--reset-auto-merge' scripts/ci/merge_decision.py 2>/dev/null; then
+            echo "No auto-merge reset on the default branch yet; skipping."
+            exit 0
+          fi
+          python3 scripts/ci/merge_decision.py --reset-auto-merge
 
   decide:
     # issue_comment: only PR-Agent's review on a PR, which it edits per push.
