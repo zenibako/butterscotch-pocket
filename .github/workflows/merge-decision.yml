@@ -41,6 +41,9 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ github.token }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
+          # The push this job is for: auto-merge turned on later is kept.
+          PUSHED_SHA: ${{ github.event.pull_request.head.sha }}
+          PUSHED_AT: ${{ github.event.pull_request.updated_at }}
         run: python3 scripts/ci/merge_decision.py --reset-auto-merge
 
   decide:
