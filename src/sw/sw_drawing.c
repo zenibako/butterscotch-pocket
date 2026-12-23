@@ -4447,8 +4447,8 @@ static void swrFreeOutlines(SWTexture* texture)
     }
 }
 
-// A texel's place in whole numbers has 20 bits below the point. It is kept a little too high, by `near`, so that a
-// pixel is within `near` of a line between texels exactly when the bits of `lines` are all clear.
+// A texel's place in whole numbers has 20 bits below the point. It is kept a little too high, by `slack`, so that a
+// pixel is within `slack` of a line between texels exactly when the bits of `lines` are all clear.
 #define SWR_TURNED_BITS 20
 #define SWR_TURNED_PORT 640      // the widest and highest target it is made for
 #define SWR_TURNED_REACH 1024.0f // how far from the pivot
@@ -4646,7 +4646,7 @@ static SWTurnedUse swrPrepareTurned(SWRenderer* swr, SWTurnedDraw* t, int dx, in
     t->scaleX = (float) sw / dw; t->scaleY = (float) sh / dh;
     t->sw = sw; t->sh = sh;
     t->flipX = flipX; t->flipY = flipY;
-    // What the sum adds up has to be small enough for its rounding to stay well inside `near`.
+    // What the sum adds up has to be small enough for its rounding to stay well inside `slack`.
     float portX = (float) swr->portX - t->aboutX, portY = (float) swr->portY - t->aboutY;
     if (!(fabsf(t->pivotX) <= SWR_TURNED_REACH && fabsf(t->pivotY) <= SWR_TURNED_REACH &&
           portX >= -SWR_TURNED_REACH && portX + (float) swr->portW <= SWR_TURNED_REACH &&
@@ -4668,19 +4668,19 @@ static SWTurnedUse swrPrepareTurned(SWRenderer* swr, SWTurnedDraw* t, int dx, in
     t->texels = outline->gaps != NULL ? outline->gaps + (flipY ? 0 : t->pitch) + (flipX ? 0 : 1) : &texture->buffer[sy * texture->width + sx];
     t->tintColor = tintColor;
     t->alpha = alpha;
-    // The whole numbers are within `near` of the sum: half a unit a step at the most, over at most 640 steps each way,
+    // The whole numbers are within `slack` of the sum: half a unit a step at the most, over at most 640 steps each way,
     // and what the sum itself is off by, which grows with the texels to a pixel.
-    uint32_t near = 1u << (sw <= 2 * dw && sh <= 2 * dh ? 11 : 13);
-    t->lines = (1u << SWR_TURNED_BITS) - 2 * near;
-    t->limitU = ((uint32_t) sw << SWR_TURNED_BITS) + 2 * near;
-    t->limitV = ((uint32_t) sh << SWR_TURNED_BITS) + 2 * near;
+    uint32_t slack = 1u << (sw <= 2 * dw && sh <= 2 * dh ? 11 : 13);
+    t->lines = (1u << SWR_TURNED_BITS) - 2 * slack;
+    t->limitU = ((uint32_t) sw << SWR_TURNED_BITS) + 2 * slack;
+    t->limitV = ((uint32_t) sh << SWR_TURNED_BITS) + 2 * slack;
     float unit = (float) (1 << SWR_TURNED_BITS);
     float scaleU = (flipX ? -t->scaleX : t->scaleX) * unit, scaleV = (flipY ? -t->scaleY : t->scaleY) * unit;
     t->acrossU = (uint32_t) (int32_t) floorf( t->cosine * scaleU + 0.5f);
     t->acrossV = (uint32_t) (int32_t) floorf(-t->sine   * scaleV + 0.5f);
     t->downU   = (uint32_t) (int32_t) floorf( t->sine   * scaleU + 0.5f);
     t->downV   = (uint32_t) (int32_t) floorf( t->cosine * scaleV + 0.5f);
-    // A pixel's texel is as far from the last one's as the step says, give or take twice `near`.
+    // A pixel's texel is as far from the last one's as the step says, give or take twice `slack`.
     int reach = swrMax(swrAbs((int32_t) t->acrossU), swrAbs((int32_t) t->acrossV));
     for (int gap = 0; gap <= (outline->gaps != NULL ? SWR_GAP_MOST : 0); gap++) {
         int pixels = gap < 2 ? 1 : 1 + (((gap - 1) << SWR_TURNED_BITS) - (1 << 14)) / reach;
@@ -4698,8 +4698,8 @@ static SWTurnedUse swrPrepareTurned(SWRenderer* swr, SWTurnedDraw* t, int dx, in
     u *= t->scaleX; v *= t->scaleY;
     if (flipX) u = (float) sw - u;
     if (flipY) v = (float) sh - v;
-    t->firstU = (uint32_t) (int32_t) floorf(u * unit + 0.5f) + near - (uint32_t) x * t->acrossU;
-    t->firstV = (uint32_t) (int32_t) floorf(v * unit + 0.5f) + near - (uint32_t) x * t->acrossV;
+    t->firstU = (uint32_t) (int32_t) floorf(u * unit + 0.5f) + slack - (uint32_t) x * t->acrossU;
+    t->firstV = (uint32_t) (int32_t) floorf(v * unit + 0.5f) + slack - (uint32_t) x * t->acrossV;
     return SWR_TURNED_DRAW;
 }
 
