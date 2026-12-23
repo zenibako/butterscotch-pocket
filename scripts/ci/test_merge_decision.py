@@ -70,9 +70,49 @@ class Decide(unittest.TestCase):
         moved = [{"filename": "docs/x.yml", "previous_filename": ".github/x.yml"}]
         self.assertEqual(md.decide(pr(), moved, review(), [])[0], "owner")
 
+    def test_reads_reviewed_head_from_state_block(self):
+        def state(sha):
+            body = ('<!-- pr-agent:review:full -->\n' + md.SECURITY_OK +
+                    '\n<!-- pr-agent-review-state:v1\n&#123;"findings":[],"last_run":&#123;'
+                    f'"complete":true,"head_sha":"{sha}","kind":"full"&#125;&#125;\n-->')
+            return [{"user": {"login": md.PR_AGENT}, "body": body}]
+        self.assertEqual(md.decide(pr(), FILES, state(HEAD), [])[0], "merge")
+        self.assertEqual(md.decide(pr(), FILES, state("c" * 40), [])[0], "wait")
+
     def test_newest_pr_agent_review_wins(self):
         comments = review(security="Security concerns: x") + review()
         self.assertEqual(md.decide(pr(), FILES, comments, [])[0], "merge")
+
+
+class Apply(unittest.TestCase):
+    class FakeGitHub:
+        def __init__(self, enabled_by):
+            self.state = None if enabled_by is None else {"enabledBy": {"login": enabled_by}}
+            self.calls = []
+
+        def graphql(self, query, **_):
+            self.calls.append(query.split("(")[0].split()[-1])
+            return {"node": {"autoMergeRequest": self.state}}
+
+    PR = {"node_id": "PR_1"}
+
+    def apply_with(self, verdict, enabled_by):
+        gh = self.FakeGitHub(enabled_by)
+        return md.apply(gh, self.PR, verdict), gh.calls
+
+    def test_turns_on_for_merge(self):
+        self.assertEqual(self.apply_with("merge", None)[0], "auto-merge turned on")
+
+    def test_turns_its_own_off_for_owner_and_wait(self):
+        for verdict in ("owner", "wait"):
+            for login in sorted(md.ACTIONS_BOT):
+                with self.subTest(verdict=verdict, login=login):
+                    self.assertEqual(self.apply_with(verdict, login)[0], "auto-merge turned off")
+
+    def test_leaves_the_owners_auto_merge_alone(self):
+        for verdict in ("owner", "wait"):
+            with self.subTest(verdict=verdict):
+                self.assertIsNone(self.apply_with(verdict, "zenibako")[0])
 
 
 if __name__ == "__main__":

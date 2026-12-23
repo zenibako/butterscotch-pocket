@@ -28,7 +28,12 @@ REVIEW_PATHS = (
     "*.lock", "vcpkg.json", "vcpkg-configuration.json",
 )
 EFFORT_LABEL = re.compile(r"^Review effort (\d)/5$")
-REVIEWED_HEAD = re.compile(r"Review updated until commit https://github\.com/[^/]+/[^/]+/commit/([0-9a-f]{40})")
+# PR-Agent's review names the commit it covers in its state block, and in
+# "Review updated until commit ..." once it has updated the review.
+REVIEWED_HEAD = (
+    re.compile(r'"last_run":\s*(?:\{|&#123;)[^}]*?"head_sha":\s*"([0-9a-f]{40})"'),
+    re.compile(r"Review updated until commit https://github\.com/[^/]+/[^/]+/commit/([0-9a-f]{40})"),
+)
 SECURITY_OK = "No security concerns identified"
 
 
@@ -56,8 +61,8 @@ def decide(pr, files, comments, reviews):
     review = pr_agent_review(comments)
     if review is None:
         return "wait", ["waiting for PR-Agent's review"]
-    match = REVIEWED_HEAD.search(review)
-    if match and match.group(1) != head:
+    reviewed = next((m.group(1) for m in (p.search(review) for p in REVIEWED_HEAD) if m), None)
+    if reviewed is not None and reviewed != head:
         return "wait", ["waiting for PR-Agent to review the latest commit"]
 
     reasons = []
@@ -120,6 +125,8 @@ class GitHub:
         return result["data"]
 
 
+# GraphQL names the Actions bot "github-actions", REST "github-actions[bot]".
+ACTIONS_BOT = frozenset({"github-actions", "github-actions[bot]"})
 TITLES = {"merge": "Would auto-merge", "owner": "Needs you", "wait": "Waiting for bot review"}
 AUTO_MERGE = """query($id: ID!) { node(id: $id) { ... on PullRequest {
   autoMergeRequest { enabledBy { login } } } } }"""
@@ -130,13 +137,17 @@ DISABLE = """mutation($id: ID!) { disablePullRequestAutoMerge(input: {pullReques
 
 
 def apply(gh, pr, verdict):
-    """Merge mode only: own auto-merge on for merge, off for owner."""
+    """Merge mode only: own auto-merge on for merge, off otherwise.
+
+    "wait" turns it off too: after a push the old verdict no longer holds,
+    and green CI must not land the PR before PR-Agent reviews the new head.
+    """
     state = gh.graphql(AUTO_MERGE, id=pr["node_id"])["node"]["autoMergeRequest"]
-    ours = state is not None and state["enabledBy"]["login"] == "github-actions"
+    ours = state is not None and state["enabledBy"]["login"] in ACTIONS_BOT
     if verdict == "merge" and state is None:
         gh.graphql(ENABLE, id=pr["node_id"])
         return "auto-merge turned on"
-    if verdict == "owner" and ours:
+    if verdict != "merge" and ours:
         gh.graphql(DISABLE, id=pr["node_id"])
         return "auto-merge turned off"
     return None
