@@ -1,0 +1,56 @@
+name: Merge decision
+
+# Decides whether a PR by zenibako or Claude is small enough to land on its
+# own (PR-Agent effort 1-2, no security concern, no review paths, CodeRabbit
+# not blocking) and records it as the "merge-decision" check run. Mode comes
+# from the repository variable MERGE_DECISION_MODE: shadow (default) only
+# reports; merge also turns on native auto-merge, so the ruleset's green
+# "CI result" and resolved threads still gate the actual merge.
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, labeled, unlabeled, ready_for_review, converted_to_draft]
+  pull_request_review:
+    types: [submitted, dismissed]
+  issue_comment:
+    types: [created, edited]
+
+permissions:
+  contents: read
+
+jobs:
+  decide:
+    # issue_comment: only PR-Agent's review on a PR, which it edits per push.
+    # Fork PRs get a read-only token, and the decision never applies to them.
+    if: |
+      github.event_name == 'issue_comment' && github.event.issue.pull_request &&
+        github.event.comment.user.login == 'zenibako-pr-agent[bot]' ||
+      github.event_name != 'issue_comment' &&
+        github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    concurrency:
+      group: merge-decision-${{ github.event.pull_request.number || github.event.issue.number }}
+      cancel-in-progress: true
+    permissions:
+      checks: write
+      contents: write
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          fetch-depth: 1
+          persist-credentials: false
+      - name: Decide
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number || github.event.issue.number }}
+          MERGE_DECISION_MODE: ${{ vars.MERGE_DECISION_MODE }}
+        # The decider always comes from the default branch, so a PR can't
+        # change the rules it is judged by.
+        run: |
+          if [ ! -f scripts/ci/merge_decision.py ]; then
+            echo "No merge decider on the default branch yet; skipping."
+            exit 0
+          fi
+          python3 scripts/ci/merge_decision.py
