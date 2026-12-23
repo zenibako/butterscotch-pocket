@@ -117,16 +117,26 @@ jobs:
             runner: macos-26
 
     runs-on: ${{ matrix.runner }}
+    # The build itself takes a few minutes. Without a cap, a stuck step holds
+    # the job for GitHub's 6-hour default.
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v7
 
+      # ccache only speeds up rebuilds. On macos-26-intel `brew install ccache`
+      # can hang for hours (Dec 2026, upstream too), so cap it and build without
+      # ccache if it does not install.
       - name: Install dependencies
+        id: ccache
+        timeout-minutes: 10
+        continue-on-error: true
         run: brew install ccache
         env:
           HOMEBREW_NO_AUTO_UPDATE: 1
           HOMEBREW_NO_INSTALL_CLEANUP: 1
 
       - uses: actions/cache@v6
+        if: steps.ccache.outcome == 'success'
         with:
           path: ~/Library/Caches/ccache
           key: ccache-macos-${{ matrix.label }}-${{ github.sha }}
@@ -134,12 +144,17 @@ jobs:
 
       - name: Configure
         run: |
+          launcher=()
+          if command -v ccache >/dev/null; then
+            launcher=(-DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache)
+          else
+            echo "::warning::ccache is not installed; building without it"
+          fi
           cmake -B build -G Ninja \
             -DWERROR=ON \
             -DCMAKE_C_FLAGS="-Wno-deprecated-declarations" \
             -DBACKEND=appkit \
-            -DCMAKE_C_COMPILER_LAUNCHER=ccache \
-            -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
+            "${launcher[@]}" \
             -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_INTERPROCEDURAL_OPTIMIZATION=ON
 

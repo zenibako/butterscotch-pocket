@@ -387,11 +387,20 @@ FORCE_INLINE uint32_t swrDirtyMask(int x0, int x1)
     return (0xFFFFFFFFu >> (31 - c1)) & ~((1u << c0) - 1);
 }
 
+// While rows of a tiled background are owed to the main buffer (see
+// swrTiledOwed), dirtyMark points at a stand-in with no height, so that every
+// mark lands on its out-of-range path and comes here before the draw writes.
+void swrTiledOwedTouched(SWRenderer* swr, int y0, int y1);
+
 // Marks pixels [x0, x1) of row y of the target, if the target is the main buffer.
 FORCE_INLINE void swrDirtyRowIn(SWRenderer* swr, const uintpixel_t* target, int y, int x0, int x1)
 {
     SWDirtyBuffer* d = swr->dirtyMark;
-    if (d == NULL || target != swr->mainFb || y < 0 || y >= d->height) return;
+    if (d == NULL || target != swr->mainFb) return;
+    if (y < 0 || y >= d->height) {
+        if (UNLIKELY(d->height == 0)) swrTiledOwedTouched(swr, y, y + 1);
+        return;
+    }
     if (x0 < 0) x0 = 0;
     if (x1 > d->width) x1 = d->width;
     if (x0 >= x1) return;
@@ -407,7 +416,10 @@ FORCE_INLINE void swrDirtyRectIn(SWRenderer* swr, const uintpixel_t* target, int
     if (x0 < 0) x0 = 0;
     if (y0 < 0) y0 = 0;
     if (x1 > d->width) x1 = d->width;
-    if (y1 > d->height) y1 = d->height;
+    if (y1 > d->height) {
+        if (UNLIKELY(d->height == 0)) { swrTiledOwedTouched(swr, y0, y1); return; }
+        y1 = d->height;
+    }
     if (x0 >= x1 || y0 >= y1) return;
     // The whole buffer: nothing more to mark until it is cleared again. A
     // backdrop over the whole screen (as every Deltarune room has) so stops

@@ -7,21 +7,19 @@
   "sdk": {
     "base_repository": "openfpgaOS/openfpgaSDK",
     "base_commit": "a408ddc12aed0dfaa4aa22c06af82f829db77126",
-    "api_repository": "zenibako/openfpgaCore",
-    "api_commit": "4958d586806c1070a73e45119140b8255d28586c",
     "api_source": "src/firmware/api",
     "archive": "release/sdk.tar.gz"
   },
   "runtime": {
     "repository": "zenibako/openfpgaCore",
-    "commit": "8de3c30df5b4aea13cab50deccf15a96b4bd6db1",
-    "release_tag": "pocket-runtime-8de3c30",
-    "release_commit": "8de3c30df5b4aea13cab50deccf15a96b4bd6db1",
+    "commit": "0821fc9016bc60017e587caa3f7689c68fa73813",
+    "release_tag": "pocket-runtime-ad16c2c",
+    "release_commit": "ad16c2cfff044274ed568ba674f90e66032df890",
     "variant": "os20",
     "savestates": true,
-    "clock_mhz": 100,
-    "seed": 18,
-    "worst_setup_slack_ns": -0.505
+    "clock_mhz": 95,
+    "seed": 32,
+    "worst_setup_slack_ns": -0.211
   },
   "compiler": {
     "ubuntu": "24.04",
@@ -29,10 +27,10 @@
     "version": "13.2.0-11ubuntu1+12"
   },
   "sha256": {
-    "release/sdk.tar.gz": "85e350e23245b7cae8bc7a1181708c040bcfe3a60ffaf9829f6b54b907a1aeb0",
-    "release/runtime/SAVESTATES_RUNTIME.json": "e69bfaef80fb9e7da9f0cae7d4438fa36c1eced3f49e9f8c1e8a25466b8cac66",
+    "release/sdk.tar.gz": "b3f1dfb8cb2313e9c3109b55f2bbadb196fbbde339f46febc388316da094f545",
+    "release/runtime/SAVESTATES_RUNTIME.json": "87a01912a70fb3b1b85aa7bb5dbe56eafea6c70b40ccb49ede11a720850c756c",
     "release/runtime/loader.bin": "fc1f8d37eb0fb322006b4428f0b59d2801c9b74978bd3f24103f5f9bbfca3c99",
-    "release/runtime/os.bin": "016bcd22002327b1d864c7df0d1313f6a9e34cc874696729fa1f65f33fd97fb6",
-    "release/runtime/os20.rbf_r": "0a9b9f86dcc0b084a99d17bf1b8e501fde737ad971472bb7c539ca5c1e3ba061"
+    "release/runtime/os.bin": "6dd221cc9787d9d028c2d163752c70bdd28bea09792d2e9a695eddb2871cc9ba",
+    "release/runtime/os20.rbf_r": "f2edcb0dd44d0531bdf3f459aeabd08bcda376b6e8024f04428acffe817e0eff"
   }
 }

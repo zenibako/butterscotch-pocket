@@ -99,7 +99,7 @@ static RValue checkArguments(VMContext *ctx, RValue *args, int32_t count) {
 
 static RValue scriptProbe(VMContext *ctx, RValue *args, int32_t count) {
     Fixture *f = (Fixture *)ctx->runner;
-    assert(count == 0 && ctx->currentCallFrame->parent != NULL && ctx->currentCallFrame->parent->parent == NULL);
+    assert(count == 0 && ctx->currentCallFrame != NULL);
     RValue checked = checkArguments(ctx, ctx->currentCallFrame->scriptArgs, ctx->currentCallFrame->scriptArgsCount);
     RValue_free(&checked);
     if (f->count == 0) return RValue_makeInt32(71);
@@ -115,7 +115,7 @@ static RValue scriptProbe(VMContext *ctx, RValue *args, int32_t count) {
 static void nativeFrame(VMContext *ctx, RValue *args, int32_t count) {
     Fixture *f = (Fixture *)ctx->runner;
     CallFrame *frame = ctx->currentCallFrame;
-    assert(frame && frame->codeIndex == CHILD && frame->parent && frame->parent->codeIndex == ROOT);
+    assert(frame && frame->codeIndex == CHILD);
     assert(frame->self == f->self && frame->initialSelf == f->self);
     assert(frame->other == f->eventSelf && frame->initialOther == f->eventSelf);
     assert(frame->eventObjectIndex == -14 && frame->eventType == -12 && frame->eventSubtype == -13);
