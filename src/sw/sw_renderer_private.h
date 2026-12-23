@@ -101,6 +101,11 @@ typedef struct
     // half-size copy. Made on first need, for an immutable texture only.
     struct SWColorSpans* spans;
     struct SWColorSpans* halfSpans;
+    struct SWColorSpans* runs; // all runs of opaque texels, for draws that are neither stretched across nor tinted (swrOpaqueRuns)
+    bool runsWanted;           // such a draw has been made: the next one makes them
+    uintpixel_t tintedAs;      // the tint such draws last asked for, since when, and the texels in it (swrTintedTexels)
+    uint32_t tintedSince;
+    uintpixel_t* tinted;
 }
 SWTexture;
 

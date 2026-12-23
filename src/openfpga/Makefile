@@ -375,6 +375,11 @@ mirrored-layers-fixture: $(PC_OBJS)
 turned-sprites-fixture: $(PC_OBJS)
 	$(PC_CC) $(ALL_PC_CFLAGS) $(PC_SDL_CFLAGS) tests/turned-sprites.c $(filter-out $(PC_OBJ_DIR)/main.o $(filter %/sw_drawing.o,$(PC_OBJS)),$(PC_OBJS)) $(PC_SDL_LIBS) $(PC_EXTRA_CFLAGS) -lm -o $(PC_BIN)_turned_sprites_fixture
 
+# Asset-free check of pictures copied by their opaque runs and of kept rasters, as Photoshop Flowey needs them.
+.PHONY: picture-runs-fixture
+picture-runs-fixture: $(PC_OBJS)
+	$(PC_CC) $(ALL_PC_CFLAGS) $(PC_SDL_CFLAGS) tests/picture-runs.c $(filter-out $(PC_OBJ_DIR)/main.o $(filter %/sw_drawing.o %/sw_renderer.o,$(PC_OBJS)),$(PC_OBJS)) $(PC_SDL_LIBS) $(PC_EXTRA_CFLAGS) -lm -o $(PC_BIN)_picture_runs_fixture
+
 # Asset-free check that Deltarune's glowing letters in one pass are the nine draws they stand in for.
 .PHONY: glowing-text-fixture
 glowing-text-fixture: $(PC_OBJS)

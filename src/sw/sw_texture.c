@@ -44,7 +44,10 @@ SWTexture* swrCreateTextureEx(const void* srcBuffer, int width, int height, bool
     txt->pipeSolidBounds = NULL;
     txt->halfRowBounds = NULL;
     txt->halfFullBounds = NULL;
-    txt->spans = txt->halfSpans = NULL;
+    txt->spans = txt->halfSpans = txt->runs = NULL;
+    txt->runsWanted = false;
+    txt->tintedAs = 0;
+    txt->tinted = NULL;
     txt->immutable = false;
     txt->halfCoverage = NULL;
     txt->solid = txt->halfSolid = 0;
@@ -155,6 +158,8 @@ void swrFreeTexture(SWTexture* texture)
     free(texture->pipeSolidBounds);
     free(texture->spans);
     free(texture->halfSpans);
+    free(texture->runs);
+    free(texture->tinted);
     free(texture->buffer);
     free(texture);
 }

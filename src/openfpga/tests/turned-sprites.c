@@ -73,7 +73,7 @@ static float anyPivot(int size)
 int main(int argc, char** argv)
 {
     int draws = argc > 1 ? atoi(argv[1]) : 100000;
-    unsigned fast = 0, jumping = 0, nowhere = 0, plain = 0, touched = 0;
+    unsigned fast = 0, mirrored = 0, jumping = 0, nowhere = 0, plain = 0, touched = 0;
     float furthest = 0.0f;
     SWRenderer swr = {0};
     SWDirtyBuffer dirty = {0};
@@ -121,8 +121,8 @@ int main(int argc, char** argv)
         float turn = angle * 0.0174532925f, midX = (float) w * 0.5f - pivotX, midY = (float) h * 0.5f - pivotY;
         int x = below(width + 40) - 20 - (int) (cosf(turn) * midX + sinf(turn) * midY + pivotX);
         int y = below(height + 40) - 20 - (int) (cosf(turn) * midY - sinf(turn) * midX + pivotY);
-        if (below(20) == 0) w = -w;
-        if (below(20) == 0) h = -h;
+        if (below(4) == 0) w = -w;
+        if (below(4) == 0) h = -h;
         uintpixel_t color = (uintpixel_t) (below(2) ? 0xffff : below(3) == 0 ? 0xc210 : 0x8000 | below(32768));
         int alpha = below(2) ? 256 : below(4) == 0 ? below(3) * 125 + 3 + below(2) : below(257);
         swr.blendMode = below(6) ? bm_normal : below(2) ? bm_add : bm_subtract;
@@ -156,13 +156,16 @@ int main(int argc, char** argv)
             }
         }
         touched += changed;
-        if (w < 0 || h < 0) continue;
 
         /* How far the whole numbers stray from the sum, as a share of what is allowed for. */
         static SWTurnedDraw t;
-        SWTurnedUse use = swrPrepareTurned(&swr, &t, x, y, w, h, &still, s.x, s.y, s.w, s.h, color, alpha, swrSpriteRotation(&swr, angle), pivotX, pivotY);
+        bool flipX = w < 0, flipY = h < 0;
+        if (flipX) { w = -w; x -= w; pivotX = (float) w - pivotX; }
+        if (flipY) { h = -h; y -= h; pivotY = (float) h - pivotY; }
+        SWTurnedUse use = swrPrepareTurned(&swr, &t, x, y, w, h, &still, s.x, s.y, s.w, s.h, flipX, flipY, color, alpha, swrSpriteRotation(&swr, angle), pivotX, pivotY);
         jumping += use == SWR_TURNED_DRAW && still.turnedOutlines->gaps != NULL;
         fast += use == SWR_TURNED_DRAW; nowhere += use == SWR_TURNED_NOTHING; plain += use == SWR_TURNED_UNFIT;
+        mirrored += use == SWR_TURNED_DRAW && (flipX || flipY);
         if (use != SWR_TURNED_DRAW || n % 4 != 0) continue;
         float near = (float) (((1u << SWR_TURNED_BITS) - t.lines) / 2);
         for (int i = t.first; i < t.rows; i++)
@@ -171,15 +174,17 @@ int main(int argc, char** argv)
                 swrTurnedPlace(&t, col, t.top + i, &u, &v);
                 uint32_t atU = t.firstU + (uint32_t) (i - t.first) * t.downU + (uint32_t) col * t.acrossU - (uint32_t) near;
                 uint32_t atV = t.firstV + (uint32_t) (i - t.first) * t.downV + (uint32_t) col * t.acrossV - (uint32_t) near;
-                float offU = fabsf((float) ((double) (int32_t) atU - (double) (u * t.scaleX) * (1 << SWR_TURNED_BITS))) / near;
-                float offV = fabsf((float) ((double) (int32_t) atV - (double) (v * t.scaleY) * (1 << SWR_TURNED_BITS))) / near;
+                u *= t.scaleX; v *= t.scaleY;
+                double wantU = flipX ? (double) s.w - (double) u : (double) u, wantV = flipY ? (double) s.h - (double) v : (double) v;
+                float offU = fabsf((float) ((double) (int32_t) atU - wantU * (1 << SWR_TURNED_BITS))) / near;
+                float offV = fabsf((float) ((double) (int32_t) atV - wantV * (1 << SWR_TURNED_BITS))) / near;
                 furthest = fmaxf(furthest, fmaxf(offU, offV));
             }
     }
     if (changing.turnedOutlines != NULL) { fprintf(stderr, "FAIL: a texture that may change was drawn the new way\n"); return 1; }
     if (furthest > 0.9f) { fprintf(stderr, "FAIL: the whole numbers stray from the sum by %.3f of what is allowed for\n", (double) furthest); return 1; }
     swrFreeRotatedRasters(&still);
-    printf("turned sprites: %d draws agree, %u of them the new way (%u passing over gaps), %u nowhere on the target, %u the general way, %u changed something, whole numbers off by %.3f of the margin at most\n",
-           draws, fast, jumping, nowhere, plain, touched, (double) furthest);
+    printf("turned sprites: %d draws agree, %u of them the new way (%u mirrored, %u passing over gaps), %u nowhere on the target, %u the general way, %u changed something, whole numbers off by %.3f of the margin at most\n",
+           draws, fast, mirrored, jumping, nowhere, plain, touched, (double) furthest);
     return 0;
 }

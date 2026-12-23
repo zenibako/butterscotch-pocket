@@ -1890,7 +1890,10 @@ static void SWRenderer_drawSurface(Renderer* renderer, int32_t surfaceID,
     localSurface.pipeSolidBounds = NULL;
     localSurface.halfRowBounds = NULL;
     localSurface.halfFullBounds = NULL;
-    localSurface.spans = localSurface.halfSpans = NULL;
+    localSurface.spans = localSurface.halfSpans = localSurface.runs = NULL;
+    localSurface.runsWanted = false;
+    localSurface.tintedAs = 0;
+    localSurface.tinted = NULL;
     localSurface.immutable = false;
     localSurface.halfCoverage = NULL;
     localSurface.solid = localSurface.halfSolid = 0;
