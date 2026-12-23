@@ -5,7 +5,8 @@ name: Merge decision
 # not blocking) and records it as the "merge-decision" check run. Mode comes
 # from the repository variable MERGE_DECISION_MODE: shadow (default) only
 # reports; merge also turns on native auto-merge, so the ruleset's green
-# "CI result" and resolved threads still gate the actual merge.
+# "CI result" and resolved threads still gate the actual merge. In every
+# mode, a push turns auto-merge off, whoever turned it on.
 on:
   pull_request:
     types: [opened, synchronize, reopened, labeled, unlabeled, ready_for_review, converted_to_draft]
@@ -18,6 +19,30 @@ permissions:
   contents: read
 
 jobs:
+  # A push turns auto-merge off, whoever turned it on, so a one-click merge
+  # of one commit can't land a later one. Its own job, so the decide job's
+  # cancel-in-progress can't cancel it.
+  reset:
+    if: |
+      github.event_name == 'pull_request' && github.event.action == 'synchronize' &&
+        github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          fetch-depth: 1
+          persist-credentials: false
+      - name: Turn auto-merge off
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: python3 scripts/ci/merge_decision.py --reset-auto-merge
+
   decide:
     # issue_comment: only PR-Agent's review on a PR, which it edits per push.
     # Fork PRs get a read-only token, and the decision never applies to them.

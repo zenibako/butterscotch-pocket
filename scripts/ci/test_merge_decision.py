@@ -111,6 +111,18 @@ class Apply(unittest.TestCase):
                 with self.subTest(verdict=verdict, login=login):
                     self.assertEqual(self.apply_with(verdict, login)[0], "auto-merge turned off")
 
+    def test_reset_turns_off_anyones_auto_merge(self):
+        for login in ("zenibako", "github-actions"):
+            with self.subTest(login=login):
+                gh = self.FakeGitHub(login)
+                self.assertIn(login, md.reset(gh, self.PR))
+                self.assertEqual(gh.calls, ["query", "mutation"])
+
+    def test_reset_without_auto_merge_does_nothing(self):
+        gh = self.FakeGitHub(None)
+        self.assertIsNone(md.reset(gh, self.PR))
+        self.assertEqual(gh.calls, ["query"])
+
     def test_leaves_the_owners_auto_merge_alone(self):
         for verdict in ("owner", "wait"):
             with self.subTest(verdict=verdict):

@@ -154,6 +154,21 @@ def apply(gh, pr, verdict):
     return None
 
 
+def reset(gh, pr):
+    """After a push, turn auto-merge off whoever turned it on.
+
+    GitHub keeps auto-merge on when someone with write access pushes, so a
+    one-click merge of the commit someone saw would also land a later commit
+    nobody has looked at. This matches the GitLab flow, where a push cancels
+    the approval.
+    """
+    state = gh.graphql(AUTO_MERGE, id=pr["node_id"])["node"]["autoMergeRequest"]
+    if state is None:
+        return None
+    gh.graphql(DISABLE, id=pr["node_id"])
+    return f"auto-merge turned off after a push (it was on by {state['enabledBy']['login']})"
+
+
 def main():
     repo, number = os.environ["GITHUB_REPOSITORY"], int(os.environ["PR_NUMBER"])
     mode = os.environ.get("MERGE_DECISION_MODE", "shadow").strip() or "shadow"
@@ -161,6 +176,9 @@ def main():
     pr = gh.call("GET", f"/repos/{repo}/pulls/{number}")
     if pr["state"] != "open":
         print(f"#{number} is {pr['state']}; nothing to decide")
+        return 0
+    if "--reset-auto-merge" in sys.argv[1:]:
+        print(f"#{number}: {reset(gh, pr) or 'auto-merge was off'}")
         return 0
     verdict, reasons = decide(pr, gh.pages(f"/pulls/{number}/files"),
                               gh.pages(f"/issues/{number}/comments"),
