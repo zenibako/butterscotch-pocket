@@ -91,6 +91,8 @@ typedef struct {
 /* Takes the text as drawText does. Returns false, having drawn nothing, when those draws might come out differently: the
  * caller then makes them. */
 bool SWRenderer_drawGlowingText(Renderer* renderer, const char* text, const SWGlowingText* glow);
+/* Whether that ever draws with this renderer, for a caller to ask before it works the alphas out. */
+bool SWRenderer_drawsGlowingText(const Renderer* renderer);
 // The renderer clears a platform display buffer only where it drew since that
 // buffer's last clear. A platform that writes into one of those buffers itself
 // (an overlay, a menu, a copy) calls this, so the next clear is a whole one.

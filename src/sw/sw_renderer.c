@@ -4721,6 +4721,11 @@ bool SWRenderer_drawGlowingText(Renderer* renderer, const char* text, const SWGl
     return drawn;
 }
 
+bool SWRenderer_drawsGlowingText(const Renderer* renderer)
+{
+    return renderer != NULL && renderer->vtable == &swrVtable;
+}
+
 static bool swrAssetNamed(const char* name, const char* const* names, size_t count)
 {
     if (name == NULL) return false;
