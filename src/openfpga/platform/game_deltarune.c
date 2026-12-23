@@ -271,6 +271,16 @@ static void writerDiscard(VMContext *ctx, BuiltinFunc fn, RValue *args, int coun
     RValue value = fn(ctx, args, count);
     RValue_free(&value);
 }
+/* The glow's alpha, (base + wave * depth) * specfade: three steps of the script, each result rounded on its own, so not
+ * fused into one multiply-add as GCC would otherwise do on the Pocket. */
+#if defined(__GNUC__) && !defined(__clang__)
+__attribute__((optimize("fp-contract=off")))
+#endif
+static GMLReal writerGlowAlpha(GMLReal wave, GMLReal depth, GMLReal base, GMLReal fade) {
+    GMLReal product = wave * depth;
+    GMLReal sum = base + product;
+    return sum * fade;
+}
 static bool writerDraw(VMContext *ctx) {
     if (ctx->currentCallFrame->self == NULL || ctx->globalScopeInstance == NULL || ctx->runner == NULL ||
         ctx->runner->renderer == NULL || ctx->runner->mathEpsilon != GML_MATH_EPSILON) return false;
@@ -451,10 +461,9 @@ static bool writerDraw(VMContext *ctx) {
                     RValue angle = RValue_makeReal(RValue_toReal(writerGet(ctx,W_SINER)) / (GMLReal)14);
                     RValue wave = fn[SIN](ctx,&angle,1);
                     GMLReal base = k == 1 ? (GMLReal)0.3 : (GMLReal)0.08, depth = k == 1 ? (GMLReal)0.1 : (GMLReal)0.04;
-                    GMLReal product = RValue_toReal(wave) * depth;
+                    GMLReal level = writerGlowAlpha(RValue_toReal(wave), depth, base, RValue_toReal(writerGet(ctx,W_SPECFADE)));
                     RValue_free(&wave);
-                    GMLReal sum = base + product;
-                    RValue alpha = RValue_makeReal(sum * RValue_toReal(writerGet(ctx,W_SPECFADE)));
+                    RValue alpha = RValue_makeReal(level);
                     writerDiscard(ctx,fn[ALPHA],&alpha,1);
                 }
                 RValue text = fn[NEWLINE](ctx,&character,1);
