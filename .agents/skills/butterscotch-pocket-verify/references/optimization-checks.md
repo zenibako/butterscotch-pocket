@@ -8,7 +8,7 @@ WADS=16` and Deltarune Chapter 1 `GAME=deltarune WADS=17` where applicable.
 
 | Change | Relevant checks |
 | --- | --- |
-| Native writer, tile shift, background lookup | `writer-draw-fixture`, `tile-shift-fixture`, `background-lookup-fixture`; Deltarune executables take the user's Chapter 1 `data.win` path |
+| Native writer, tile shift, background lookup | `writer-draw-fixture`, `tile-shift-fixture`, `background-lookup-fixture`; Deltarune executables take the user's Chapter 1 `data.win` path; Undertale's `obj_base_writer` stand-in has `GAME=undertale ut-writer-draw-fixture`, which takes the user's Undertale `data.win` path |
 | Borrowed strings and bounded search | `string-reads-fixture`, plus shared real builtin behavior/ownership tests |
 | Silent audio tail or cache state | `snapshot-tests`: scalar/bulk output and state, cache eviction/reload, metadata allocation failure, seek/pause/gain, failed prepare and repeated restore |
 | Focus mode/build identity | `tests/test_focus_build_cache.py` via `tools/test-snapshots.sh`, using an explicit immutable `SDK_ROOT` |
