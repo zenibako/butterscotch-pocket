@@ -320,6 +320,7 @@ static const OfNativeCode g_natives[] = {
     { "gml_Object_obj_brightwaterfall_Draw_0", 1532, 0xb8da3b95213f236bull, brightWaterfallDraw },
     { "gml_Object_obj_cogsmall_Draw_0", 1068, 0xab12f483b4457cedull, cogSmallDraw },
     { "gml_Object_obj_hotland_bottomedge_Draw_0", 740, 0xce75633c263346b4ull, hotlandBottomEdgeDraw },
+    { "gml_Object_obj_roundedge_Draw_0", 1476, 0x2bc50d62e8854b99ull, roundedgeDraw },
     { "gml_Object_obj_hotland_rededge_Draw_0", 400, 0xef418b7d0810b183ull, hotlandRedEdgeDraw },
     { "gml_Object_obj_bouncersteam_Step_0", 160, 0xaa3854a5bc18ddb1ull, bouncerSteamStep },
     { "gml_Object_obj_bounceright_Step_0", 1300, 0x5c4848169a0625edull, bounceRightStep },

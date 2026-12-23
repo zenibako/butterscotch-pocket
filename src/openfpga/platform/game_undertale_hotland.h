@@ -7,7 +7,8 @@
  * gml_script_ossafe_fill_rectangle, gml_object_obj_conveyor_parent_draw_0,
  * gml_object_obj_brightwaterfall_draw_0, gml_object_obj_glowparticle_1_step_0,
  * gml_object_obj_cogsmall_draw_0, gml_object_obj_hotland_bottomedge_draw_0,
- * gml_object_obj_hotland_rededge_draw_0, gml_object_obj_bouncersteam_step_0, gml_object_obj_steamplume2_step_0),
+ * gml_object_obj_hotland_rededge_draw_0, gml_object_obj_bouncersteam_step_0, gml_object_obj_steamplume2_step_0,
+ * gml_object_obj_roundedge_draw_0),
  * https://github.com/Project-Sunshine-Native/cinnamon-runner at 36d0a8f,
  * AGPL-3.0. Rewritten against this game's bytecode (BS_DISASM), which is the
  * reference: where Cinnamon draws through the renderer itself, here the same
@@ -20,16 +21,18 @@
  * lava strip, and each obj_true_antiwaver's eight translucent bands, each
  * one an ossafe_fill_rectangle call. */
 
-enum { HL_FN_SIN, HL_FN_SPRITE_PART, HL_FN_RECTANGLE, HL_FN_ALPHA, HL_FN_COLOR, HL_FN_SPRITE_EXT, HL_FN_RANDOM, HL_FN_DESTROY, HL_FN_SPRITE, HL_FN_CIRCLE_PRECISION, HL_FN_LENGTHDIR_X, HL_FN_LENGTHDIR_Y, HL_FN_CIRCLE, HL_FN_ABS, HL_FN_COUNT };
-enum { HL_A, HL_SINER, HL_I, HL_AP, HL_J, HL_CK, HL_COGNO, HL_OFFX, HL_OFFY, HL_SIZE, HL_BTIME, HL_CON, HL_GOLDSHIFT, HL_T, HL_AA, HL_VAR_COUNT };
+enum { HL_FN_SIN, HL_FN_SPRITE_PART, HL_FN_RECTANGLE, HL_FN_ALPHA, HL_FN_COLOR, HL_FN_SPRITE_EXT, HL_FN_RANDOM, HL_FN_DESTROY, HL_FN_SPRITE, HL_FN_CIRCLE_PRECISION, HL_FN_LENGTHDIR_X, HL_FN_LENGTHDIR_Y, HL_FN_CIRCLE, HL_FN_ABS, HL_FN_SPRITE_PART_EXT, HL_FN_HSV, HL_FN_COUNT };
+enum { HL_A, HL_SINER, HL_I, HL_AP, HL_J, HL_CK, HL_COGNO, HL_OFFX, HL_OFFY, HL_SIZE, HL_BTIME, HL_CON, HL_GOLDSHIFT, HL_T, HL_AA,
+       HL_EDGE, HL_PART, HL_W0, HL_H0, HL_WP, HL_HP, HL_LSIDE, HL_RSIDE, HL_SIDE, HL_CURX, HL_COL, HL_COLOR, HL_IMAGE, HL_ROTSPEED, HL_FTIMER, HL_VAR_COUNT };
 static BuiltinFunc hlFn[HL_FN_COUNT];
 static int32_t hlVars[HL_VAR_COUNT];
 
 static bool hlResolve(VMContext *ctx) {
     if (hotlandVarsResolved != 0) return hotlandVarsResolved > 0;
     hotlandVarsResolved = -1;
-    static const char *const functions[HL_FN_COUNT] = { "sin", "draw_sprite_part", "draw_rectangle", "draw_set_alpha", "draw_set_color", "draw_sprite_ext", "random", "instance_destroy", "draw_sprite", "draw_set_circle_precision", "lengthdir_x", "lengthdir_y", "draw_circle", "abs" };
-    static const char *const names[HL_VAR_COUNT] = { "a", "siner", "i", "ap", "j", "ck", "cogno", "offx", "offy", "size", "btime", "con", "goldshift", "t", "aa" };
+    static const char *const functions[HL_FN_COUNT] = { "sin", "draw_sprite_part", "draw_rectangle", "draw_set_alpha", "draw_set_color", "draw_sprite_ext", "random", "instance_destroy", "draw_sprite", "draw_set_circle_precision", "lengthdir_x", "lengthdir_y", "draw_circle", "abs", "draw_sprite_part_ext", "make_color_hsv" };
+    static const char *const names[HL_VAR_COUNT] = { "a", "siner", "i", "ap", "j", "ck", "cogno", "offx", "offy", "size", "btime", "con", "goldshift", "t", "aa",
+        "edge", "part", "w0", "h0", "wp", "hp", "lside", "rside", "side", "curx", "col", "color", "image", "rotspeed", "ftimer" };
     for (int i = 0; i < HL_FN_COUNT; i++) if ((hlFn[i] = VM_findBuiltin(ctx, functions[i])) == NULL) return false;
     for (int i = 0; i < HL_VAR_COUNT; i++) if ((hlVars[i] = utScopedVarID(ctx, names[i], INSTANCE_SELF)) < 0) return false;
     hotlandVarsResolved = 1;
@@ -683,5 +686,96 @@ static bool steamPlumeStep(VMContext *ctx) {
     }
     v = VMBuiltins_getVariable(ctx, self, BUILTIN_VAR_IMAGE_ANGLE, "image_angle", -1);
     VMBuiltins_setVariable(ctx, self, BUILTIN_VAR_IMAGE_ANGLE, "image_angle", uwAdd(v, aa), -1);
+    return true;
+}
+
+/* obj_roundedge's Draw, the rainbow rim of Star Blazing (battle 255):
+ *
+ *     if (edge == 0) edge = 0.1;  if (part == 0) part = 1
+ *     wp = w0 / part; hp = h0 / part
+ *     lside = view_xview[0]; rside = view_xview[0] + view_wview[0]
+ *     side = 0; curx = 0; size = 1
+ *     col += 1; color = make_color_hsv(col, 233, 200); if (col > 254) col = 0
+ *     for (i = 0; i < part; i += 1) {
+ *         draw_sprite_part_ext(image, image_index, wp*i + x, 0, wp*i, 999,
+ *             room_width/2 + wp*i - 6, 0 - wp*i/2, i, i, color, image_alpha)
+ *         draw_sprite_part_ext(image, image_index, wp*i + x, 0, wp*i, 999,
+ *             room_width/2 - wp*i + 6, 0 - wp*i/2, -i, i, color, image_alpha)
+ *     }
+ *     x += rotspeed; if (x > 800) x -= 800; if (x < 0) x += 800
+ *     ftimer += 1
+ *     ... the white flash and obj_asriel_body's cue while 630 < ftimer < 685 ...
+ *     draw_set_alpha(1)
+ *
+ * The flash frames are the bytecode's: declined before anything changes. */
+#if defined(__GNUC__) && !defined(__clang__)
+__attribute__((optimize("fp-contract=off")))
+#endif
+static bool roundedgeDraw(VMContext *ctx) {
+#ifdef __clang__
+#pragma clang fp contract(off)
+#endif
+    Instance *self = ctx->currentCallFrame->self;
+    if (self == NULL || self->objectIndex == STRUCT_OBJECT_INDEX || !hlResolve(ctx) || !isfinite(ctx->runner->mathEpsilon)) return false;
+    static const int numbers[] = { HL_EDGE, HL_PART, HL_W0, HL_H0, HL_COL, HL_IMAGE, HL_ROTSPEED, HL_FTIMER };
+    for (size_t k = 0; k < sizeof(numbers) / sizeof(numbers[0]); k++)
+        if (!hlNumber(Instance_getSelfVar(self, hlVars[numbers[k]]))) return false;
+    RValue ftimer = uwAdd(Instance_getSelfVar(self, hlVars[HL_FTIMER]), RValue_makeInt32(1));
+    if (uwCompare(ctx, ftimer, RValue_makeInt32(630)) > 0 && uwCompare(ctx, ftimer, RValue_makeInt32(685)) < 0) return false;
+    RValue part = Instance_getSelfVar(self, hlVars[HL_PART]);
+    if (RValue_toReal(part) > 4096) return false;
+    RValue x = VMBuiltins_getVariable(ctx, self, BUILTIN_VAR_X, "x", -1);
+    RValue alpha = VMBuiltins_getVariable(ctx, self, BUILTIN_VAR_IMAGE_ALPHA, "image_alpha", -1);
+    RValue imageIndex = VMBuiltins_getVariable(ctx, self, BUILTIN_VAR_IMAGE_INDEX, "image_index", -1);
+    RValue roomWidth = VMBuiltins_getVariable(ctx, self, BUILTIN_VAR_ROOM_WIDTH, "room_width", -1);
+    RValue xview = VMBuiltins_getVariable(ctx, self, BUILTIN_VAR_VIEW_XVIEW, "view_xview", 0);
+    RValue wview = VMBuiltins_getVariable(ctx, self, BUILTIN_VAR_VIEW_WVIEW, "view_wview", 0);
+    if (!hlNumber(x) || !hlNumber(alpha) || !hlNumber(imageIndex) || !hlNumber(roomWidth) || !hlNumber(xview) || !hlNumber(wview)) return false;
+
+    if (uwCompare(ctx, Instance_getSelfVar(self, hlVars[HL_EDGE]), RValue_makeInt32(0)) == 0) hlStore(self, HL_EDGE, RValue_makeReal((GMLReal) 0.1));
+    if (uwCompare(ctx, part, RValue_makeInt32(0)) == 0) { part = RValue_makeReal(1); hlStore(self, HL_PART, part); }
+    RValue wp = uwDiv(Instance_getSelfVar(self, hlVars[HL_W0]), part);
+    hlStore(self, HL_WP, wp);
+    hlStore(self, HL_HP, uwDiv(Instance_getSelfVar(self, hlVars[HL_H0]), part));
+    hlStore(self, HL_LSIDE, xview);
+    hlStore(self, HL_RSIDE, uwAdd(xview, wview));
+    hlStore(self, HL_SIDE, RValue_makeReal(0));
+    hlStore(self, HL_CURX, RValue_makeReal(0));
+    hlStore(self, HL_SIZE, RValue_makeReal(1));
+    RValue col = uwAdd(Instance_getSelfVar(self, hlVars[HL_COL]), RValue_makeInt32(1));
+    hlStore(self, HL_COL, col);
+    RValue hsv[3] = { col, RValue_makeInt32(233), RValue_makeInt32(200) };
+    hlStore(self, HL_COLOR, hlCall(ctx, HL_FN_HSV, hsv, 3));
+    RValue color = Instance_getSelfVar(self, hlVars[HL_COLOR]);
+    if (uwCompare(ctx, col, RValue_makeInt32(254)) > 0) hlStore(self, HL_COL, RValue_makeReal(0));
+    RValue image = Instance_getSelfVar(self, hlVars[HL_IMAGE]);
+    RValue half = uwDiv(roomWidth, RValue_makeReal(2));
+    RValue i = RValue_makeReal(0);
+    hlStore(self, HL_I, i);
+    while (uwCompare(ctx, i, part) < 0) {
+        RValue w = uwMul(wp, i);
+        RValue y = uwSub(RValue_makeInt32(0), uwDiv(w, RValue_makeReal(2)));
+        RValue left = uwAdd(w, x);
+        RValue right[12] = { image, imageIndex, left, RValue_makeInt32(0), w, RValue_makeInt32(999),
+            uwSub(uwAdd(half, w), RValue_makeInt32(6)), y, i, i, color, alpha };
+        hlDiscard(ctx, HL_FN_SPRITE_PART_EXT, right, 12);
+        RValue mirror[12] = { image, imageIndex, left, RValue_makeInt32(0), w, RValue_makeInt32(999),
+            uwAdd(uwSub(half, w), RValue_makeInt32(6)), y, RValue_makeReal(-RValue_toReal(i)), i, color, alpha };
+        hlDiscard(ctx, HL_FN_SPRITE_PART_EXT, mirror, 12);
+        i = uwAdd(i, RValue_makeInt32(1));
+        hlStore(self, HL_I, i);
+    }
+    x = uwAdd(x, Instance_getSelfVar(self, hlVars[HL_ROTSPEED]));
+    VMBuiltins_setVariable(ctx, self, BUILTIN_VAR_X, "x", x, -1);
+    x = VMBuiltins_getVariable(ctx, self, BUILTIN_VAR_X, "x", -1);
+    if (uwCompare(ctx, x, RValue_makeInt32(800)) > 0) {
+        VMBuiltins_setVariable(ctx, self, BUILTIN_VAR_X, "x", uwSub(x, RValue_makeInt32(800)), -1);
+        x = VMBuiltins_getVariable(ctx, self, BUILTIN_VAR_X, "x", -1);
+    }
+    if (uwCompare(ctx, x, RValue_makeInt32(0)) < 0)
+        VMBuiltins_setVariable(ctx, self, BUILTIN_VAR_X, "x", uwAdd(x, RValue_makeInt32(800)), -1);
+    hlStore(self, HL_FTIMER, ftimer);
+    RValue one = RValue_makeInt32(1);
+    hlDiscard(ctx, HL_FN_ALPHA, &one, 1);
     return true;
 }

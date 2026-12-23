@@ -19,8 +19,8 @@ static const char *assetPath;
 static unsigned entries, calls;
 static bool observe;
 static uint64_t trace;
-enum { T_SIN, T_PART, T_RECT, T_ALPHA, T_COLOR, T_EXT, T_SPRITE, T_RANDOM, T_DESTROY, T_PRECISION, T_LDX, T_LDY, T_CIRCLE, T_ABS, T_COUNT };
-static const char *builtins[T_COUNT] = {"sin", "draw_sprite_part", "draw_rectangle", "draw_set_alpha", "draw_set_color", "draw_sprite_ext", "draw_sprite", "random", "instance_destroy", "draw_set_circle_precision", "lengthdir_x", "lengthdir_y", "draw_circle", "abs"};
+enum { T_SIN, T_PART, T_RECT, T_ALPHA, T_COLOR, T_EXT, T_SPRITE, T_RANDOM, T_DESTROY, T_PRECISION, T_LDX, T_LDY, T_CIRCLE, T_ABS, T_PARTEXT, T_HSV, T_COUNT };
+static const char *builtins[T_COUNT] = {"sin", "draw_sprite_part", "draw_rectangle", "draw_set_alpha", "draw_set_color", "draw_sprite_ext", "draw_sprite", "random", "instance_destroy", "draw_set_circle_precision", "lengthdir_x", "lengthdir_y", "draw_circle", "abs", "draw_sprite_part_ext", "make_color_hsv"};
 static BuiltinFunc originals[T_COUNT];
 __attribute__((no_instrument_function)) void __cyg_profile_func_enter(void *fn, void *caller) {
     (void)caller;
@@ -40,12 +40,12 @@ static void value(RValue x) {
 static RValue traced(int which, VMContext *vm, RValue *args, int32_t n) {
     ++calls; word(which); word(n);
     for (int i = 0; i < n; ++i) value(args[i]);
-    RValue result = which == T_SIN || which == T_RANDOM || which == T_LDX || which == T_LDY || which == T_ABS ?  originals[which](vm, args, n) : RValue_makeUndefined();
+    RValue result = which == T_SIN || which == T_RANDOM || which == T_LDX || which == T_LDY || which == T_ABS || which == T_HSV ?  originals[which](vm, args, n) : RValue_makeUndefined();
     value(result); return result;
 }
 #define WRAP(n) static RValue trace##n(VMContext *vm, RValue *a, int32_t c) { return traced(n, vm, a, c); }
-WRAP(0) WRAP(1) WRAP(2) WRAP(3) WRAP(4) WRAP(5) WRAP(6) WRAP(7) WRAP(8) WRAP(9) WRAP(10) WRAP(11) WRAP(12) WRAP(13)
-static BuiltinFunc wrappers[T_COUNT] = {trace0, trace1, trace2, trace3, trace4, trace5, trace6, trace7, trace8, trace9, trace10, trace11, trace12, trace13};
+WRAP(0) WRAP(1) WRAP(2) WRAP(3) WRAP(4) WRAP(5) WRAP(6) WRAP(7) WRAP(8) WRAP(9) WRAP(10) WRAP(11) WRAP(12) WRAP(13) WRAP(14) WRAP(15)
+static BuiltinFunc wrappers[T_COUNT] = {trace0, trace1, trace2, trace3, trace4, trace5, trace6, trace7, trace8, trace9, trace10, trace11, trace12, trace13, trace14, trace15};
 static int32_t utScopedVarID(VMContext *vm, const char *name, int32_t scope) {
     for (uint32_t v = 0; v < vm->dataWin->vari.variableCount; v++) {
         const Variable *variable = &vm->dataWin->vari.variables[v];
@@ -68,15 +68,15 @@ static uint64_t stateHash(VMContext *vm, Instance *self) {
         value(e->value); state ^= trace;
     }
     trace = 1469598103934665603ULL;
-    bits(self->imageAlpha); bits(self->direction); bits(self->speed); bits(self->hspeed); bits(self->vspeed); bits((float) self->imageAngle); bits(self->imageXscale); bits(self->imageYscale); word(self->destroyed);
+    bits(self->imageAlpha); bits(self->direction); bits(self->speed); bits(self->hspeed); bits(self->vspeed); bits((float) self->imageAngle); bits(self->imageXscale); bits(self->imageYscale); word(self->destroyed); bits(self->x);
     state ^= trace * 31;
     trace = saved; return state;
 }
 
 typedef struct { uint64_t commands, state; unsigned calls, entries; } Outcome;
-enum { K_LAVA, K_ANTI, K_RECT, K_CONV, K_GLOW, K_FALL, K_COG, K_BOTTOM, K_RED, K_STEAM, K_PAD, K_PLUME, K_KINDS };
-static const char *const codeNames[] = {"gml_Object_obj_true_lavawaver_Draw_0", "gml_Object_obj_true_antiwaver_Draw_0", "gml_Script_ossafe_fill_rectangle", "gml_Object_obj_conveyor_parent_Draw_0", "gml_Object_obj_glowparticle_1_Step_0", "gml_Object_obj_brightwaterfall_Draw_0", "gml_Object_obj_cogsmall_Draw_0", "gml_Object_obj_hotland_bottomedge_Draw_0", "gml_Object_obj_hotland_rededge_Draw_0", "gml_Object_obj_bouncersteam_Step_0", "gml_Object_obj_bounceright_Step_0", "gml_Object_obj_steamplume2_Step_0"};
-static const char *const nativeNames[] = {"gml_Script_scr_true_lavawaver", "gml_Object_obj_true_antiwaver_Draw_0", "gml_Script_ossafe_fill_rectangle", "gml_Object_obj_conveyor_parent_Draw_0", "gml_Object_obj_glowparticle_1_Step_0", "gml_Object_obj_brightwaterfall_Draw_0", "gml_Object_obj_cogsmall_Draw_0", "gml_Object_obj_hotland_bottomedge_Draw_0", "gml_Object_obj_hotland_rededge_Draw_0", "gml_Object_obj_bouncersteam_Step_0", "gml_Object_obj_bounceright_Step_0", "gml_Object_obj_steamplume2_Step_0"};
+enum { K_LAVA, K_ANTI, K_RECT, K_CONV, K_GLOW, K_FALL, K_COG, K_BOTTOM, K_RED, K_STEAM, K_PAD, K_PLUME, K_EDGE, K_KINDS };
+static const char *const codeNames[] = {"gml_Object_obj_true_lavawaver_Draw_0", "gml_Object_obj_true_antiwaver_Draw_0", "gml_Script_ossafe_fill_rectangle", "gml_Object_obj_conveyor_parent_Draw_0", "gml_Object_obj_glowparticle_1_Step_0", "gml_Object_obj_brightwaterfall_Draw_0", "gml_Object_obj_cogsmall_Draw_0", "gml_Object_obj_hotland_bottomedge_Draw_0", "gml_Object_obj_hotland_rededge_Draw_0", "gml_Object_obj_bouncersteam_Step_0", "gml_Object_obj_bounceright_Step_0", "gml_Object_obj_steamplume2_Step_0", "gml_Object_obj_roundedge_Draw_0"};
+static const char *const nativeNames[] = {"gml_Script_scr_true_lavawaver", "gml_Object_obj_true_antiwaver_Draw_0", "gml_Script_ossafe_fill_rectangle", "gml_Object_obj_conveyor_parent_Draw_0", "gml_Object_obj_glowparticle_1_Step_0", "gml_Object_obj_brightwaterfall_Draw_0", "gml_Object_obj_cogsmall_Draw_0", "gml_Object_obj_hotland_bottomedge_Draw_0", "gml_Object_obj_hotland_rededge_Draw_0", "gml_Object_obj_bouncersteam_Step_0", "gml_Object_obj_bounceright_Step_0", "gml_Object_obj_steamplume2_Step_0", "gml_Object_obj_roundedge_Draw_0"};
 typedef struct { RValue a, b, c, siner, ap, rect[4]; float x, y, xscale, yscale, alpha, direction, speed; int room; } Case;
 static unsigned checks, failures;
 
@@ -97,6 +97,13 @@ static Outcome run(int kind, const Case *k, bool native, bool decline) {
     if (kind == K_COG) { set(vm, self, "ck", k->ap); set(vm, self, "cogno", k->a); set(vm, self, "offx", k->b); set(vm, self, "offy", k->c); }
     if (kind == K_STEAM) { set(vm, self, "size", k->a); self->imageAlpha = k->alpha; self->imageAngle = k->direction; }
     if (kind == K_PLUME) { set(vm, self, "t", k->a); set(vm, self, "aa", k->b); self->imageAlpha = k->alpha; self->imageAngle = k->direction; }
+    Room room = {0}; room.width = 640; room.height = 480;
+    if (kind == K_EDGE) { /* part in .a, w0 .b, col .c, ftimer .ap, rotspeed .siner, h0 edge image in .rect */
+        r.currentRoom = &room;
+        set(vm, self, "part", k->a); set(vm, self, "w0", k->b); set(vm, self, "col", k->c); set(vm, self, "ftimer", k->ap);
+        set(vm, self, "rotspeed", k->siner); set(vm, self, "h0", k->rect[0]); set(vm, self, "edge", k->rect[1]); set(vm, self, "image", k->rect[2]);
+        set(vm, self, "falpha", RValue_makeReal(0)); self->imageAlpha = k->alpha;
+    }
     if (kind == K_PAD) { set(vm, self, "btime", k->a); set(vm, self, "con", k->b); set(vm, self, "goldshift", k->c); }
     if (kind == K_GLOW) { set(vm, self, "ap", k->ap); self->direction = k->direction; self->speed = k->speed; self->imageAlpha = k->alpha; }
     for (int i = 0; i < T_COUNT; ++i) {
@@ -246,6 +253,23 @@ int main(int argc, char **argv) {
         {.siner = R(2), .x = 0, .y = 0, .yscale = -1, .xscale = 1},
     };
     for (size_t i = 0; i < sizeof(red) / sizeof(red[0]); ++i) pair(K_RED, &red[i]);
+    const Case edge[] = { /* Star Blazing: part 40, w0 640, h0 480 */
+        {.a = R(40), .b = R(640), .c = R(17), .ap = R(10), .siner = R(4), .rect = {R(480), R(0.1), I(5)}, .x = 300, .alpha = 1},
+        {.a = R(40), .b = R(640), .c = R(254), .ap = R(629), .siner = R(4), .rect = {R(480), R(0.1), I(5)}, .x = 798, .alpha = 0.5f},
+        {.a = R(40), .b = R(640), .c = I(255), .ap = R(684), .siner = R(-4), .rect = {R(480), R(0.1), I(5)}, .x = 2, .alpha = 0.5f},
+        {.a = R(0), .b = I(333), .c = R(0), .ap = R(0), .siner = R(2.5), .rect = {I(7), R(0), R(5)}, .x = -1.5f, .alpha = 0.75f},
+        {.a = R(3.5), .b = R(100.25), .c = R(-3), .ap = I(700), .siner = I(801), .rect = {R(1), R(2), R(5)}, .x = 0, .alpha = 1},
+        {.a = R(1e-9), .b = R(9), .c = R(1), .ap = R(1), .siner = R(0), .rect = {R(1), R(1), R(5)}, .x = 10, .alpha = 1},
+    };
+    for (size_t i = 0; i < sizeof(edge) / sizeof(edge[0]); ++i) pair(K_EDGE, &edge[i]);
+    const Case edgeFlash[] = { /* the white flash and the cue stay the bytecode's; a string anywhere declines */
+        {.a = R(40), .b = R(640), .c = R(1), .ap = R(630), .siner = R(4), .rect = {R(480), R(0.1), I(5)}, .x = 300, .alpha = 1},
+        {.a = R(40), .b = R(640), .c = R(1), .ap = R(670), .siner = R(4), .rect = {R(480), R(0.1), I(5)}, .x = 300, .alpha = 1},
+        {.a = R(40), .b = R(640), .c = R(1), .ap = R(683), .siner = R(4), .rect = {R(480), R(0.1), I(5)}, .x = 300, .alpha = 1},
+        {.a = R(40), .b = R(640), .c = RValue_makeString("1"), .ap = R(1), .siner = R(4), .rect = {R(480), R(0.1), I(5)}, .x = 300, .alpha = 1},
+        {.a = R(40), .b = R(640), .c = R(1), .ap = R(1), .siner = R(NAN), .rect = {R(480), R(0.1), I(5)}, .x = 300, .alpha = 1},
+    };
+    for (size_t i = 0; i < sizeof(edgeFlash) / sizeof(edgeFlash[0]); ++i) { run(K_EDGE, &edgeFlash[i], true, true); ++checks; }
     const Case steam[] = {  /* size in .a, image_angle in .direction */
         {.a = R(1), .alpha = 1, .direction = 0, .xscale = 1},
         {.a = I(2), .alpha = 0.15f, .direction = 357, .xscale = 1},  /* destroyed, then turned */
