@@ -491,51 +491,6 @@ Instance* VM_findInstanceByTarget(VMContext* ctx, int32_t target) {
     return nullptr;
 }
 
-// Inline read of a non-array, non-builtin variable from a simple scope.
-// Returns false when the instanceType isn't covered or the scope's instance pointer is unavailable, so the caller can fall through to the full resolveVariableRead.
-// Used by the OP_PUSH/PUSHLOC/PUSHGLB fast paths in executeBytecodeInstructions to skip the entire resolveVariableRead dispatch overhead.
-static inline bool tryFastVarRead(VMContext* ctx, int32_t instanceType, Variable* varDef, RValue* out) {
-    switch (instanceType) {
-        case INSTANCE_SELF: {
-            Instance* inst = (Instance*) ctx->currentCallFrame->self;
-            if (inst == nullptr) return false;
-            RValue* slot = IntRValueHashMap_findSlot(&inst->selfVars, varDef->varID);
-            if (slot == nullptr)
-                return false;
-            *out = *slot;
-            out->ownsReference = false;
-            return true;
-        }
-        case INSTANCE_LOCAL: {
-            uint32_t localSlot = resolveLocalSlot(ctx, varDef->varID);
-            require(ctx->currentCallFrame->localVarsCount > localSlot);
-            *out = ctx->currentCallFrame->localVars[localSlot];
-            out->ownsReference = false;
-            return true;
-        }
-        case INSTANCE_GLOBAL: {
-            Instance* inst = (Instance*) ctx->globalScopeInstance;
-            RValue* slot = IntRValueHashMap_findSlot(&inst->selfVars, varDef->varID);
-            if (slot == nullptr)
-                return false;
-            *out = *slot;
-            out->ownsReference = false;
-            return true;
-        }
-        case INSTANCE_OTHER: {
-            Instance* inst = (Instance*) ctx->currentCallFrame->other;
-            if (inst == nullptr) return false;
-            RValue* slot = IntRValueHashMap_findSlot(&inst->selfVars, varDef->varID);
-            if (slot == nullptr)
-                return false;
-            *out = *slot;
-            out->ownsReference = false;
-            return true;
-        }
-    }
-    return false;
-}
-
 #if IS_WAD17_OR_HIGHER_ENABLED
 // Static variables: Each code index has its own "struct" for static variables.
 // Lazily create a struct for each codeIndex that needs a static variable.
@@ -2813,6 +2768,53 @@ static void handleBreak(VMContext* ctx, OpWord opword, uint32_t instrAddr, const
 #endif
 
 #include "vm_short_paths.h"
+
+#ifndef VM_SHORT_PATHS
+// Inline read of a non-array, non-builtin variable from a simple scope.
+// Returns false when the instanceType isn't covered or the scope's instance pointer is unavailable, so the caller can fall through to the full resolveVariableRead.
+// Used by the OP_PUSH/PUSHLOC/PUSHGLB fast paths in executeBytecodeInstructions to skip the entire resolveVariableRead dispatch overhead.
+static inline bool tryFastVarRead(VMContext* ctx, int32_t instanceType, Variable* varDef, RValue* out) {
+    switch (instanceType) {
+        case INSTANCE_SELF: {
+            Instance* inst = (Instance*) ctx->currentCallFrame->self;
+            if (inst == nullptr) return false;
+            RValue* slot = IntRValueHashMap_findSlot(&inst->selfVars, varDef->varID);
+            if (slot == nullptr)
+                return false;
+            *out = *slot;
+            out->ownsReference = false;
+            return true;
+        }
+        case INSTANCE_LOCAL: {
+            uint32_t localSlot = resolveLocalSlot(ctx, varDef->varID);
+            require(ctx->currentCallFrame->localVarsCount > localSlot);
+            *out = ctx->currentCallFrame->localVars[localSlot];
+            out->ownsReference = false;
+            return true;
+        }
+        case INSTANCE_GLOBAL: {
+            Instance* inst = (Instance*) ctx->globalScopeInstance;
+            RValue* slot = IntRValueHashMap_findSlot(&inst->selfVars, varDef->varID);
+            if (slot == nullptr)
+                return false;
+            *out = *slot;
+            out->ownsReference = false;
+            return true;
+        }
+        case INSTANCE_OTHER: {
+            Instance* inst = (Instance*) ctx->currentCallFrame->other;
+            if (inst == nullptr) return false;
+            RValue* slot = IntRValueHashMap_findSlot(&inst->selfVars, varDef->varID);
+            if (slot == nullptr)
+                return false;
+            *out = *slot;
+            out->ownsReference = false;
+            return true;
+        }
+    }
+    return false;
+}
+#endif
 
 // Pairs of instructions that run as one. A count of the instructions has to see each of them.
 #if defined(VM_SHORT_PATHS) && !defined(ENABLE_VM_OPCODE_PROFILER)
