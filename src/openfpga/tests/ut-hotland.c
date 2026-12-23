@@ -19,8 +19,8 @@ static const char *assetPath;
 static unsigned entries, calls;
 static bool observe;
 static uint64_t trace;
-enum { T_SIN, T_PART, T_RECT, T_ALPHA, T_COLOR, T_EXT, T_SPRITE, T_RANDOM, T_DESTROY, T_COUNT };
-static const char *builtins[T_COUNT] = {"sin", "draw_sprite_part", "draw_rectangle", "draw_set_alpha", "draw_set_color", "draw_sprite_ext", "draw_sprite", "random", "instance_destroy"};
+enum { T_SIN, T_PART, T_RECT, T_ALPHA, T_COLOR, T_EXT, T_SPRITE, T_RANDOM, T_DESTROY, T_PRECISION, T_LDX, T_LDY, T_CIRCLE, T_ABS, T_COUNT };
+static const char *builtins[T_COUNT] = {"sin", "draw_sprite_part", "draw_rectangle", "draw_set_alpha", "draw_set_color", "draw_sprite_ext", "draw_sprite", "random", "instance_destroy", "draw_set_circle_precision", "lengthdir_x", "lengthdir_y", "draw_circle", "abs"};
 static BuiltinFunc originals[T_COUNT];
 __attribute__((no_instrument_function)) void __cyg_profile_func_enter(void *fn, void *caller) {
     (void)caller;
@@ -40,12 +40,12 @@ static void value(RValue x) {
 static RValue traced(int which, VMContext *vm, RValue *args, int32_t n) {
     ++calls; word(which); word(n);
     for (int i = 0; i < n; ++i) value(args[i]);
-    RValue result = which == T_SIN || which == T_RANDOM ?  originals[which](vm, args, n) : RValue_makeUndefined();
+    RValue result = which == T_SIN || which == T_RANDOM || which == T_LDX || which == T_LDY || which == T_ABS ?  originals[which](vm, args, n) : RValue_makeUndefined();
     value(result); return result;
 }
 #define WRAP(n) static RValue trace##n(VMContext *vm, RValue *a, int32_t c) { return traced(n, vm, a, c); }
-WRAP(0) WRAP(1) WRAP(2) WRAP(3) WRAP(4) WRAP(5) WRAP(6) WRAP(7) WRAP(8)
-static BuiltinFunc wrappers[T_COUNT] = {trace0, trace1, trace2, trace3, trace4, trace5, trace6, trace7, trace8};
+WRAP(0) WRAP(1) WRAP(2) WRAP(3) WRAP(4) WRAP(5) WRAP(6) WRAP(7) WRAP(8) WRAP(9) WRAP(10) WRAP(11) WRAP(12) WRAP(13)
+static BuiltinFunc wrappers[T_COUNT] = {trace0, trace1, trace2, trace3, trace4, trace5, trace6, trace7, trace8, trace9, trace10, trace11, trace12, trace13};
 static int32_t utScopedVarID(VMContext *vm, const char *name, int32_t scope) {
     for (uint32_t v = 0; v < vm->dataWin->vari.variableCount; v++) {
         const Variable *variable = &vm->dataWin->vari.variables[v];
@@ -68,16 +68,16 @@ static uint64_t stateHash(VMContext *vm, Instance *self) {
         value(e->value); state ^= trace;
     }
     trace = 1469598103934665603ULL;
-    bits(self->imageAlpha); bits(self->direction); bits(self->speed); bits(self->hspeed); bits(self->vspeed); word(self->destroyed);
+    bits(self->imageAlpha); bits(self->direction); bits(self->speed); bits(self->hspeed); bits(self->vspeed); bits((float) self->imageAngle); bits(self->imageXscale); bits(self->imageYscale); word(self->destroyed);
     state ^= trace * 31;
     trace = saved; return state;
 }
 
 typedef struct { uint64_t commands, state; unsigned calls, entries; } Outcome;
-enum { K_LAVA, K_ANTI, K_RECT, K_CONV, K_GLOW, K_FALL, K_KINDS };
-static const char *const codeNames[] = {"gml_Object_obj_true_lavawaver_Draw_0", "gml_Object_obj_true_antiwaver_Draw_0", "gml_Script_ossafe_fill_rectangle", "gml_Object_obj_conveyor_parent_Draw_0", "gml_Object_obj_glowparticle_1_Step_0", "gml_Object_obj_brightwaterfall_Draw_0"};
-static const char *const nativeNames[] = {"gml_Script_scr_true_lavawaver", "gml_Object_obj_true_antiwaver_Draw_0", "gml_Script_ossafe_fill_rectangle", "gml_Object_obj_conveyor_parent_Draw_0", "gml_Object_obj_glowparticle_1_Step_0", "gml_Object_obj_brightwaterfall_Draw_0"};
-typedef struct { RValue a, b, c, siner, ap, rect[4]; float x, y, xscale, yscale, alpha, direction, speed; } Case;
+enum { K_LAVA, K_ANTI, K_RECT, K_CONV, K_GLOW, K_FALL, K_COG, K_BOTTOM, K_RED, K_STEAM, K_PAD, K_KINDS };
+static const char *const codeNames[] = {"gml_Object_obj_true_lavawaver_Draw_0", "gml_Object_obj_true_antiwaver_Draw_0", "gml_Script_ossafe_fill_rectangle", "gml_Object_obj_conveyor_parent_Draw_0", "gml_Object_obj_glowparticle_1_Step_0", "gml_Object_obj_brightwaterfall_Draw_0", "gml_Object_obj_cogsmall_Draw_0", "gml_Object_obj_hotland_bottomedge_Draw_0", "gml_Object_obj_hotland_rededge_Draw_0", "gml_Object_obj_bouncersteam_Step_0", "gml_Object_obj_bounceright_Step_0"};
+static const char *const nativeNames[] = {"gml_Script_scr_true_lavawaver", "gml_Object_obj_true_antiwaver_Draw_0", "gml_Script_ossafe_fill_rectangle", "gml_Object_obj_conveyor_parent_Draw_0", "gml_Object_obj_glowparticle_1_Step_0", "gml_Object_obj_brightwaterfall_Draw_0", "gml_Object_obj_cogsmall_Draw_0", "gml_Object_obj_hotland_bottomedge_Draw_0", "gml_Object_obj_hotland_rededge_Draw_0", "gml_Object_obj_bouncersteam_Step_0", "gml_Object_obj_bounceright_Step_0"};
+typedef struct { RValue a, b, c, siner, ap, rect[4]; float x, y, xscale, yscale, alpha, direction, speed; int room; } Case;
 static unsigned checks, failures;
 
 static Outcome run(int kind, const Case *k, bool native, bool decline) {
@@ -87,11 +87,16 @@ static Outcome run(int kind, const Case *k, bool native, bool decline) {
     DataWin *dw = DataWin_parse(assetPath, opts); assert(dw);
     Runner r = {0}; Renderer renderer = {0}; r.dataWin = dw; r.mathEpsilon = GML_MATH_EPSILON;
     r.renderer = &renderer; r.random = Random_create(7); r.pendingRoom = -1;
+    r.spatialGrid = SpatialGrid_create(640, 480); /* the image_xscale/angle setters mark it */
     VMContext *vm = VM_create(dw); r.vmContext = vm; vm->runner = &r;
     Instance *self = Instance_create(100001, 10, k->x, k->y); CallFrame caller = {0}; caller.self = self; vm->currentCallFrame = &caller;
     Instance *global = Instance_create(0, STRUCT_OBJECT_INDEX, 0, 0); vm->globalScopeInstance = global;
     self->spriteIndex = 5; self->imageIndex = 0; self->imageXscale = k->xscale; self->imageYscale = k->yscale != 0 ? k->yscale : 1; self->imageAlpha = k->alpha != 0 ? k->alpha : 1;
     set(vm, self, "siner", k->siner); set(vm, self, "a", k->a); set(vm, self, "boff", k->b); set(vm, self, "coff", k->c);
+    r.currentRoomIndex = k->room;
+    if (kind == K_COG) { set(vm, self, "ck", k->ap); set(vm, self, "cogno", k->a); set(vm, self, "offx", k->b); set(vm, self, "offy", k->c); }
+    if (kind == K_STEAM) { set(vm, self, "size", k->a); self->imageAlpha = k->alpha; self->imageAngle = k->direction; }
+    if (kind == K_PAD) { set(vm, self, "btime", k->a); set(vm, self, "con", k->b); set(vm, self, "goldshift", k->c); }
     if (kind == K_GLOW) { set(vm, self, "ap", k->ap); self->direction = k->direction; self->speed = k->speed; self->imageAlpha = k->alpha; }
     for (int i = 0; i < T_COUNT; ++i) {
         originals[i] = VM_findBuiltin(vm, builtins[i]); assert(originals[i]);
@@ -150,14 +155,14 @@ static Outcome run(int kind, const Case *k, bool native, bool decline) {
     Outcome out = {.commands = trace, .calls = calls, .entries = entries};
     out.state = stateHash(vm, self);
     Instance_free(self); Instance_free(global); vm->currentCallFrame = NULL; vm->globalScopeInstance = NULL;
-    VM_free(vm); DataWin_free(dw); return out;
+    SpatialGrid_free(r.spatialGrid); VM_free(vm); DataWin_free(dw); return out;
 }
 
 static void pair(int kind, const Case *k) {
     Outcome a = run(kind, k, false, false), b = run(kind, k, true, false);
     if (a.commands != b.commands || a.calls != b.calls || a.state != b.state)
         fprintf(stderr, "DIFF %s case %u: calls %u/%u state %d\n", codeNames[kind], checks, a.calls, b.calls, a.state == b.state);
-    assert(a.commands == b.commands && a.calls == b.calls && a.state == b.state && (a.calls > 0 || kind == K_CONV || kind == K_FALL));
+    assert(a.commands == b.commands && a.calls == b.calls && a.state == b.state && (a.calls > 0 || kind == K_CONV || kind == K_FALL || kind == K_BOTTOM || kind == K_RED || kind == K_STEAM || kind == K_PAD));
     /* lavawaver's Draw stays bytecode, its script must not; the other two run no bytecode at all */
     unsigned expected = kind == K_LAVA ? 1 : 0;
     if (b.entries != expected) { fprintf(stderr, "INTERPRETED %s case %u (%u entries)\n", codeNames[kind], checks, b.entries); ++failures; }
@@ -215,6 +220,44 @@ int main(int argc, char **argv) {
         {.siner = R(1), .x = 0, .y = 0, .xscale = 0.5f, .yscale = 0.5f},           /* only siner */
     };
     for (size_t i = 0; i < sizeof(fall) / sizeof(fall[0]); ++i) pair(K_FALL, &fall[i]);
+    /* cog: ck in .ap, cogno in .a, offx/offy in .b/.c */
+    const Case cog[] = {
+        {.ap = R(0), .a = R(8), .b = R(-10), .c = R(-10), .siner = R(0), .x = 100, .y = 80, .xscale = 1, .yscale = 1},
+        {.ap = I(1), .a = I(6), .b = I(0), .c = R(2.5), .siner = I(30), .x = 40.5f, .y = 7, .xscale = 2, .yscale = 2},
+        {.ap = R(2), .a = R(5), .b = R(1), .c = R(1), .siner = R(-17.25), .x = 0, .y = 0, .xscale = 1.5f, .yscale = 0.75f},
+        {.ap = R(0), .a = R(0), .b = R(0), .c = R(0), .siner = I(2147483645), .x = 3, .y = 3, .xscale = 3, .yscale = 3}, /* no teeth; siner wraps */
+        {.ap = R(0), .a = R(7.5), .b = R(0), .c = R(0), .siner = R(1), .x = 3, .y = 3, .xscale = 1.9999999f, .yscale = 1}, /* >= 2 within epsilon */
+    };
+    for (size_t i = 0; i < sizeof(cog) / sizeof(cog[0]); ++i) pair(K_COG, &cog[i]);
+    const Case bottom[] = {
+        {.siner = R(0), .x = 20, .y = 100, .xscale = 1, .room = 12},
+        {.siner = I(5), .x = 20, .y = 100, .xscale = 6, .room = 171},
+        {.siner = R(3), .x = -5.5f, .y = 1, .xscale = 4.5f, .room = 171},
+        {.siner = R(3), .x = 200, .y = 1, .xscale = -5, .room = 171},
+        {.siner = R(3), .x = 200, .y = 1, .xscale = -0.5f, .room = 0},
+        {.siner = R(1), .x = 0, .y = 0, .xscale = 0, .room = 171},
+    };
+    for (size_t i = 0; i < sizeof(bottom) / sizeof(bottom[0]); ++i) pair(K_BOTTOM, &bottom[i]);
+    const Case red[] = {
+        {.siner = R(0), .x = 10, .y = 10, .yscale = 1, .xscale = 1},
+        {.siner = I(40), .x = 10, .y = 10, .yscale = 5, .xscale = 1},
+        {.siner = R(-3.5), .x = 1.25f, .y = -8, .yscale = 2.5f, .xscale = 1},
+        {.siner = R(2), .x = 0, .y = 0, .yscale = -1, .xscale = 1},
+    };
+    for (size_t i = 0; i < sizeof(red) / sizeof(red[0]); ++i) pair(K_RED, &red[i]);
+    const Case steam[] = {  /* size in .a, image_angle in .direction */
+        {.a = R(1), .alpha = 1, .direction = 0, .xscale = 1},
+        {.a = I(2), .alpha = 0.15f, .direction = 357, .xscale = 1},  /* destroyed, then turned */
+        {.a = R(0.3), .alpha = 0.17f, .direction = 12.5f, .xscale = 1}, /* 0.1 within epsilon? */
+    };
+    for (size_t i = 0; i < sizeof(steam) / sizeof(steam[0]); ++i) pair(K_STEAM, &steam[i]);
+    const Case pad[] = {  /* btime, con, goldshift in .a, .b, .c */
+        {.a = R(10), .b = R(0), .c = R(0), .xscale = 1},
+        {.a = I(-2147483647 - 1), .b = I(3), .c = I(0), .xscale = 1}, /* btime wraps */
+        {.a = R(0), .b = R(7), .c = R(2), .xscale = 1},
+        {.a = R(0), .b = R(1.5), .c = R(0.5), .xscale = 1},
+    };
+    for (size_t i = 0; i < sizeof(pad) / sizeof(pad[0]); ++i) pair(K_PAD, &pad[i]);
     /* Left to the bytecode, with nothing changed first. */
     const Case lavaDecline[] = {
         {.a = RValue_makeString("3"), .b = R(12), .c = R(3), .siner = R(0), .xscale = 1},
@@ -234,6 +277,21 @@ int main(int argc, char **argv) {
     for (size_t i = 0; i < 2; ++i) { run(K_GLOW, &glowDecline[i], true, true); ++checks; }
     const Case fallDecline[] = {{.siner = RValue_makeString("1"), .xscale = 2, .yscale = 2}, {.siner = R(0), .xscale = 100, .yscale = 100}};
     for (size_t i = 0; i < 2; ++i) { run(K_FALL, &fallDecline[i], true, true); ++checks; }
+    const Case cogDecline[] = {{.ap = RValue_makeString("0"), .a = R(4), .b = R(0), .c = R(0), .siner = R(0), .xscale = 1, .yscale = 1},
+                               {.ap = R(0), .a = R(4), .b = RValue_makeUndefined(), .c = R(0), .siner = R(0), .xscale = 1, .yscale = 1}};
+    for (size_t i = 0; i < 2; ++i) { run(K_COG, &cogDecline[i], true, true); ++checks; }
+    const Case edgeDecline[] = {{.siner = RValue_makeString("0"), .xscale = 3, .yscale = 3}, {.siner = R(NAN), .xscale = 3, .yscale = 3}};
+    for (size_t i = 0; i < 2; ++i) { run(K_BOTTOM, &edgeDecline[i], true, true); run(K_RED, &edgeDecline[i], true, true); checks += 2; }
+    const Case steamDecline[] = {{.a = RValue_makeString("1"), .alpha = 1, .xscale = 1}, {.a = RValue_makeUndefined(), .alpha = 1, .xscale = 1}};
+    for (size_t i = 0; i < 2; ++i) { run(K_STEAM, &steamDecline[i], true, true); ++checks; }
+    /* A pad mid-bounce (con 1, 2, 4, 5, 6 or 8), one with goldshift == 1, and odd values: the bytecode's. */
+    const Case padDecline[] = {
+        {.a = R(0), .b = R(1), .c = R(0), .xscale = 1}, {.a = R(0), .b = I(2), .c = R(0), .xscale = 1}, {.a = R(0), .b = R(4), .c = R(0), .xscale = 1},
+        {.a = R(0), .b = R(5.0000001), .c = R(0), .xscale = 1}, {.a = R(0), .b = R(6), .c = R(0), .xscale = 1}, {.a = R(0), .b = R(8), .c = R(0), .xscale = 1},
+        {.a = R(0), .b = R(0), .c = R(1), .xscale = 1}, {.a = RValue_makeString("3"), .b = R(0), .c = R(0), .xscale = 1},
+        {.a = R(0), .b = RValue_makeUndefined(), .c = R(0), .xscale = 1},
+    };
+    for (size_t i = 0; i < sizeof(padDecline) / sizeof(padDecline[0]); ++i) { run(K_PAD, &padDecline[i], true, true); ++checks; }
     if (failures) { fprintf(stderr, "FAIL: %u Hotland cases still interpreted\n", failures); return 1; }
     printf("PASS: %u Hotland and Waterfall cases preserve calls, arguments and variables\n", checks); return 0;
 }

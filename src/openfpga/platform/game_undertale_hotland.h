@@ -1,30 +1,35 @@
-/* Native stand-ins for Hotland's lava (see of_native.c), included by
- * game_undertale.c after game_undertale_writer.h, whose uwAdd/uwSub/uwMul/
- * uwDiv/uwCompare arithmetic they share.
+/* Native stand-ins for Hotland's and Waterfall's busiest scenery (see
+ * of_native.c), included by game_undertale.c after game_undertale_writer.h,
+ * whose uwAdd/uwSub/uwMul/uwDiv/uwCompare arithmetic they share.
  *
- * Starting point: Cinnamon's gml_object_obj_true_lavawaver_draw_0,
- * gml_object_obj_true_antiwaver_draw_0 and gml_script_ossafe_fill_rectangle,
+ * Starting point: Cinnamon's natives of the same names
+ * (gml_object_obj_true_lavawaver_draw_0, gml_object_obj_true_antiwaver_draw_0,
+ * gml_script_ossafe_fill_rectangle, gml_object_obj_conveyor_parent_draw_0,
+ * gml_object_obj_brightwaterfall_draw_0, gml_object_obj_glowparticle_1_step_0,
+ * gml_object_obj_cogsmall_draw_0, gml_object_obj_hotland_bottomedge_draw_0,
+ * gml_object_obj_hotland_rededge_draw_0, gml_object_obj_bouncersteam_step_0),
  * https://github.com/Project-Sunshine-Native/cinnamon-runner at 36d0a8f,
  * AGPL-3.0. Rewritten against this game's bytecode (BS_DISASM), which is the
- * reference: Cinnamon draws the lava's parts through the renderer itself;
- * here the same built-in calls are made with the same arguments in the same
- * order, so what is drawn, and how, is the bytecode's own.
+ * reference: where Cinnamon draws through the renderer itself, here the same
+ * built-in calls are made with the same arguments in the same order, so
+ * what is drawn, and how, is the bytecode's own. obj_bounceright's idle Step
+ * is this port's own.
  *
- * In room_fire7 the three are 24000 of the room's 26000 interpreted
+ * In room_fire7 the lava is 24000 of the room's 26000 interpreted
  * operations a frame: scr_true_lavawaver's 640 draw_sprite_part calls a
  * lava strip, and each obj_true_antiwaver's eight translucent bands, each
  * one an ossafe_fill_rectangle call. */
 
-enum { HL_FN_SIN, HL_FN_SPRITE_PART, HL_FN_RECTANGLE, HL_FN_ALPHA, HL_FN_COLOR, HL_FN_SPRITE_EXT, HL_FN_RANDOM, HL_FN_DESTROY, HL_FN_SPRITE, HL_FN_COUNT };
-enum { HL_A, HL_SINER, HL_I, HL_AP, HL_J, HL_VAR_COUNT };
+enum { HL_FN_SIN, HL_FN_SPRITE_PART, HL_FN_RECTANGLE, HL_FN_ALPHA, HL_FN_COLOR, HL_FN_SPRITE_EXT, HL_FN_RANDOM, HL_FN_DESTROY, HL_FN_SPRITE, HL_FN_CIRCLE_PRECISION, HL_FN_LENGTHDIR_X, HL_FN_LENGTHDIR_Y, HL_FN_CIRCLE, HL_FN_ABS, HL_FN_COUNT };
+enum { HL_A, HL_SINER, HL_I, HL_AP, HL_J, HL_CK, HL_COGNO, HL_OFFX, HL_OFFY, HL_SIZE, HL_BTIME, HL_CON, HL_GOLDSHIFT, HL_VAR_COUNT };
 static BuiltinFunc hlFn[HL_FN_COUNT];
 static int32_t hlVars[HL_VAR_COUNT];
 
 static bool hlResolve(VMContext *ctx) {
     if (hotlandVarsResolved != 0) return hotlandVarsResolved > 0;
     hotlandVarsResolved = -1;
-    static const char *const functions[HL_FN_COUNT] = { "sin", "draw_sprite_part", "draw_rectangle", "draw_set_alpha", "draw_set_color", "draw_sprite_ext", "random", "instance_destroy", "draw_sprite" };
-    static const char *const names[HL_VAR_COUNT] = { "a", "siner", "i", "ap", "j" };
+    static const char *const functions[HL_FN_COUNT] = { "sin", "draw_sprite_part", "draw_rectangle", "draw_set_alpha", "draw_set_color", "draw_sprite_ext", "random", "instance_destroy", "draw_sprite", "draw_set_circle_precision", "lengthdir_x", "lengthdir_y", "draw_circle", "abs" };
+    static const char *const names[HL_VAR_COUNT] = { "a", "siner", "i", "ap", "j", "ck", "cogno", "offx", "offy", "size", "btime", "con", "goldshift" };
     for (int i = 0; i < HL_FN_COUNT; i++) if ((hlFn[i] = VM_findBuiltin(ctx, functions[i])) == NULL) return false;
     for (int i = 0; i < HL_VAR_COUNT; i++) if ((hlVars[i] = utScopedVarID(ctx, names[i], INSTANCE_SELF)) < 0) return false;
     hotlandVarsResolved = 1;
@@ -392,5 +397,249 @@ static bool brightWaterfallDraw(VMContext *ctx) {
             hlStore(self, HL_J, j);
         }
     }
+    return true;
+}
+
+static void hlSpriteExt(VMContext *ctx, RValue sprite, RValue image, RValue x, RValue y, RValue xscale, RValue yscale, RValue alpha) {
+    RValue call[9] = { sprite, image, x, y, xscale, yscale, RValue_makeInt32(0), RValue_makeInt32(16777215), alpha };
+    hlDiscard(ctx, HL_FN_SPRITE_EXT, call, 9);
+}
+
+/* obj_cogsmall's Draw (Hotland's spinning cogs, cogno teeth each):
+ *
+ *     if (ck == 0) siner += 6
+ *     if (ck == 1) siner -= 6
+ *     draw_set_circle_precision(image_xscale >= 2 ? 8 : 4)
+ *     for (i = 0; i < cogno; i += 1) {
+ *         draw_set_color(128)
+ *         r = image_xscale < 2 ? 0.3 : 0.4         (both tests made, as written)
+ *         a = i / cogno * 360 + siner
+ *         draw_circle(x - r * image_xscale + lengthdir_x(8, a) * image_xscale,
+ *                     y - r * image_yscale + lengthdir_y(8, a) * image_yscale, 2 * image_xscale, 0)
+ *     }
+ *     if (image_xscale < 2) draw_sprite_ext(sprite_index, 0, x + offx, y + offy, image_xscale, image_yscale, 0, 16777215, 1)
+ *     if (image_xscale >= 2) draw_sprite_ext(976, 0, x + offx, y + offy, image_xscale / 2, image_yscale / 2, 0, 16777215, 1)
+ *
+ * lengthdir_y's argument list is built (and called) before lengthdir_x's,
+ * as the bytecode does. A cog of more than 4096 teeth is the bytecode's. */
+#if defined(__GNUC__) && !defined(__clang__)
+__attribute__((optimize("fp-contract=off")))
+#endif
+static bool cogSmallDraw(VMContext *ctx) {
+#ifdef __clang__
+#pragma clang fp contract(off)
+#endif
+    Instance *self = ctx->currentCallFrame->self;
+    if (self == NULL || self->objectIndex == STRUCT_OBJECT_INDEX || !hlResolve(ctx) || !isfinite(ctx->runner->mathEpsilon)) return false;
+    RValue ck = Instance_getSelfVar(self, hlVars[HL_CK]);
+    RValue siner = Instance_getSelfVar(self, hlVars[HL_SINER]);
+    RValue cogno = Instance_getSelfVar(self, hlVars[HL_COGNO]);
+    RValue offx = Instance_getSelfVar(self, hlVars[HL_OFFX]);
+    RValue offy = Instance_getSelfVar(self, hlVars[HL_OFFY]);
+    RValue xscale = VMBuiltins_getVariable(ctx, self, BUILTIN_VAR_IMAGE_XSCALE, "image_xscale", -1);
+    RValue yscale = VMBuiltins_getVariable(ctx, self, BUILTIN_VAR_IMAGE_YSCALE, "image_yscale", -1);
+    RValue x = VMBuiltins_getVariable(ctx, self, BUILTIN_VAR_X, "x", -1);
+    RValue y = VMBuiltins_getVariable(ctx, self, BUILTIN_VAR_Y, "y", -1);
+    RValue sprite = VMBuiltins_getVariable(ctx, self, BUILTIN_VAR_SPRITE_INDEX, "sprite_index", -1);
+    if (!hlNumber(ck) || !hlNumber(siner) || !hlNumber(cogno) || !hlNumber(offx) || !hlNumber(offy) || !hlNumber(xscale) ||
+        !hlNumber(yscale) || !hlNumber(x) || !hlNumber(y) || !hlNumber(sprite)) return false;
+    if (RValue_toReal(cogno) > 4096) return false;
+    RValue six = RValue_makeInt32(6), two = RValue_makeInt32(2), eight = RValue_makeInt32(8);
+    if (uwCompare(ctx, ck, RValue_makeInt32(0)) == 0) { siner = uwAdd(siner, six); hlStore(self, HL_SINER, siner); }
+    if (uwCompare(ctx, ck, RValue_makeInt32(1)) == 0) { siner = uwSub(siner, six); hlStore(self, HL_SINER, siner); }
+    RValue precision = RValue_makeInt32(uwCompare(ctx, xscale, two) >= 0 ? 8 : 4);
+    hlDiscard(ctx, HL_FN_CIRCLE_PRECISION, &precision, 1);
+    RValue i = RValue_makeReal(0);
+    hlStore(self, HL_I, i);
+    while (uwCompare(ctx, i, cogno) < 0) {
+        RValue color = RValue_makeInt32(128);
+        hlDiscard(ctx, HL_FN_COLOR, &color, 1);
+        for (int pass = 0; pass < 2; pass++) {
+            if (pass == 0 ? uwCompare(ctx, xscale, two) >= 0 : uwCompare(ctx, xscale, two) < 0) continue;
+            RValue r = RValue_makeReal((GMLReal) (pass == 0 ? 0.3 : 0.4));
+            RValue angle = uwAdd(uwMul(uwDiv(i, cogno), RValue_makeInt32(360)), siner);
+            RValue args[2] = { eight, angle };
+            RValue dy = hlCall(ctx, HL_FN_LENGTHDIR_Y, args, 2);
+            RValue cy = uwAdd(uwSub(y, uwMul(r, yscale)), uwMul(dy, yscale));
+            RValue_free(&dy);
+            args[0] = eight; args[1] = angle;
+            RValue dx = hlCall(ctx, HL_FN_LENGTHDIR_X, args, 2);
+            RValue cx = uwAdd(uwSub(x, uwMul(r, xscale)), uwMul(dx, xscale));
+            RValue_free(&dx);
+            RValue call[4] = { cx, cy, uwMul(two, xscale), RValue_makeInt32(0) };
+            hlDiscard(ctx, HL_FN_CIRCLE, call, 4);
+        }
+        i = uwAdd(i, RValue_makeInt32(1));
+        hlStore(self, HL_I, i);
+    }
+    if (uwCompare(ctx, xscale, two) < 0)
+        hlSpriteExt(ctx, sprite, RValue_makeInt32(0), uwAdd(x, offx), uwAdd(y, offy), xscale, yscale, RValue_makeInt32(1));
+    if (uwCompare(ctx, xscale, two) >= 0)
+        hlSpriteExt(ctx, RValue_makeInt32(976), RValue_makeInt32(0), uwAdd(x, offx), uwAdd(y, offy),
+                    uwDiv(xscale, RValue_makeReal(2)), uwDiv(yscale, RValue_makeReal(2)), RValue_makeInt32(1));
+    return true;
+}
+
+/* obj_hotland_bottomedge's Draw (the lit lower rim of Hotland's walkways),
+ * frames siner / 2:
+ *
+ *     siner += 1
+ *     if (image_xscale >= 0) {
+ *         for (i = 0; i < image_xscale; i += 1)
+ *             draw_sprite(i == 0 ? 980 : i == image_xscale - 1 ? 983 : 979, siner / 2, x + (i == 0 ? 0 : i * 20), y)
+ *         draw_set_color(0)
+ *         if (room == 171) draw_sprite_ext(978, 0, x, y + 19, 20 * image_xscale, 1, 0, 16777215, 1)
+ *     } else {
+ *         draw_sprite(983, siner / 2, x - 20, y)
+ *         for (i = 1; i < -image_xscale; i += 1) draw_sprite(979, siner / 2, x - i * 20 - 20, y)
+ *     } */
+#if defined(__GNUC__) && !defined(__clang__)
+__attribute__((optimize("fp-contract=off")))
+#endif
+static bool hotlandBottomEdgeDraw(VMContext *ctx) {
+#ifdef __clang__
+#pragma clang fp contract(off)
+#endif
+    Instance *self = ctx->currentCallFrame->self;
+    if (self == NULL || self->objectIndex == STRUCT_OBJECT_INDEX || !hlResolve(ctx) || !isfinite(ctx->runner->mathEpsilon)) return false;
+    RValue siner = Instance_getSelfVar(self, hlVars[HL_SINER]);
+    RValue xscale = VMBuiltins_getVariable(ctx, self, BUILTIN_VAR_IMAGE_XSCALE, "image_xscale", -1);
+    RValue x = VMBuiltins_getVariable(ctx, self, BUILTIN_VAR_X, "x", -1);
+    RValue y = VMBuiltins_getVariable(ctx, self, BUILTIN_VAR_Y, "y", -1);
+    RValue room = VMBuiltins_getVariable(ctx, self, BUILTIN_VAR_ROOM, "room", -1);
+    if (!hlNumber(siner) || !hlNumber(xscale) || !hlNumber(x) || !hlNumber(y) || !hlNumber(room)) return false;
+    if (fabs((double) RValue_toReal(xscale)) > 4096) return false;
+    siner = uwAdd(siner, RValue_makeInt32(1));
+    hlStore(self, HL_SINER, siner);
+    RValue frame = uwDiv(siner, RValue_makeReal(2)), one = RValue_makeInt32(1), twenty = RValue_makeInt32(20);
+    if (uwCompare(ctx, xscale, RValue_makeInt32(0)) >= 0) {
+        RValue i = RValue_makeReal(0);
+        hlStore(self, HL_I, i);
+        while (uwCompare(ctx, i, xscale) < 0) {
+            if (uwCompare(ctx, i, RValue_makeInt32(0)) == 0) hlSprite(ctx, 980, frame, x, y);
+            else hlSprite(ctx, uwCompare(ctx, i, uwSub(xscale, one)) == 0 ? 983 : 979, frame, uwAdd(x, uwMul(i, twenty)), y);
+            i = uwAdd(i, one);
+            hlStore(self, HL_I, i);
+        }
+        RValue black = RValue_makeInt32(0);
+        hlDiscard(ctx, HL_FN_COLOR, &black, 1);
+        if (uwCompare(ctx, room, RValue_makeInt32(171)) == 0)
+            hlSpriteExt(ctx, RValue_makeInt32(978), RValue_makeInt32(0), x, uwAdd(y, RValue_makeInt32(19)), uwMul(twenty, xscale), one, one);
+    } else {
+        hlSprite(ctx, 983, frame, uwSub(x, twenty), y);
+        RValue i = RValue_makeReal(1);
+        hlStore(self, HL_I, i);
+        RValue span = RValue_makeReal(-RValue_toReal(xscale));
+        while (uwCompare(ctx, i, span) < 0) {
+            hlSprite(ctx, 979, frame, uwSub(uwSub(x, uwMul(i, twenty)), twenty), y);
+            i = uwAdd(i, one);
+            hlStore(self, HL_I, i);
+        }
+    }
+    return true;
+}
+
+/* obj_hotland_rededge's Draw (the glowing red rims, 40-pixel tiles down):
+ *
+ *     siner += 1
+ *     for (i = 0; i < image_yscale; i += 1) {
+ *         if (i == 0) draw_sprite_ext(982, image_index, x, y + i * 40, 1, 1, 0, 16777215, abs(sin(siner / 16)))
+ *         if (i > 0) draw_sprite_ext(sprite_index, image_index, x, y + i * 40, 1, 1, 0, 16777215, abs(sin(siner / 16)))
+ *     }
+ *
+ * sin and abs are called each time, through the built-ins, so speed mode's
+ * fast trig is the bytecode's own. */
+#if defined(__GNUC__) && !defined(__clang__)
+__attribute__((optimize("fp-contract=off")))
+#endif
+static bool hotlandRedEdgeDraw(VMContext *ctx) {
+#ifdef __clang__
+#pragma clang fp contract(off)
+#endif
+    Instance *self = ctx->currentCallFrame->self;
+    if (self == NULL || self->objectIndex == STRUCT_OBJECT_INDEX || !hlResolve(ctx) || !isfinite(ctx->runner->mathEpsilon)) return false;
+    RValue siner = Instance_getSelfVar(self, hlVars[HL_SINER]);
+    RValue yscale = VMBuiltins_getVariable(ctx, self, BUILTIN_VAR_IMAGE_YSCALE, "image_yscale", -1);
+    RValue x = VMBuiltins_getVariable(ctx, self, BUILTIN_VAR_X, "x", -1);
+    RValue y = VMBuiltins_getVariable(ctx, self, BUILTIN_VAR_Y, "y", -1);
+    RValue image = VMBuiltins_getVariable(ctx, self, BUILTIN_VAR_IMAGE_INDEX, "image_index", -1);
+    RValue sprite = VMBuiltins_getVariable(ctx, self, BUILTIN_VAR_SPRITE_INDEX, "sprite_index", -1);
+    if (!hlNumber(siner) || !hlNumber(yscale) || !hlNumber(x) || !hlNumber(y) || !hlNumber(image) || !hlNumber(sprite)) return false;
+    if (RValue_toReal(yscale) > 4096) return false;
+    siner = uwAdd(siner, RValue_makeInt32(1));
+    hlStore(self, HL_SINER, siner);
+    RValue one = RValue_makeInt32(1), zero = RValue_makeInt32(0);
+    RValue i = RValue_makeReal(0);
+    hlStore(self, HL_I, i);
+    while (uwCompare(ctx, i, yscale) < 0) {
+        for (int pass = 0; pass < 2; pass++) {
+            if (pass == 0 ? uwCompare(ctx, i, zero) != 0 : uwCompare(ctx, i, zero) <= 0) continue;
+            RValue angle = uwDiv(siner, RValue_makeReal(16));
+            RValue s = hlCall(ctx, HL_FN_SIN, &angle, 1);
+            RValue alpha = hlCall(ctx, HL_FN_ABS, &s, 1);
+            RValue_free(&s);
+            hlSpriteExt(ctx, pass == 0 ? RValue_makeInt32(982) : sprite, image, x, uwAdd(y, uwMul(i, RValue_makeInt32(40))), one, one, alpha);
+            RValue_free(&alpha);
+        }
+        i = uwAdd(i, one);
+        hlStore(self, HL_I, i);
+    }
+    return true;
+}
+
+/* obj_bouncersteam's Step (the puffs Hotland's bounce pads leave):
+ *
+ *     size += 0.08; image_xscale = size; image_yscale = size
+ *     image_alpha -= 0.07
+ *     if (image_alpha < 0.1) instance_destroy()
+ *     image_angle += 6
+ *
+ * As in the bytecode, the event goes on after instance_destroy(). */
+#if defined(__GNUC__) && !defined(__clang__)
+__attribute__((optimize("fp-contract=off")))
+#endif
+static bool bouncerSteamStep(VMContext *ctx) {
+#ifdef __clang__
+#pragma clang fp contract(off)
+#endif
+    Instance *self = ctx->currentCallFrame->self;
+    if (self == NULL || self->objectIndex == STRUCT_OBJECT_INDEX || !hlResolve(ctx) || !isfinite(ctx->runner->mathEpsilon)) return false;
+    RValue size = Instance_getSelfVar(self, hlVars[HL_SIZE]);
+    RValue alpha = VMBuiltins_getVariable(ctx, self, BUILTIN_VAR_IMAGE_ALPHA, "image_alpha", -1);
+    RValue angle = VMBuiltins_getVariable(ctx, self, BUILTIN_VAR_IMAGE_ANGLE, "image_angle", -1);
+    if (!hlNumber(size) || !hlNumber(alpha) || !hlNumber(angle)) return false;
+    size = uwAdd(size, RValue_makeReal((GMLReal) 0.08));
+    hlStore(self, HL_SIZE, size);
+    VMBuiltins_setVariable(ctx, self, BUILTIN_VAR_IMAGE_XSCALE, "image_xscale", size, -1);
+    VMBuiltins_setVariable(ctx, self, BUILTIN_VAR_IMAGE_YSCALE, "image_yscale", size, -1);
+    alpha = VMBuiltins_getVariable(ctx, self, BUILTIN_VAR_IMAGE_ALPHA, "image_alpha", -1);
+    VMBuiltins_setVariable(ctx, self, BUILTIN_VAR_IMAGE_ALPHA, "image_alpha", uwSub(alpha, RValue_makeReal((GMLReal) 0.07)), -1);
+    alpha = VMBuiltins_getVariable(ctx, self, BUILTIN_VAR_IMAGE_ALPHA, "image_alpha", -1);
+    if (uwCompare(ctx, alpha, RValue_makeReal((GMLReal) 0.1)) < 0) {
+        RValue result = hlFn[HL_FN_DESTROY](ctx, NULL, 0);
+        RValue_free(&result);
+    }
+    angle = VMBuiltins_getVariable(ctx, self, BUILTIN_VAR_IMAGE_ANGLE, "image_angle", -1);
+    VMBuiltins_setVariable(ctx, self, BUILTIN_VAR_IMAGE_ANGLE, "image_angle", uwAdd(angle, RValue_makeInt32(6)), -1);
+    return true;
+}
+
+/* obj_bounceright's Step (Hotland's bounce pads), when idle: of its 1300
+ * bytes, a pad that isn't mid-bounce runs only btime -= 1 and the tests
+ * that find con in none of 1, 2, 4, 5, 6 or 8 and goldshift not 1. Those
+ * tests are made first, with nothing changed; a pad doing anything else
+ * (or with goldshift == 1) is left to the bytecode. */
+static bool bounceRightStep(VMContext *ctx) {
+    Instance *self = ctx->currentCallFrame->self;
+    if (self == NULL || self->objectIndex == STRUCT_OBJECT_INDEX || !hlResolve(ctx) || !isfinite(ctx->runner->mathEpsilon)) return false;
+    RValue btime = Instance_getSelfVar(self, hlVars[HL_BTIME]);
+    RValue con = Instance_getSelfVar(self, hlVars[HL_CON]);
+    RValue goldshift = Instance_getSelfVar(self, hlVars[HL_GOLDSHIFT]);
+    if (!hlNumber(btime) || !hlNumber(con) || !hlNumber(goldshift)) return false;
+    static const int32_t active[] = { 1, 2, 4, 5, 6, 8 };
+    for (size_t k = 0; k < sizeof(active) / sizeof(active[0]); k++)
+        if (uwCompare(ctx, con, RValue_makeInt32(active[k])) == 0) return false;
+    if (uwCompare(ctx, goldshift, RValue_makeInt32(1)) == 0) return false;
+    hlStore(self, HL_BTIME, uwSub(btime, RValue_makeInt32(1)));
     return true;
 }
