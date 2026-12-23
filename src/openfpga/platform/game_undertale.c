@@ -111,6 +111,7 @@ static int32_t utScopedVarID(VMContext *ctx, const char *name, int32_t scope) {
     return -1;
 }
 
+static int floweyxStepResolved; /* game_undertale_floweyx.h: 0 not yet, 1 usable, -1 missing */
 static int pipeExactResolved; /* game_undertale_pipes.h: 0 not yet, 1 usable, -1 missing */
 static int hotlandVarsResolved; /* game_undertale_hotland.h: 0 not yet, 1 usable, -1 missing built-ins */
 static int writerVarsResolved; /* game_undertale_writer.h: 0 not yet, 1 usable, -1 the callees differ */
@@ -147,6 +148,7 @@ static void forgetNativeVm(void) {
     writerVarsResolved = 0;
     hotlandVarsResolved = 0;
     pipeExactResolved = 0;
+    floweyxStepResolved = 0;
 #ifndef ENABLE_VM_TRACING
     flipeyeSkippedReady = false;
     mouthSkippedReady = false;
@@ -241,6 +243,7 @@ static bool readNativeNumber(Instance *instance, int32_t id, GMLReal *out) {
 #include "game_undertale_writer.h"
 #include "game_undertale_hotland.h"
 #include "game_undertale_pipes.h"
+#include "game_undertale_floweyx.h"
 
 #ifndef ENABLE_VM_TRACING
 static const OfNativeScript g_nativeScripts[] = {
@@ -306,6 +309,8 @@ static const OfNativeCode g_natives[] = {
     { "gml_Object_obj_floweypipetest_Draw_0", 2292, 0xd060939f37f20db1ull, floweyPipeNative1 },
     { "gml_Object_obj_floweypipetest_2_Draw_0", 2496, 0xc784a157fab0292eull, floweyPipeNative2 },
     { "gml_Object_obj_floweypipetest_3_Draw_0", 2148, 0x543e2f97612cf23cull, floweyPipeNative3 },
+    { "gml_Object_obj_mouthball_s_Step_0", 452, 0xed41368cbd8089a9ull, mouthballStep },
+    { "gml_Object_obj_floweyx_flame_Step_0", 788, 0xc99bec699757fadeull, floweyxFlameStep },
     { "gml_Object_obj_flowey_bgdraw_Draw_0", 272, 0x746a6e5ff0305b36ull, floweyBackgroundMotion },
     { "gml_Object_obj_floweyarm_Draw_0", 1824, 0x92efb78232475f92ull, floweyIdleArm },
     { "gml_Object_obj_fleshface_Draw_0", 676, 0x8f63731ba96dfb2bull, floweyFleshFace },
