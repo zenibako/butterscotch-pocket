@@ -71,7 +71,7 @@ void platformTextureLoadTime(uint64_t nanos);
 bool ofAudioReadPackFile(const char *path, uint8_t **outData, uint32_t *outSize);
 bool ofAudioHasPackFile(const char *path);
 /* Reads a short sound (a SOND index) into the sound cache ahead of its first play: 0 read now, 1 cached already,
- * -1 not read (no such short sound, effects muted, or a failed read). */
+ * -1 not read (no such short sound, its kind muted, or a failed read). */
 int ofAudioPreloadSound(int32_t soundIndex);
 /* ofAudioPreloadSound in two halves, for a read made in the background:
  * ofAudioPlanSound gives where in the music pack (OF_MUSIC_PATH) the sound

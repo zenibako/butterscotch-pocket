@@ -859,9 +859,10 @@ static uint8_t *cachedSound(OfAudioSystem *ut, int32_t track) {
 }
 
 /* Reads a short sound into the cache before it is first played (the battle
- * prefetch), as its first play would. Returns 0 when it was read now, 1 when
- * it was cached already, -1 when it is not a short sound in the pack, sound
- * effects are muted (a play would not read it either) or the read failed. */
+ * prefetch), as its first play would. Short music counts: a play reads it whole
+ * too. Returns 0 when it was read now, 1 when it was cached already, -1 when it
+ * is not a short sound in the pack, its kind (sound effects or music) is muted
+ * (a play would not read it either) or the read failed. */
 static bool kindSkipped(const OfAudioSystem *ut, bool music);
 
 /* The pack track of a short sound that a first play would read whole, or -1. */
@@ -871,7 +872,7 @@ static int32_t preloadTrack(OfAudioSystem *ut, int32_t soundIndex) {
     if (dw == NULL || soundIndex < 0 || (uint32_t) soundIndex >= dw->sond.count) return -1;
     bool embedded;
     int32_t track = soundTrack(ut, &dw->sond.sounds[soundIndex], &embedded);
-    if (track < 0 || !embedded || kindSkipped(ut, false)) return -1;
+    if (track < 0 || kindSkipped(ut, !embedded)) return -1;
     uint32_t bytes = trackBytes(&ut->tracks[track]);
     if (bytes == 0 || bytes > OF_MEMORY_SOUND_BYTES) return -1;
     return track;

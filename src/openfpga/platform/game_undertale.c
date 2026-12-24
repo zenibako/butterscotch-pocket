@@ -500,6 +500,18 @@ static bool numeric(RValue value) {
 #include "game_undertale_prefetch.h"
 static int32_t g_prefetchSoundIndex[sizeof(g_prefetchSoundNames) / sizeof(g_prefetchSoundNames[0])];
 
+/* The music Photoshop Flowey's fight proper starts with (see FLOWEY_FIGHT_ITEM). */
+static int32_t g_floweyFightSound = -1;
+
+/* The SOND index of the sound of that name, or -1. */
+static int32_t soundNamed(const DataWin *dw, const char *wanted) {
+    for (uint32_t s = 0; s < dw->sond.count; ++s) {
+        const char *name = dw->sond.sounds[s].name;
+        if (name != NULL && strcmp(name, wanted) == 0) return (int32_t) s;
+    }
+    return -1;
+}
+
 static bool prefetchTableFits(const DataWin *dw) {
     if (g_prefetchChecked != dw) {
         g_prefetchChecked = dw;
@@ -512,16 +524,9 @@ static bool prefetchTableFits(const DataWin *dw) {
         }
         if (!g_prefetchFits) logInfo("Prefetch: this data file's textures are not the ones its table was made for; none loaded ahead\n");
         /* The table names its sounds; one this file does not have is left out. */
-        for (size_t i = 0; i < sizeof(g_prefetchSoundNames) / sizeof(g_prefetchSoundNames[0]); ++i) {
-            g_prefetchSoundIndex[i] = -1;
-            for (uint32_t s = 0; s < dw->sond.count && g_prefetchFits; ++s) {
-                const char *name = dw->sond.sounds[s].name;
-                if (name != NULL && strcmp(name, g_prefetchSoundNames[i]) == 0) {
-                    g_prefetchSoundIndex[i] = (int32_t) s;
-                    break;
-                }
-            }
-        }
+        for (size_t i = 0; i < sizeof(g_prefetchSoundNames) / sizeof(g_prefetchSoundNames[0]); ++i)
+            g_prefetchSoundIndex[i] = g_prefetchFits ? soundNamed(dw, g_prefetchSoundNames[i]) : -1;
+        g_floweyFightSound = g_prefetchFits ? soundNamed(dw, "mus_repeat_1") : -1;
     }
     return g_prefetchFits;
 }
@@ -661,9 +666,8 @@ static const int32_t g_floweyOpeningHalves[] = {
 };
 /* At the start of his fight proper (233 updates into his room, the TV's next picture), this TV
  * frame was read at its first draw: on the Pocket that update took 176 ms, 33 of them the frame and
- * 114 a sound, mus_repeat_1 (BsFlowey2, 2026-12-24). The frame is read with the opening's items,
- * after them, in either mode. The sound is not: it is music (not embedded in data.win), which a
- * prefetch does not read (preloadTrack), though at 80 KB a first play reads it whole. */
+ * 114 a sound, mus_repeat_1 (BsFlowey2, 2026-12-24): it is music, but at 80 KB short enough for a
+ * first play to read whole. Both are read with the opening's items, after them, in either mode. */
 #define FLOWEY_FIGHT_ITEM 5677
 static const int16_t g_floweyOpeningCheck[][4] = {
     { 6055, 14, 354, 269 }, { 5324, 14, 360, 181 }, { 5835, 17, 80, 72 }, { FLOWEY_FIGHT_ITEM, 17, 90, 105 },
@@ -686,6 +690,7 @@ static int floweyOpeningPrefetch(Runner *runner, int32_t *entries, int max, int 
     int count = 0;
     for (size_t i = 0; i < length && count < max; ++i) entries[count++] = list[i];
     if (count < max) entries[count++] = FLOWEY_FIGHT_ITEM;
+    if (count < max && g_floweyFightSound >= 0) entries[count++] = OF_PREFETCH_SOUND(g_floweyFightSound);
     if (swrSmoothMinify)
         ofPlatformPrefetchFloweyAhead(g_floweyOpeningHalves, (int) (sizeof(g_floweyOpeningHalves) / sizeof(g_floweyOpeningHalves[0])));
     *battle = OF_PREFETCH_ROOM;
