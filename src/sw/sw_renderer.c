@@ -1,3 +1,4 @@
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <limits.h>
@@ -5263,6 +5264,16 @@ void SWRenderer_floweyAheadRun(Renderer* renderer, const int32_t* halves, int co
     }
 }
 
+// Adds to the text of `*at` characters in out, cut off at its end.
+static void swrAppend(char* out, size_t size, size_t* at, const char* format, ...)
+{
+    va_list args;
+    va_start(args, format);
+    int wrote = vsnprintf(out + *at, size - *at, format, args);
+    va_end(args);
+    if (wrote > 0) *at = swrMin(*at + (size_t) wrote, size - 1);
+}
+
 // Names what the room's first frames would still make of it all: "nothing", or for example
 // "backdrop, 2 of 25 copies (6055 5324), arm, eye pipes".
 void SWRenderer_floweyAheadLeft(Renderer* renderer, const int32_t* halves, int count, char* out, size_t size)
@@ -5272,41 +5283,36 @@ void SWRenderer_floweyAheadLeft(Renderer* renderer, const int32_t* halves, int c
     if (renderer == NULL || renderer->vtable != &swrVtable) return;
     SWRenderer* swr = (SWRenderer*) renderer;
     size_t at = 0;
-    #define SWR_LEFT(...) do { \
-        int wrote_ = snprintf(out + at, size - at, __VA_ARGS__); \
-        if (wrote_ > 0) at = swrMin(at + (size_t) wrote_, size - 1); \
-    } while (0)
     if (swr->floweyPipeBackdrop == NULL && swr->floweyPipeItem >= 0 &&
         !swrTexturePackHasFloweyBackdrop((uint32_t) swr->textureCount))
-        SWR_LEFT("backdrop (step %u), ", (unsigned) swr->floweyAheadStep);
+        swrAppend(out, size, &at, "backdrop (step %u), ", (unsigned) swr->floweyAheadStep);
     int left = 0;
     for (int i = 0; i < count; ++i) {
         SWTexture* texture = swrAheadItem(swr, halves[i]);
         left += texture == NULL || texture->halfBuffer == NULL;
     }
     if (left != 0) {
-        SWR_LEFT("%d of %d copies (", left, count);
+        swrAppend(out, size, &at, "%d of %d copies (", left, count);
         for (int i = 0; i < count; ++i) {
             SWTexture* texture = swrAheadItem(swr, halves[i]);
-            if (texture == NULL || texture->halfBuffer == NULL) SWR_LEFT("%d ", (int) halves[i]);
+            if (texture == NULL || texture->halfBuffer == NULL) swrAppend(out, size, &at, "%d ", (int) halves[i]);
         }
         if (at > 0 && out[at - 1] == ' ') --at;
-        SWR_LEFT("), ");
+        swrAppend(out, size, &at, "), ");
     }
     for (int art = SWR_FLOWEY_ART_ARM; art <= SWR_FLOWEY_ART_CASE; ++art) {
         int32_t item = swrAheadArtItem(swr, art);
         SWTexture* texture = swrAheadTexture(swr, item);
-        if (item >= 0 && (texture == NULL || texture->floweyArtRows == NULL)) SWR_LEFT("%s, ", art == SWR_FLOWEY_ART_ARM ? "arm" : "TV case");
+        if (item >= 0 && (texture == NULL || texture->floweyArtRows == NULL)) swrAppend(out, size, &at, "%s, ", art == SWR_FLOWEY_ART_ARM ? "arm" : "TV case");
     }
-    if (swr->floweyStalkEyePipes == NULL && swr->floweyPipeSegmentItem >= 0) SWR_LEFT("eye pipes, ");
+    if (swr->floweyStalkEyePipes == NULL && swr->floweyPipeSegmentItem >= 0) swrAppend(out, size, &at, "eye pipes, ");
     left = 0;
     for (unsigned pose = 0; pose < SWR_FLOWEY_STALK_POSES; ++pose) {
         int32_t item = swrAheadStalkItem(swr, pose);
         left += item >= 0 && ((swr->floweyAheadStalksTried >> pose & 1) ||
                               swrAheadStalkWanted(swr, pose, &renderer->dataWin->tpag.items[item]));
     }
-    if (left != 0) SWR_LEFT("%d stalk poses, ", left);
-    #undef SWR_LEFT
+    if (left != 0) swrAppend(out, size, &at, "%d stalk poses, ", left);
     if (at >= 2 && out[at - 2] == ',') out[at - 2] = '\0';
     if (at == 0) snprintf(out, size, "nothing");
 }
