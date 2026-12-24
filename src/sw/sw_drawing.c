@@ -38,6 +38,29 @@ bool swrSkipFrame = false;
 // (see SWRenderer_drawSpritePart). The platform sets it from the player's speed/accuracy choice.
 bool swrFavorSpeed = false;
 
+// What draws make at its first use, by sort (see SwrMade).
+uint64_t (*swrMadeClock)(void) = NULL;
+SwrMade swrMade;
+static uint64_t swrMadeInner; // the time of what was made inside the one being timed
+
+SwrMadeMark swrMadeBegin(void)
+{
+    SwrMadeMark mark = { 0, swrMadeInner };
+    if (swrMadeClock == NULL) return mark;
+    swrMadeInner = 0;
+    mark.start = swrMadeClock();
+    return mark;
+}
+
+void swrMadeEnd(SwrMadeMark mark, SwrMadeSort sort)
+{
+    if (mark.start == 0) return;
+    uint64_t span = swrMadeClock() - mark.start;
+    swrMade.count[sort]++;
+    swrMade.nanos[sort] += span - swrMadeInner;
+    swrMadeInner = mark.inner + span;
+}
+
 // Half-size copies. Drawing a texture at half size with swrSmoothMinify set
 // averages the opaque texels of each 2x2 block and blends the result by how
 // many of the four there were, for every pixel of every such draw. A texture
@@ -62,26 +85,41 @@ bool swrFavorSpeed = false;
 // how it was first drawn: the Deltarune TP bar, first drawn clipped while it
 // slides in, came out different after a Memory restored it already in place
 // (issue #61).
-MAYBE_UNUSED static bool swrHalfTexture(SWTexture* texture, int wantX, int wantY)
+//
+// It is made row by row, so that it can be made ahead a few rows at a time (swrMakeHalfTexture).
+#if PIXEL_SIZE == 16
+static void swrHalfSize(const SWTexture* texture, int* halfW, int* halfH)
 {
-#if PIXEL_SIZE != 16
-    (void) texture; (void) wantX; (void) wantY;
-    return false;
-#else
-    (void) wantX; (void) wantY;
-    if (texture->halfBuffer != NULL) return true;
-    int phaseX = texture->halfPhaseX & 1, phaseY = texture->halfPhaseY & 1;
-    int halfW = (texture->width + phaseX + 1) / 2, halfH = (texture->height + phaseY + 1) / 2;
+    *halfW = (texture->width + (texture->halfPhaseX & 1) + 1) / 2;
+    *halfH = (texture->height + (texture->halfPhaseY & 1) + 1) / 2;
+}
+
+static bool swrHalfStart(const SWTexture* texture, SWHalfWork* work)
+{
+    int halfW, halfH;
+    swrHalfSize(texture, &halfW, &halfH);
     size_t texels = (size_t) halfW * halfH;
     // One allocation: the texels, each row's bounds, then room for the coverage should it be needed.
     uintpixel_t* half = (uintpixel_t*) malloc(texels * sizeof(uintpixel_t) + (size_t) halfH * 4 * sizeof(uint16_t) + texels);
-    if (half == NULL) return false; // may fit another time
-    uint16_t* bounds = (uint16_t*) (half + texels);
+    memset(work, 0, sizeof(*work));
+    work->half = half;
+    return half != NULL;
+}
+
+// The next rows of the copy, up to `rows` of them. True once it has them all: it is then the texture's.
+static bool swrHalfRows(SWTexture* texture, SWHalfWork* work, int rows)
+{
+    int phaseX = texture->halfPhaseX & 1, phaseY = texture->halfPhaseY & 1;
+    int halfW, halfH;
+    swrHalfSize(texture, &halfW, &halfH);
+    uintpixel_t* half = work->half;
+    uint16_t* bounds = (uint16_t*) (half + (size_t) halfW * halfH);
     uint16_t* fullBounds = bounds + (size_t) halfH * 2;
     uint8_t* coverage = (uint8_t*) (fullBounds + (size_t) halfH * 2);
-    bool partial = false;
+    bool partial = work->partial, hole = work->hole;
+    int last = rows < halfH - work->row ? work->row + rows : halfH;
     
-    for (int hy = 0; hy < halfH; hy++)
+    for (int hy = work->row; hy < last; hy++)
     {
         int y0 = hy * 2 - phaseY, y1 = y0 + 1;
         const uintpixel_t* row0 = (y0 >= 0) ? &texture->buffer[y0 * texture->width] : NULL;
@@ -111,10 +149,11 @@ MAYBE_UNUSED static bool swrHalfTexture(SWTexture* texture, int wantX, int wantY
             }
             half[hy * halfW + hx] = out;
             coverage[hy * halfW + hx] = (uint8_t) covered;
-            if (covered != 0 && covered != 4) partial = true;
+            if (covered != 4) {
+                hole = true;
+                if (covered != 0) partial = true;
+            }
         }
-    }
-    for (int hy = 0; hy < halfH; hy++) {
         int first = 0, end = 0;
         for (int hx = 0; hx < halfW; hx++) {
             if (coverage[hy * halfW + hx] == 0) continue;
@@ -136,18 +175,35 @@ MAYBE_UNUSED static bool swrHalfTexture(SWTexture* texture, int wantX, int wantY
         fullBounds[hy * 2] = (uint16_t) bestStart;
         fullBounds[hy * 2 + 1] = (uint16_t) bestEnd;
     }
+    work->row = last;
+    work->partial = partial;
+    work->hole = hole;
+    if (last < halfH) return false;
     texture->halfBuffer = half;
     texture->halfRowBounds = bounds;
     texture->halfFullBounds = fullBounds;
     texture->halfCoverage = partial ? coverage : NULL;
-    texture->halfSolid = 2;
-    if (!partial) {
-        size_t opaque = 0;
-        for (size_t i = 0; i < texels; i++) opaque += coverage[i] == 4;
-        if (opaque == texels) texture->halfSolid = 1;
-    }
+    texture->halfSolid = hole ? 2 : 1;
     texture->halfPhaseX = (uint8_t) phaseX;
     texture->halfPhaseY = (uint8_t) phaseY;
+    work->half = NULL;
+    return true;
+}
+#endif
+
+MAYBE_UNUSED static bool swrHalfTexture(SWTexture* texture, int wantX, int wantY)
+{
+    (void) wantX; (void) wantY;
+#if PIXEL_SIZE != 16
+    (void) texture;
+    return false;
+#else
+    if (texture->halfBuffer != NULL) return true;
+    SWHalfWork work;
+    if (!swrHalfStart(texture, &work)) return false; // may fit another time
+    SwrMadeMark made = swrMadeBegin();
+    swrHalfRows(texture, &work, INT_MAX);
+    swrMadeEnd(made, SWR_MADE_HALF);
     return true;
 #endif
 }
@@ -159,6 +215,7 @@ MAYBE_UNUSED static const uint16_t* swrRowBounds(SWTexture* texture)
     if (!texture->immutable) return NULL;
     uint16_t* bounds = (uint16_t*) malloc((size_t) texture->height * 2 * sizeof(uint16_t));
     if (bounds == NULL) return NULL;
+    SwrMadeMark made = swrMadeBegin();
     for (int y = 0; y < texture->height; y++) {
         const uintpixel_t* row = &texture->buffer[y * texture->width];
         int first = 0, end = 0;
@@ -171,6 +228,7 @@ MAYBE_UNUSED static const uint16_t* swrRowBounds(SWTexture* texture)
         bounds[y * 2 + 1] = (uint16_t) end;
     }
     texture->rowBounds = bounds;
+    swrMadeEnd(made, SWR_MADE_ROWS);
     return bounds;
 }
 
@@ -289,7 +347,11 @@ static SWColorSpans* swrMakeSpans(const uintpixel_t* buffer, int width, int heig
 
 MAYBE_UNUSED static const SWColorSpans* swrColorSpans(SWColorSpans** slot, const uintpixel_t* buffer, int width, int height, uintpixel_t color)
 {
-    if (*slot == NULL) *slot = swrMakeSpans(buffer, width, height, color, false);
+    if (*slot == NULL) {
+        SwrMadeMark made = swrMadeBegin();
+        *slot = swrMakeSpans(buffer, width, height, color, false);
+        swrMadeEnd(made, SWR_MADE_SPANS);
+    }
     return *slot != NULL && (*slot)->color == color && (*slot)->worth ? *slot : NULL;
 }
 
@@ -300,7 +362,9 @@ MAYBE_UNUSED static const SWColorSpans* swrOpaqueRuns(SWTexture* texture)
     if (texture->runs == NULL) {
         if (!texture->immutable) return NULL;
         if (!texture->runsWanted) { texture->runsWanted = true; return NULL; }
+        SwrMadeMark made = swrMadeBegin();
         texture->runs = swrMakeSpans(texture->buffer, texture->width, texture->height, 0, true);
+        swrMadeEnd(made, SWR_MADE_SPANS);
     }
     return texture->runs != NULL && texture->runs->worth ? texture->runs : NULL;
 }
@@ -338,6 +402,7 @@ MAYBE_UNUSED static const uintpixel_t* swrTintedTexels(const SWRenderer* swr, SW
     } else if (texture->tinted == NULL && !asked) {
         size_t count = (size_t) texture->width * texture->height;
         uintpixel_t last = 0, color = 0;
+        SwrMadeMark made = swrMadeBegin();
         texture->tinted = (uintpixel_t*) malloc(count * sizeof(uintpixel_t));
         for (size_t i = 0; texture->tinted != NULL && i < count; i++) {
             uintpixel_t texel = texture->buffer[i];
@@ -347,6 +412,7 @@ MAYBE_UNUSED static const uintpixel_t* swrTintedTexels(const SWRenderer* swr, SW
             }
             texture->tinted[i] = color;
         }
+        swrMadeEnd(made, SWR_MADE_TINT);
     }
     texture->tintedFrame = swr->frameCounter;
     return texture->tinted;
@@ -412,6 +478,7 @@ static const SWBoxRows* swrBackdropBoxRows(SWTexture* texture, int sw, int sh, i
     cache->colors = (uintpixel_t*) ((uint8_t*) cache + header);
     cache->coverage = (uint8_t*) (cache->colors + texels);
 
+    SwrMadeMark made = swrMadeBegin();
     for (int y = 0; y < height; ++y) {
         const uintpixel_t* upper = texture->buffer + y * texture->width + sx;
         const uintpixel_t* lower = upper + texture->width;
@@ -434,6 +501,7 @@ static const SWBoxRows* swrBackdropBoxRows(SWTexture* texture, int sw, int sh, i
         }
         cache->rows[y] = (SWBoxRow) { (uint16_t) from, (uint16_t) to, (uint16_t) solidFrom, (uint16_t) solidTo };
     }
+    swrMadeEnd(made, SWR_MADE_BOX);
     swrBoxCacheBytes += bytes;
     texture->boxRows = cache;
     return cache;
@@ -5939,6 +6007,7 @@ static const uint16_t* swrPipeSolidBounds(SWTexture* texture)
     int width = texture->width, height = texture->height;
     uint16_t* bounds = malloc((size_t) height * 4 * sizeof(*bounds));
     if (bounds == NULL) return NULL;
+    SwrMadeMark made = swrMadeBegin();
     for (int mode = 0; mode < 2; ++mode) {
         for (int y = 0; y < height; ++y) {
             const uintpixel_t* row = texture->buffer + y * width;
@@ -5958,6 +6027,7 @@ static const uint16_t* swrPipeSolidBounds(SWTexture* texture)
         }
     }
     texture->pipeSolidBounds = bounds;
+    swrMadeEnd(made, SWR_MADE_ROWS);
     return bounds;
 }
 
@@ -7150,10 +7220,19 @@ void swrTiledHeldWrite(SWRenderer* swr, uintpixel_t color)
 }
 
 #if PIXEL_SIZE == 16 && !defined SW_DITHERED_BLENDING
+// BS_NO_VINE_REUSE=1 (desktop) keeps a raster of a long vine only for its
+// untinted draws, and makes at most one of them a frame.
+static bool swrVineReuseOn(void)
+{
+    static int off = -1;
+    if (off < 0) off = getenv("BS_NO_VINE_REUSE") != NULL;
+    return !off;
+}
+
 // Keep translated pipe and eye poses separate from stationary vine poses.
 enum { SWR_RASTER_SLOTS = 64, SWR_TURNED_SLOTS = 128, SWR_RASTER_CAPACITY = 128,
        SWR_RASTER_BYTES = 192 * 1024, SWR_RASTER_BUILDS = 8,
-       SWR_VINE_SLOTS = 12, SWR_VINE_BYTES = 256 * 1024,
+       SWR_VINE_SLOTS = 12, SWR_VINE_BYTES = 256 * 1024, SWR_VINE_REUSE_SLOTS = 24, SWR_VINE_BUILDS = 16,
        SWR_SPEED_VINE_SLOTS = 16, SWR_SPEED_VINE_BUILDS = 2,
        SWR_EYE_SIZE = 40, SWR_EYE_BYTES = 128 * 1024, SWR_EYE_BUILDS = 2,
        SWR_TOTAL_RASTER_BYTES = SWR_RASTER_BYTES + SWR_VINE_BYTES + SWR_EYE_BYTES };
@@ -7226,8 +7305,12 @@ static SWRotatedRaster* swrAddRotatedRaster(SWRotatedRasterCache* cache, const S
 
 // Draws a sprite in a pose there is no raster for. Where its pixels went is noted down on the way, for one to be made
 // from them, unless some of it is off the target and the raster is not for this place alone. OTHER: it drew nothing.
+// A raster is kept of the draw's texels in key->tint. A draw in another tint
+// (replayTint, a vine's: see swrDrawSpriteRotated) is drawn in key->tint and
+// noted, then tinted where it went: the texels are opaque, so this is the
+// same as drawing it in that tint.
 static SWRasterPath swrDrawNewRaster(SWRenderer* swr, SWRotatedRasterCache* cache, SWTexture* texture, int x, int y,
-                                     const SWRasterKey* key, bool stationary, int slots, size_t limit)
+                                     const SWRasterKey* key, bool stationary, int slots, size_t limit, uintpixel_t replayTint)
 {
     enum { MOST_RUNS = 2048 };
     bool flipX = key->dw < 0, flipY = key->dh < 0;
@@ -7239,8 +7322,10 @@ static SWRasterPath swrDrawNewRaster(SWRenderer* swr, SWRotatedRasterCache* cach
     if (use != SWR_TURNED_DRAW) return use == SWR_TURNED_NOTHING ? SWR_RASTER_BUILT : SWR_RASTER_OTHER;
     SWTurnedNote note = { .limit = MOST_RUNS, .x = x, .y = y };
     if (stationary || t.whole) note.spans = (SWRasterSpan*) malloc(MOST_RUNS * sizeof(SWRasterSpan));
+    bool retint = (replayTint & 0x7fff) != 0x7fff && replayTint != (uintpixel_t) key->tint;
     if (note.spans == NULL) {
-        if ((key->tint & 0x7fff) == 0x7fff) swrDrawTurnedPlain(swr, &t);
+        if (retint) t.tintColor = replayTint;
+        if ((t.tintColor & 0x7fff) == 0x7fff) swrDrawTurnedPlain(swr, &t);
         else swrDrawTurnedTinted(swr, &t);
         return SWR_RASTER_BUILT;
     }
@@ -7251,8 +7336,15 @@ static SWRasterPath swrDrawNewRaster(SWRenderer* swr, SWRotatedRasterCache* cach
         memcpy(entry->spans, note.spans, (size_t) entry->count * sizeof(SWRasterSpan));
         for (int i = 0; i < entry->count; ++i) {
             SWRasterSpan span = entry->spans[i];
-            swrCopyPixels(colors + span.offset, swr->fb + (y + span.y) * swr->fbPitch + x + span.x, span.count);
+            uintpixel_t* dst = swr->fb + (y + span.y) * swr->fbPitch + x + span.x;
+            swrCopyPixels(colors + span.offset, dst, span.count);
+            if (retint)
+                for (int j = 0; j < span.count; ++j) dst[j] = tint(replayTint, dst[j]);
         }
+    } else if (retint) {
+        // Not kept: the same pixels again, in the tint asked for.
+        t.tintColor = replayTint;
+        swrDrawTurnedTinted(swr, &t);
     }
     free(note.spans);
     return SWR_RASTER_BUILT;
@@ -7359,15 +7451,23 @@ static SWRasterPath swrDrawRotatedRaster(SWRenderer* swr, SWTexture* texture, in
             cache->frame = swr->frameCounter;
             cache->builds = 0;
         }
-        int buildLimit = speedVine ? SWR_SPEED_VINE_BUILDS : stationary ? 1 :
+        // Making a vine's raster costs little more than drawing it: Flowey's
+        // vines stop up to fifteen at a time, and each is then drawn for many frames.
+        int buildLimit = speedVine ? SWR_SPEED_VINE_BUILDS : stationary ? (swrVineReuseOn() ? SWR_VINE_BUILDS : 1) :
                          eye ? SWR_EYE_BUILDS : SWR_RASTER_BUILDS;
         if (cache->builds >= buildLimit) return SWR_RASTER_OTHER;
         cache->builds++;
-        if (!speedVine)
-            return swrDrawNewRaster(swr, cache, texture, x, y, key, stationary,
-                                    stationary ? SWR_VINE_SLOTS : turned ? SWR_TURNED_SLOTS : SWR_RASTER_SLOTS,
-                                    stationary ? SWR_VINE_BYTES : eye ? SWR_EYE_BYTES : SWR_RASTER_BYTES);
+        SwrMadeMark made = swrMadeBegin();
+        if (!speedVine) {
+            path = swrDrawNewRaster(swr, cache, texture, x, y, key, stationary,
+                                    stationary ? (swrVineReuseOn() ? SWR_VINE_REUSE_SLOTS : SWR_VINE_SLOTS) :
+                                    turned ? SWR_TURNED_SLOTS : SWR_RASTER_SLOTS,
+                                    stationary ? SWR_VINE_BYTES : eye ? SWR_EYE_BYTES : SWR_RASTER_BYTES, replayTint);
+            swrMadeEnd(made, SWR_MADE_RASTER);
+            return path;
+        }
         entry = swrBuildVineRaster(swr, cache, texture, key);
+        swrMadeEnd(made, SWR_MADE_RASTER);
         if (entry == NULL) return SWR_RASTER_OTHER;
         path = SWR_RASTER_BUILT;
     }
@@ -7434,26 +7534,34 @@ static uintpixel_t swrFloweyArtBlock(const SWTexture* texture, int sx, int sy, i
                          h > 1 ? next[0] : 0, w > 1 && h > 1 ? next[1] : 0, &color) ? color : 0;
 }
 
-static const SWFloweyArtRows* swrFloweyArtRows(SWTexture* texture, int sx, int sy, int sw, int sh, int kind)
+static bool swrFloweyArtStart(int sx, int sy, int sw, int sh, int kind, SWFloweyArtWork* work)
 {
-    SWFloweyArtRows* art = texture->floweyArtRows;
-    if (art != NULL)
-        return art->sx == sx && art->sy == sy && art->sw == sw && art->sh == sh && art->kind == kind ? art : NULL;
-
     bool screen = kind == SWR_FLOWEY_ART_SCREEN;
     int width = screen ? 65 : (sw + 1) / 2;
     int height = screen ? sh : (sh + 1) / 2;
     size_t pixels = (size_t) width * height;
-    art = malloc(sizeof(*art) + height * sizeof(SWBoxRow) +
-                 pixels * sizeof(uintpixel_t) * (kind == SWR_FLOWEY_ART_ARM ? 2 : 1));
-    if (art == NULL) return NULL;
+    SWFloweyArtRows* art = malloc(sizeof(*art) + height * sizeof(SWBoxRow) +
+                                  pixels * sizeof(uintpixel_t) * (kind == SWR_FLOWEY_ART_ARM ? 2 : 1));
+    memset(work, 0, sizeof(*work));
+    work->art = art;
+    if (art == NULL) return false;
     *art = (SWFloweyArtRows) { sx, sy, sw, sh, width, height, kind };
+    return true;
+}
+
+// The next rows of the art, up to `rows` of them (an even number). True once it has them all: it is then the texture's.
+static bool swrFloweyArtMore(SWTexture* texture, SWFloweyArtWork* work, int rows)
+{
+    SWFloweyArtRows* art = work->art;
+    int sx = art->sx, sy = art->sy, sw = art->sw, sh = art->sh, width = art->width, height = art->height;
+    size_t pixels = (size_t) width * height;
     uintpixel_t* colors = (uintpixel_t*) (art->rows + height);
-    if (screen) {
+    int from = work->row, to = rows < height - from ? from + rows : height;
+    if (art->kind == SWR_FLOWEY_ART_SCREEN) {
         // The old TV animation retains its current frame and palette. Only
         // the little horizontal stretch is fixed so each row can be copied.
         int xstep = (sw << 14) / width;
-        for (int y = 0; y < height; ++y) {
+        for (int y = from; y < to; ++y) {
             const uintpixel_t* source = texture->buffer + (sy + y) * texture->width + sx;
             for (int x = 0; x < width; ++x)
                 colors[y * width + x] = source[(x * xstep) >> 14];
@@ -7461,23 +7569,23 @@ static const SWFloweyArtRows* swrFloweyArtRows(SWTexture* texture, int sx, int s
     } else {
         // Share one color over each 2x2 block on screen, with a separate
         // coverage test for each pixel to retain the claws and TV aperture.
-        for (int y = 0; y < height; y += 2) {
+        for (int y = from; y < to; y += 2) {
             for (int x = 0; x < width; x += 2) {
-                int cols = swrMin(2, width - x), rows = swrMin(2, height - y);
+                int cols = swrMin(2, width - x), lines = swrMin(2, height - y);
                 uintpixel_t blocks[4] = {0}, shade = 0;
-                for (int j = 0; j < rows; ++j)
+                for (int j = 0; j < lines; ++j)
                     for (int i = 0; i < cols; ++i) {
                         int u = 2 * (x + i), v = 2 * (y + j);
                         blocks[2 * j + i] = swrFloweyArtBlock(texture, sx + u, sy + v, sw - u, sh - v);
                     }
                 swrAverageBox(blocks[0], blocks[1], blocks[2], blocks[3], &shade);
-                for (int j = 0; j < rows; ++j)
+                for (int j = 0; j < lines; ++j)
                     for (int i = 0; i < cols; ++i)
                         colors[(y + j) * width + x + i] = blocks[2 * j + i] ? shade : 0;
             }
         }
     }
-    for (int y = 0; y < height; ++y) {
+    for (int y = from; y < to; ++y) {
         const uintpixel_t* row = colors + y * width;
         int first = width, end = 0, start = 0, solidFrom = 0, solidTo = 0;
         for (int x = 0; x < width; ++x) {
@@ -7493,21 +7601,92 @@ static const SWFloweyArtRows* swrFloweyArtRows(SWTexture* texture, int sx, int s
             }
         }
         art->rows[y] = (SWBoxRow) { first, end, solidFrom, solidTo };
-        if (kind == SWR_FLOWEY_ART_ARM)
+        if (art->kind == SWR_FLOWEY_ART_ARM)
             for (int x = 0; x < width; ++x)
                 colors[pixels + y * width + x] = row[width - x - 1];
     }
+    work->row = to;
+    if (to < height) return false;
     texture->floweyArtRows = art;
-    return art;
+    work->art = NULL;
+    return true;
+}
+
+static const SWFloweyArtRows* swrFloweyArtRows(SWTexture* texture, int sx, int sy, int sw, int sh, int kind)
+{
+    const SWFloweyArtRows* art = texture->floweyArtRows;
+    if (art != NULL)
+        return art->sx == sx && art->sy == sy && art->sw == sw && art->sh == sh && art->kind == kind ? art : NULL;
+    SWFloweyArtWork work;
+    if (!swrFloweyArtStart(sx, sy, sw, sh, kind, &work)) return NULL;
+    SwrMadeMark made = swrMadeBegin();
+    swrFloweyArtMore(texture, &work, INT_MAX);
+    swrMadeEnd(made, SWR_MADE_ART);
+    return texture->floweyArtRows;
 }
 #endif
 
-SWTexture* swrMakeFloweyPipeBackdrop(const SWTexture* pipe, int sx, int sy)
+// Ahead of a draw (SWRenderer_floweyAheadRun): what swrDrawFloweyArt would make of the texture at its first draw, and
+// only where that draw would make it, up to `rows` rows a call (an even number). `work` is all zero before the first.
+SwrAheadResult swrMakeFloweyArtRows(SWTexture* texture, int sx, int sy, int sw, int sh, int kind, SWFloweyArtWork* work, int rows)
+{
+#ifdef SW_HAS_PREMUL_BLEND
+    if (!texture->immutable || sx < 0 || sx > 1 || sy < 0 || sy > 1 ||
+        sw <= 0 || sw > 171 || sh <= 0 || sh > 275 ||
+        texture->width < sx + sw || texture->width > sx + sw + 1 ||
+        texture->height < sy + sh || texture->height > sy + sh + 1) return SWR_AHEAD_CANNOT;
+    if (work->art == NULL && !swrFloweyArtStart(sx, sy, sw, sh, kind, work)) return SWR_AHEAD_CANNOT;
+    return swrFloweyArtMore(texture, work, rows) ? SWR_AHEAD_MADE : SWR_AHEAD_MORE;
+#else
+    (void) texture; (void) sx; (void) sy; (void) sw; (void) sh; (void) kind; (void) work; (void) rows;
+    return SWR_AHEAD_CANNOT;
+#endif
+}
+
+// What swrMakeFloweyArtRows made, while nothing has drawn by it. True if it was freed.
+bool swrForgetFloweyArtRows(SWTexture* texture)
+{
+    if (texture->floweyArtRows == NULL) return false;
+    free(texture->floweyArtRows);
+    texture->floweyArtRows = NULL;
+    return true;
+}
+
+// The half-size copy a Speed draw would make of an immutable texture (see swrHalfTexture), made ahead of the draw, up to
+// `rows` rows a call. `work` is all zero before the first; one given up is freed by free(work->half).
+SwrAheadResult swrMakeHalfTexture(SWTexture* texture, SWHalfWork* work, int rows)
+{
+#if PIXEL_SIZE == 16
+    if (!texture->immutable || (work->half == NULL && !swrHalfStart(texture, work))) return SWR_AHEAD_CANNOT;
+    return swrHalfRows(texture, work, rows) ? SWR_AHEAD_MADE : SWR_AHEAD_MORE;
+#else
+    (void) texture; (void) work; (void) rows;
+    return SWR_AHEAD_CANNOT;
+#endif
+}
+
+// The half-size copy, while nothing has drawn from it (nothing derived from it is kept). True if it was freed.
+bool swrForgetHalfTexture(SWTexture* texture)
+{
+    if (texture->halfBuffer == NULL || texture->halfSpans != NULL) return false;
+    free(texture->halfBuffer); // with its row bounds and coverage
+    texture->halfBuffer = NULL;
+    texture->halfSolid = 0;
+    texture->halfRowBounds = NULL;
+    texture->halfFullBounds = NULL;
+    texture->halfCoverage = NULL;
+    return true;
+}
+
+enum { SWR_FLOWEY_PIPE_WIDTH = 190, SWR_FLOWEY_PIPE_HEIGHT = 181 };
+
+SWTexture* swrNewFloweyPipeBackdrop(const SWTexture* pipe, int sx, int sy)
 {
 #ifdef SW_HAS_PREMUL_BLEND
     // Leave transparent rows under the coils so the composite stays within
     // the sparse-run cache's half-coverage limit.
-    enum { WIDTH = SWR_FLOWEY_BACKDROP_WIDTH, HEIGHT = SWR_FLOWEY_BACKDROP_HEIGHT, PIPE_WIDTH = 190, PIPE_HEIGHT = 181 };
+    enum { WIDTH = SWR_FLOWEY_BACKDROP_WIDTH, HEIGHT = SWR_FLOWEY_BACKDROP_HEIGHT,
+           PIPE_WIDTH = SWR_FLOWEY_PIPE_WIDTH, PIPE_HEIGHT = SWR_FLOWEY_PIPE_HEIGHT };
     if (sx < 0 || sy < 0 || sx + PIPE_WIDTH > pipe->width || sy + PIPE_HEIGHT > pipe->height)
         return NULL;
     SWTexture* art = calloc(1, sizeof(*art));
@@ -7520,26 +7699,6 @@ SWTexture* swrMakeFloweyPipeBackdrop(const SWTexture* pipe, int sx, int sy)
     art->width = WIDTH;
     art->height = HEIGHT;
     art->immutable = true;
-
-    // The six ordinary back-pipe draws in a neutral pose, at 320x240.
-    // Leave the gaps transparent so the held-clear path can retain the base.
-    static const int left[] = { 200, 210, 229, 15, 5, -14 };
-    static const int top[] = { -10, -5, 0, -13, -8, -3 };
-    for (int layer = 0; layer < 6; ++layer) {
-        int brightness = layer == 2 || layer == 5 ? 2 : 1;
-        for (int y = swrMax(0, top[layer]); y < top[layer] + (PIPE_HEIGHT + 1) / 2; ++y) {
-            int v = 2 * (y - top[layer]);
-            for (int x = swrMax(0, left[layer]); x < swrMin(WIDTH, left[layer] + PIPE_WIDTH / 2); ++x) {
-                int col = x - left[layer];
-                int u = 2 * (layer < 3 ? col : PIPE_WIDTH / 2 - 1 - col);
-                uintpixel_t color = swrFloweyArtBlock(pipe, sx + u, sy + v, PIPE_WIDTH - u, PIPE_HEIGHT - v);
-                if (!swrIsOpaque(color)) continue;
-                int gray = (((color >> 10) & 31) + 2 * ((color >> 5) & 31) + (color & 31)) / 4;
-                int shade = 2 + gray / 4 * brightness;
-                art->buffer[y * WIDTH + x] = (uintpixel_t) (0x8000 | (shade << 10) | (shade << 5) | shade);
-            }
-        }
-    }
     return art;
 #else
     (void) pipe; (void) sx; (void) sy;
@@ -7547,8 +7706,49 @@ SWTexture* swrMakeFloweyPipeBackdrop(const SWTexture* pipe, int sx, int sy)
 #endif
 }
 
+void swrAddFloweyPipeBackdropLayer(SWTexture* art, const SWTexture* pipe, int sx, int sy, int layer, int from, int to)
+{
+#ifdef SW_HAS_PREMUL_BLEND
+    enum { WIDTH = SWR_FLOWEY_BACKDROP_WIDTH, PIPE_WIDTH = SWR_FLOWEY_PIPE_WIDTH, PIPE_HEIGHT = SWR_FLOWEY_PIPE_HEIGHT };
+    // The six ordinary back-pipe draws in a neutral pose, at 320x240.
+    // Leave the gaps transparent so the held-clear path can retain the base.
+    static const int left[] = { 200, 210, 229, 15, 5, -14 };
+    static const int top[] = { -10, -5, 0, -13, -8, -3 };
+    if (layer < 0 || layer >= SWR_FLOWEY_BACKDROP_PIPE_LAYERS) return;
+    int brightness = layer == 2 || layer == 5 ? 2 : 1;
+    for (int y = swrMax(0, top[layer] + from); y < top[layer] + swrMin(to, (PIPE_HEIGHT + 1) / 2); ++y) {
+        int v = 2 * (y - top[layer]);
+        for (int x = swrMax(0, left[layer]); x < swrMin(WIDTH, left[layer] + PIPE_WIDTH / 2); ++x) {
+            int col = x - left[layer];
+            int u = 2 * (layer < 3 ? col : PIPE_WIDTH / 2 - 1 - col);
+            uintpixel_t color = swrFloweyArtBlock(pipe, sx + u, sy + v, PIPE_WIDTH - u, PIPE_HEIGHT - v);
+            if (!swrIsOpaque(color)) continue;
+            int gray = (((color >> 10) & 31) + 2 * ((color >> 5) & 31) + (color & 31)) / 4;
+            int shade = 2 + gray / 4 * brightness;
+            art->buffer[y * WIDTH + x] = (uintpixel_t) (0x8000 | (shade << 10) | (shade << 5) | shade);
+        }
+    }
+#else
+    (void) art; (void) pipe; (void) sx; (void) sy; (void) layer; (void) from; (void) to;
+#endif
+}
+
+SWTexture* swrMakeFloweyPipeBackdrop(const SWTexture* pipe, int sx, int sy)
+{
+    SWTexture* art = swrNewFloweyPipeBackdrop(pipe, sx, sy);
+    for (int layer = 0; art != NULL && layer < SWR_FLOWEY_BACKDROP_PIPE_LAYERS; ++layer)
+        swrAddFloweyPipeBackdropLayer(art, pipe, sx, sy, layer, 0, SWR_FLOWEY_PIPE_ROWS);
+    return art;
+}
+
 void swrAddFloweyBackdropVines(SWTexture* art, const SWTexture* vine, int sx, int sy,
                                const TexturePageItem* item, unsigned layer)
+{
+    for (int side = 0; side < 2; ++side) swrAddFloweyBackdropVineSide(art, vine, sx, sy, item, layer, side, 0, INT_MAX);
+}
+
+void swrAddFloweyBackdropVineSide(SWTexture* art, const SWTexture* vine, int sx, int sy,
+                                  const TexturePageItem* item, unsigned layer, int side, int from, int to)
 {
 #ifdef SW_HAS_PREMUL_BLEND
     // Back to front, using each stock layer's neutral pose at 320x240.
@@ -7564,28 +7764,26 @@ void swrAddFloweyBackdropVines(SWTexture* art, const SWTexture* vine, int sx, in
         sx < 0 || sy < 0 || sx + sw > vine->width || sy + sh > vine->height) return;
     int width = (sw + 1) / 2, top = poses[layer].top;
     int height = swrMin((sh + 1) / 2, art->height - top);
-    for (int side = 0; side < 2; ++side) {
-        int left = side == 0 ? poses[layer].left : poses[layer].right;
-        for (int row = 0; row < height; ++row) {
-            int v = 2 * row;
-            uintpixel_t* dst = art->buffer + (top + row) * art->width;
-            for (int x = swrMax(0, left); x < swrMin(art->width, left + width); ++x) {
-                int col = x - left;
-                int u = 2 * (side == 0 ? width - 1 - col : col);
-                uintpixel_t color = swrFloweyArtBlock(vine, sx + u, sy + v, sw - u, sh - v);
-                // Keep the pipes where the two decorations meet. Half-bright
-                // vines sit behind all of the live sprites and warning cues.
-                if (swrIsOpaque(color) && (top + row >= 91 || !swrIsOpaque(dst[x])))
-                    dst[x] = 0x8000u | ((color & 0x7bdeu) >> 1);
-            }
+    int left = side == 0 ? poses[layer].left : poses[layer].right;
+    for (int row = from; row < swrMin(to, height); ++row) {
+        int v = 2 * row;
+        uintpixel_t* dst = art->buffer + (top + row) * art->width;
+        for (int x = swrMax(0, left); x < swrMin(art->width, left + width); ++x) {
+            int col = x - left;
+            int u = 2 * (side == 0 ? width - 1 - col : col);
+            uintpixel_t color = swrFloweyArtBlock(vine, sx + u, sy + v, sw - u, sh - v);
+            // Keep the pipes where the two decorations meet. Half-bright
+            // vines sit behind all of the live sprites and warning cues.
+            if (swrIsOpaque(color) && (top + row >= 91 || !swrIsOpaque(dst[x])))
+                dst[x] = 0x8000u | ((color & 0x7bdeu) >> 1);
         }
     }
 #else
-    (void) art; (void) vine; (void) sx; (void) sy; (void) item; (void) layer;
+    (void) art; (void) vine; (void) sx; (void) sy; (void) item; (void) layer; (void) side; (void) from; (void) to;
 #endif
 }
 
-void swrAddFloweyBackdropPipeSegments(SWTexture* art, SWTexture* pipe, int sx, int sy)
+void swrAddFloweyBackdropPipeSegments(SWTexture* art, SWTexture* pipe, int sx, int sy, int from, int to)
 {
 #ifdef SW_HAS_PREMUL_BLEND
     enum { SOURCE_W = 45, SOURCE_H = 31, STAMP_W = 17, STAMP_H = 11, PIVOT_X = 8, PIVOT_Y = 6 };
@@ -7601,7 +7799,8 @@ void swrAddFloweyBackdropPipeSegments(SWTexture* art, SWTexture* pipe, int sx, i
     bake.portH = bake.maxY = art->height;
     bake.blendMode = bm_normal;
     uintpixel_t tintColor = swrConvertPixel(0x777777);
-    for (unsigned i = 0; i < sizeof(stamps) / sizeof(stamps[0]); ++i) {
+    _Static_assert(2 * sizeof(stamps) / sizeof(stamps[0]) == SWR_FLOWEY_SEGMENT_STAMPS, "one for each side");
+    for (int i = from / 2; i < to / 2; ++i) {
         for (int side = 0; side < 2; ++side) {
             int direction = side == 0 ? 1 : -1;
             int x = side == 0 ? stamps[i].x : 321 - stamps[i].x;
@@ -7619,11 +7818,11 @@ void swrAddFloweyBackdropPipeSegments(SWTexture* art, SWTexture* pipe, int sx, i
         }
     }
 #else
-    (void) art; (void) pipe; (void) sx; (void) sy;
+    (void) art; (void) pipe; (void) sx; (void) sy; (void) from; (void) to;
 #endif
 }
 
-void swrAddFloweyEyePipes(SWTexture* art, SWTexture* pipe, int sx, int sy)
+void swrAddFloweyEyePipes(SWTexture* art, SWTexture* pipe, int sx, int sy, int from, int to)
 {
 #ifdef SW_HAS_PREMUL_BLEND
     enum { SOURCE_W = 45, SOURCE_H = 31 };
@@ -7642,23 +7841,27 @@ void swrAddFloweyEyePipes(SWTexture* art, SWTexture* pipe, int sx, int sy)
     bake.portH = bake.maxY = art->height;
     bake.blendMode = bm_normal;
     uintpixel_t tintColor = swrConvertPixel(0x808080);
-    for (int side = 0; side < 2; ++side) {
-        for (unsigned i = 0; i < sizeof(stamps) / sizeof(stamps[0]); ++i) {
-            int x = side == 0 ? stamps[i].x : 300 - stamps[i].x;
-            int angle = side == 0 ? stamps[i].angle : 180 - stamps[i].angle;
-            swrDrawSpriteRotatedInternal(&bake.base, x, stamps[i].y, 23, 16,
-                                         pipe, sx, sy, SOURCE_W, SOURCE_H, tintColor, 256, angle, 10.5f, 8.0f, NULL, false);
-        }
+    enum { SIDE = sizeof(stamps) / sizeof(stamps[0]) };
+    _Static_assert(2 * SIDE == SWR_FLOWEY_EYE_STAMPS, "one for each side");
+    for (int at = from; at < to; ++at) {
+        int side = at / SIDE, i = at % SIDE;
+        int x = side == 0 ? stamps[i].x : 300 - stamps[i].x;
+        int angle = side == 0 ? stamps[i].angle : 180 - stamps[i].angle;
+        swrDrawSpriteRotatedInternal(&bake.base, x, stamps[i].y, 23, 16,
+                                     pipe, sx, sy, SOURCE_W, SOURCE_H, tintColor, 256, angle, 10.5f, 8.0f, NULL, false);
     }
 #else
-    (void) art; (void) pipe; (void) sx; (void) sy;
+    (void) art; (void) pipe; (void) sx; (void) sy; (void) from; (void) to;
 #endif
 }
 
-SWTexture* swrMakeFloweyStalkEyePipes(SWTexture* pipe, int sx, int sy)
+// The stalks' eye pipes: the empty picture, then its stamps [from, to) in order.
+enum { SWR_STALK_EYES_LEFT = 60, SWR_STALK_EYES_TOP = 29 };
+
+SWTexture* swrNewFloweyStalkEyePipes(const SWTexture* pipe, int sx, int sy)
 {
 #ifdef SW_HAS_PREMUL_BLEND
-    enum { LEFT = 60, TOP = 29, WIDTH = 200, HEIGHT = 65, SOURCE_W = 45, SOURCE_H = 31 };
+    enum { WIDTH = 200, HEIGHT = SWR_FLOWEY_STALK_EYES_HEIGHT, SOURCE_W = 45, SOURCE_H = 31 };
     if (sx < 0 || sy < 0 || sx + SOURCE_W > pipe->width || sy + SOURCE_H > pipe->height) return NULL;
     SWTexture* art = calloc(1, sizeof(*art));
     if (art == NULL) return NULL;
@@ -7669,10 +7872,20 @@ SWTexture* swrMakeFloweyStalkEyePipes(SWTexture* pipe, int sx, int sy)
     }
     art->width = WIDTH;
     art->height = HEIGHT;
-    art->originX = LEFT;
-    art->originY = TOP;
+    art->originX = SWR_STALK_EYES_LEFT;
+    art->originY = SWR_STALK_EYES_TOP;
     art->immutable = true;
+    return art;
+#else
+    (void) pipe; (void) sx; (void) sy;
+    return NULL;
+#endif
+}
 
+void swrAddFloweyStalkEyePipes(SWTexture* art, SWTexture* pipe, int sx, int sy, int from, int to)
+{
+#ifdef SW_HAS_PREMUL_BLEND
+    enum { SOURCE_W = 45, SOURCE_H = 31 };
     // Stock side-stalk surrounds in a held 320x240 pose. The crop stays
     // above the vine warning lines. Mirror the texture and angle for the right.
     static const struct { int16_t x, y, angle; } stamps[] = {
@@ -7683,27 +7896,26 @@ SWTexture* swrMakeFloweyStalkEyePipes(SWTexture* pipe, int sx, int sy)
     };
     SWRenderer bake = {0};
     bake.fb = art->buffer;
-    bake.fbPitch = bake.portW = bake.maxX = WIDTH;
-    bake.portH = bake.maxY = HEIGHT;
+    bake.fbPitch = bake.portW = bake.maxX = art->width;
+    bake.portH = bake.maxY = art->height;
     bake.blendMode = bm_normal;
     uintpixel_t tintColor = swrConvertPixel(0xc0c0c0);
-    for (int side = 0; side < 2; ++side) {
+    enum { SIDE = sizeof(stamps) / sizeof(stamps[0]) };
+    _Static_assert(2 * SIDE == SWR_FLOWEY_STALK_EYE_STAMPS, "one for each side");
+    for (int at = from; at < to; ++at) {
+        int side = at / SIDE, i = at % SIDE;
         int direction = side == 0 ? 1 : -1;
-        for (unsigned i = 0; i < sizeof(stamps) / sizeof(stamps[0]); ++i) {
-            int x = side == 0 ? stamps[i].x : 320 - stamps[i].x;
-            swrDrawSpriteRotatedInternal(&bake.base, x - LEFT - direction * 10, stamps[i].y - TOP - 7,
-                                         direction * 23, 14, pipe, sx, sy, SOURCE_W, SOURCE_H,
-                                         tintColor, 256, direction * stamps[i].angle, 10.5f, 7.0f, NULL, false);
-        }
+        int x = side == 0 ? stamps[i].x : 320 - stamps[i].x;
+        swrDrawSpriteRotatedInternal(&bake.base, x - SWR_STALK_EYES_LEFT - direction * 10, stamps[i].y - SWR_STALK_EYES_TOP - 7,
+                                     direction * 23, 14, pipe, sx, sy, SOURCE_W, SOURCE_H,
+                                     tintColor, 256, direction * stamps[i].angle, 10.5f, 7.0f, NULL, false);
     }
-    return art;
 #else
-    (void) pipe; (void) sx; (void) sy;
-    return NULL;
+    (void) art; (void) pipe; (void) sx; (void) sy; (void) from; (void) to;
 #endif
 }
 
-void swrAddFloweyStalkEyeBacking(SWTexture* art, const SWTexture* backing, const TexturePageItem* item)
+void swrAddFloweyStalkEyeBacking(SWTexture* art, const SWTexture* backing, const TexturePageItem* item, int from, int to)
 {
 #ifdef SW_HAS_PREMUL_BLEND
     // spr_floweyx_behind at (140, 10), including its trim, starts at (70, 6) at half resolution.
@@ -7719,7 +7931,7 @@ void swrAddFloweyStalkEyeBacking(SWTexture* art, const SWTexture* backing, const
     // Keep the original black silhouette only inside each cached rim.
     int left = LEFT - art->originX, half = art->width / 2;
     uintpixel_t black = swrConvertPixel(0);
-    for (int y = 0; y < art->height; ++y) {
+    for (int y = from; y < swrMin(to, art->height); ++y) {
         uintpixel_t* row = art->buffer + y * art->width;
         for (int side = 0; side < 2; ++side) {
             int first = side * half, last = first + half - 1;
@@ -7734,7 +7946,7 @@ void swrAddFloweyStalkEyeBacking(SWTexture* art, const SWTexture* backing, const
         }
     }
 #else
-    (void) art; (void) backing; (void) item;
+    (void) art; (void) backing; (void) item; (void) from; (void) to;
 #endif
 }
 
@@ -7891,8 +8103,52 @@ bool swrDrawPackedFloweyStalk(Renderer* renderer, SWTexture* texture, float dx, 
 #endif
 }
 
+#ifdef SW_HAS_PREMUL_BLEND
+// The half-size texels of a held pose as a picture of its own that does not
+// change, so that its draws can go by its runs of opaque texels
+// (swrOpaqueRuns) like any other such picture. NULL if memory is short.
+static SWTexture* swrCopyFloweyStalk(const SWTexture* half, int sx, int sy, int w, int h)
+{
+    SWTexture* copy = calloc(1, sizeof(*copy));
+    uintpixel_t* buffer = copy != NULL ? malloc((size_t) w * h * sizeof(*buffer)) : NULL;
+    if (buffer == NULL) {
+        free(copy);
+        return NULL;
+    }
+    for (int y = 0; y < h; ++y)
+        memcpy(buffer + (size_t) y * w, half->buffer + (size_t) (sy + y) * half->width + sx, (size_t) w * sizeof(*buffer));
+    copy->buffer = buffer;
+    copy->width = (uint16_t) w;
+    copy->height = (uint16_t) h;
+    copy->immutable = true;
+    return copy;
+}
+#endif
+
+// Ahead of its first draw (SWRenderer_floweyAheadRun): the copy swrDrawFloweyStalkHalf would keep of a held pose, from
+// its half-size copy, where its checks on the texture would let it make one. NULL where they would not, there is no
+// half-size copy yet, or memory is short.
+SWTexture* swrMakeFloweyStalkCopy(SWTexture* texture, int sx, int sy, int sw, int sh)
+{
+#ifdef SW_HAS_PREMUL_BLEND
+    if (!texture->immutable || texture->halfBuffer == NULL || sx < 0 || sx > 1 || sy < 0 || sy > 1 ||
+        sw < 2 || (sw & 1) || sh < 2 || texture->width < sx + sw || texture->width > sx + sw + 1 ||
+        texture->height < sy + sh || texture->height > sy + sh + 1 ||
+        texture->halfPhaseX != sx || texture->halfPhaseY != sy) return NULL;
+    SWTexture half = *texture;
+    half.buffer = texture->halfBuffer;
+    half.width = (texture->width + sx + 1) / 2;
+    half.height = (texture->height + sy + 1) / 2;
+    return swrCopyFloweyStalk(&half, sx, sy, sw / 2, sh / 2);
+#else
+    (void) texture; (void) sx; (void) sy; (void) sw; (void) sh;
+    return NULL;
+#endif
+}
+
 bool swrDrawFloweyStalkHalf(Renderer* renderer, SWTexture* texture, float dx, float dy,
-                           int sx, int sy, int sw, int sh, bool mirrored, uint32_t color, unsigned pose)
+                           int sx, int sy, int sw, int sh, bool mirrored, uint32_t color, unsigned pose,
+                           SWTexture** copy)
 {
 #ifdef SW_HAS_PREMUL_BLEND
     SWRenderer* swr = (SWRenderer*) renderer;
@@ -7917,6 +8173,15 @@ bool swrDrawFloweyStalkHalf(Renderer* renderer, SWTexture* texture, float dx, fl
 #else
     (void) pose;
 #endif
+    if (copy != NULL) {
+        if (*copy == NULL) {
+            SwrMadeMark made = swrMadeBegin();
+            *copy = swrCopyFloweyStalk(&half, sx, sy, sw / 2, sh / 2);
+            swrMadeEnd(made, SWR_MADE_STALK);
+        }
+        if (*copy != NULL)
+            return swrDrawFloweyStalkPixels(renderer, *copy, dx, dy, 0, 0, sw / 2, sh / 2, mirrored, color);
+    }
     // The view reads the source's halfBuffer: the source stays pinned (#103).
     SWTexturePin pin = { texture, swr->texturePins };
     swr->texturePins = &pin;
@@ -7925,7 +8190,7 @@ bool swrDrawFloweyStalkHalf(Renderer* renderer, SWTexture* texture, float dx, fl
     return drawn;
 #else
     (void) renderer; (void) texture; (void) dx; (void) dy;
-    (void) sx; (void) sy; (void) sw; (void) sh; (void) mirrored; (void) color; (void) pose;
+    (void) sx; (void) sy; (void) sw; (void) sh; (void) mirrored; (void) color; (void) pose; (void) copy;
     return false;
 #endif
 }
@@ -7997,7 +8262,10 @@ void swrDrawSpriteRotated(
     bool pipe = sw == SWR_PIPE_RASTER_W && sh == SWR_PIPE_RASTER_H;
     bool eye = sw == SWR_EYE_SIZE && sh == SWR_EYE_SIZE && (packed & 0x7fff) == 0x7fff &&
                w >= -SWR_EYE_SIZE && w <= SWR_EYE_SIZE && h >= -SWR_EYE_SIZE && h <= SWR_EYE_SIZE;
-    bool vine = sw == SWR_VINE_W && sh == SWR_VINE_H && (floweyVine || (packed & 0x7fff) == 0x7fff) &&
+    // A long vine is kept in white and tinted where it goes (swrDrawNewRaster),
+    // so that one raster serves the warning tints of a vine that has stopped.
+    bool vineTint = !floweyVine && sw == SWR_VINE_W && sh == SWR_VINE_H && (packed & 0x7fff) != 0x7fff && swrVineReuseOn();
+    bool vine = sw == SWR_VINE_W && sh == SWR_VINE_H && (floweyVine || vineTint || (packed & 0x7fff) == 0x7fff) &&
                 ((w == SWR_VINE_W && h == SWR_VINE_H) ||
                  (w == (SWR_VINE_W + 1) / 2 && h == (SWR_VINE_H + 1) / 2)) &&
                 swr->portX >= 0 && swr->portY >= 0 && swr->maxX <= 640 && swr->maxY <= 480 &&
@@ -8027,10 +8295,11 @@ void swrDrawSpriteRotated(
         }
         // The fully extended Speed vine briefly changes tint without changing
         // its texture samples. Store them once and tint the covered pixels.
-        if (speedVine) key.tint = swrConvertPixel(0xffffff);
+        vineTint = vineTint && vine;
+        if (speedVine || vineTint) key.tint = swrConvertPixel(0xffffff);
         uintpixel_t* before = turned ? swrTurnedCheckBegin(swr) : NULL;
         SWRasterPath path = swrDrawRotatedRaster(swr, texture, x, y, &key, vine, speedVine, turned,
-                                               speedVine ? packed : swrConvertPixel(0xffffff));
+                                               speedVine || vineTint ? packed : swrConvertPixel(0xffffff));
 #ifdef SW_DRAW_PROFILE
         if (pipe && swrCallNotes && swrDrawTimed) swrLastPipeRasterPath = path;
 #endif

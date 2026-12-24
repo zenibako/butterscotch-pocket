@@ -108,10 +108,6 @@ typedef struct {
     /* Those battles show only the rows above the 4:3 view: the ones below it
      * are kept black (what a battle draws under its menu stays hidden). */
     bool tallBattleMaskBottom;
-    /* How many updates in a row Speed may leave undrawn when it is behind: 2 where
-     * the game is in steady action that keeps its pace better that way (Flowey's
-     * fight once its intro is over), otherwise 1. NULL: always 1. */
-    int (*speedSkipRun)(Runner *runner);
     /* What a battle about to start will draw and play first, for the platform to
      * load during its encounter (see swrPrefetchItem and ofAudioPreloadSound): at
      * most max entries, first needed first, each a texture item (TPAG index) or,

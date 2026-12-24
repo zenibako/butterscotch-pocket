@@ -642,6 +642,9 @@ SwrPrefetch swrPrefetchItemStep(SWRenderer* swr, int32_t tpagIndex, void** state
         texture->height = (uint16_t) (bottom - top);
         texture->originX = (uint16_t) left;
         texture->originY = (uint16_t) top;
+        // As loadItem: half-size copies start their blocks where the item's art starts.
+        texture->halfPhaseX = (uint8_t) ((tpag->sourceX - left) & 1);
+        texture->halfPhaseY = (uint8_t) ((tpag->sourceY - top) & 1);
         texture->immutable = true;
         work->texture = texture;
         work->page = pageId;

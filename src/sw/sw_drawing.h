@@ -1,6 +1,8 @@
 #ifndef _SW_DRAWING_H
 #define _SW_DRAWING_H
 
+#include "sw_made.h"
+
 enum {
     SWR_LINE_ALIGN_CENTER,
     SWR_LINE_ALIGN_M1,
@@ -26,11 +28,29 @@ bool swrMirrorHoldFill(Renderer* renderer, float x1, float y1, float x2, float y
 
 void swrPlotPixel(Renderer* renderer, float x, float y, uintpixel_t color, float alpha);
 void swrDrawLine(Renderer* renderer, float x1, float y1, float x2, float y2, float width, uintpixel_t color, uintpixel_t color2, float alpha, int alignment);
+
+// Flowey's kept art, whole and in pieces: some rows [from, to) of a layer, or some of its turned stamps.
+typedef enum { SWR_AHEAD_CANNOT, SWR_AHEAD_MORE, SWR_AHEAD_MADE } SwrAheadResult;
+enum {
+    SWR_FLOWEY_BACKDROP_PIPE_LAYERS = 6,
+    SWR_FLOWEY_PIPE_ROWS = 91,
+    SWR_FLOWEY_SEGMENT_STAMPS = 16, // a left and a right one at a time
+    SWR_FLOWEY_EYE_STAMPS = 20,
+    SWR_FLOWEY_STALK_EYE_STAMPS = 26,
+    SWR_FLOWEY_STALK_EYES_HEIGHT = 65
+};
 SWTexture* swrMakeFloweyPipeBackdrop(const SWTexture* pipe, int sx, int sy);
-void swrAddFloweyEyePipes(SWTexture* art, SWTexture* pipe, int sx, int sy);
-SWTexture* swrMakeFloweyStalkEyePipes(SWTexture* pipe, int sx, int sy);
-void swrAddFloweyStalkEyeBacking(SWTexture* art, const SWTexture* backing, const TexturePageItem* item);
-void swrAddFloweyBackdropPipeSegments(SWTexture* art, SWTexture* pipe, int sx, int sy);
+SWTexture* swrNewFloweyPipeBackdrop(const SWTexture* pipe, int sx, int sy);
+void swrAddFloweyPipeBackdropLayer(SWTexture* art, const SWTexture* pipe, int sx, int sy, int layer, int from, int to);
+SwrAheadResult swrMakeFloweyArtRows(SWTexture* texture, int sx, int sy, int sw, int sh, int kind, SWFloweyArtWork* work, int rows);
+bool swrForgetFloweyArtRows(SWTexture* texture);
+SwrAheadResult swrMakeHalfTexture(SWTexture* texture, SWHalfWork* work, int rows);
+bool swrForgetHalfTexture(SWTexture* texture);
+void swrAddFloweyEyePipes(SWTexture* art, SWTexture* pipe, int sx, int sy, int from, int to);
+SWTexture* swrNewFloweyStalkEyePipes(const SWTexture* pipe, int sx, int sy);
+void swrAddFloweyStalkEyePipes(SWTexture* art, SWTexture* pipe, int sx, int sy, int from, int to);
+void swrAddFloweyStalkEyeBacking(SWTexture* art, const SWTexture* backing, const TexturePageItem* item, int from, int to);
+void swrAddFloweyBackdropPipeSegments(SWTexture* art, SWTexture* pipe, int sx, int sy, int from, int to);
 enum {
     SWR_FLOWEY_BACKDROP_WIDTH = 320,
     SWR_FLOWEY_BACKDROP_HEIGHT = 184,
@@ -39,8 +59,15 @@ enum {
 };
 void swrAddFloweyBackdropVines(SWTexture* art, const SWTexture* vine, int sx, int sy,
                                const TexturePageItem* item, unsigned layer);
+// Some rows of one of its two sides (0 the left), the left first: swrAddFloweyBackdropVines in pieces.
+void swrAddFloweyBackdropVineSide(SWTexture* art, const SWTexture* vine, int sx, int sy,
+                                  const TexturePageItem* item, unsigned layer, int side, int from, int to);
+// With `copy` set, the pose is drawn from a copy of its texels kept there,
+// made on its first draw; NULL draws it straight from the half-size copy.
 bool swrDrawFloweyStalkHalf(Renderer* renderer, SWTexture* texture, float dx, float dy,
-                           int sx, int sy, int sw, int sh, bool mirrored, uint32_t color, unsigned pose);
+                           int sx, int sy, int sw, int sh, bool mirrored, uint32_t color, unsigned pose,
+                           SWTexture** copy);
+SWTexture* swrMakeFloweyStalkCopy(SWTexture* texture, int sx, int sy, int sw, int sh);
 bool swrDrawPackedFloweyStalk(Renderer* renderer, SWTexture* texture, float dx, float dy, bool mirrored, uint32_t color);
 enum { SWR_FLOWEY_ART_NONE, SWR_FLOWEY_ART_ARM, SWR_FLOWEY_ART_CASE, SWR_FLOWEY_ART_SCREEN };
 bool swrDrawFloweyTrim(Renderer* renderer, SWTexture* texture, float dx, float dy, float dw, float dh,

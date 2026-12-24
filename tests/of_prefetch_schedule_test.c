@@ -71,6 +71,13 @@ int ofAudioPlanSound(int32_t s,uint32_t*o,uint32_t*n) { (void)s;(void)o;(void)n;
 int ofAudioAdoptSound(int32_t s,uint8_t*d) { (void)s;free(d);return 0; }
 const char*ofAudioPackPath(void) { return "music.bin"; }
 void ofBenchNotePrefetch(unsigned a,unsigned b,unsigned c,unsigned d,unsigned e,uint64_t f,uint64_t g) { (void)a;(void)b;(void)c;(void)d;(void)e;(void)f;(void)g; }
+bool ofBenchLivePacing(void) { return false; }
+/* Flowey's art made ahead: pieces of one size, each taking artNanos. */
+static unsigned artLeft; static uint64_t artNanos; static bool artEnded, artKept;
+unsigned SWRenderer_floweyAheadNext(Renderer*r,const int32_t*h,int n,unsigned*sort) { (void)r;(void)h;(void)n; *sort=1; return artLeft?3072:0; }
+void SWRenderer_floweyAheadRun(Renderer*r,const int32_t*h,int n) { (void)r;(void)h;(void)n; assert(artLeft); --artLeft; clockNanos+=artNanos; }
+void SWRenderer_floweyAheadLeft(Renderer*r,const int32_t*h,int n,char*out,size_t size) { (void)r;(void)h;(void)n; if(size)out[0]='\0'; }
+void SWRenderer_floweyAheadEnd(Renderer*r,const int32_t*h,int n,bool keep) { (void)r;(void)h;(void)n; artEnded=true; artKept=keep; }
 int main(void) {
     Runner runner; memset(&runner,0,sizeof(runner)); runner.renderer=(Renderer*)(uintptr_t)1; g_runner=&runner;
     g_prefetchCount=40; g_readEntry=40;
@@ -125,5 +132,20 @@ int main(void) {
     assert(reportedSleep<=clockNanos-1000000);
     assert(reportedSleep>=clockNanos-1100000);
     prefetchEnd();
+    /* Flowey's art: with room, pieces run until the next would not end in time. */
+    memset(&g_aheadRun,0,sizeof(g_aheadRun)); memset(g_aheadPerKtexel,0,sizeof(g_aheadPerKtexel));
+    g_prefetchCount=g_prefetchNext=0; g_ahead=true; g_aheadDone=false; g_burst.updates=1;
+    artLeft=100; artNanos=4000000; clockNanos=0;
+    prefetchAhead(25000000);
+    assert(artLeft<100 && artLeft>=94 && clockNanos<=25000000 && g_aheadRun.forced==0);
+    /* A piece that never fits must not hold up the rest for ever: one runs after some updates of waiting. */
+    artLeft=5; artNanos=30000000; unsigned update=1;
+    for(;!g_aheadDone && update<5*(OF_AHEAD_PATIENCE+1)+10;++update) {
+        unsigned leftBefore=artLeft; ++g_burst.updates;
+        prefetchAhead(clockNanos+OF_PREFETCH_MARGIN_NANOS+1000000);
+        assert(leftBefore-artLeft<=1);
+    }
+    assert(artLeft==0 && g_aheadDone && g_aheadRun.forced==5);
+    prefetchAheadEnd(); assert(artEnded && !artKept && !g_ahead);
     puts("bounded prefetch scheduling: passed"); return 0;
 }

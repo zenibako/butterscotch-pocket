@@ -202,6 +202,9 @@ int main(int argc, char **argv) {
         if (strcmp(argv[i], "--no-full-screen") == 0) aspectArg = 0;
         /* --no-prefetch: a battle's textures are read at their first draw, not during its encounter's flash. */
         if (strcmp(argv[i], "--no-prefetch") == 0) ofPlatformSetPrefetch(false);
+        /* --no-flowey-preload: Photoshop Flowey's opening textures are read at their first draw, not during
+         * the fake opening before his room. */
+        if (strcmp(argv[i], "--no-flowey-preload") == 0) ofPlatformSetFloweyPreload(false);
         /* --slow-frame-ms <n>: log frames from n ms of work up as slow, not from OF_PERF_SLOW_FRAME_MS. */
         if (strcmp(argv[i], "--slow-frame-ms") == 0) {
             unsigned ms;

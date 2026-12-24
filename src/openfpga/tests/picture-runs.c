@@ -1,7 +1,8 @@
 /* Pictures copied by their runs of opaque texels (swrOpaqueRuns), and rasters kept from turned draws (swrDrawNewRaster),
  * as Undertale's Photoshop Flowey needs them: big pictures drawn upright, mirrored or not and stretched in height only,
  * over a clear that is still held back and over each other; three background pipes at a time, darkened or not and all
- * a little stretched (swrPipeLayerByRuns); and small parts and a vine turned to angles that come back. Two renderers draw the
+ * a little stretched (swrPipeLayerByRuns); small parts and a vine turned to angles that come back; and vines that have stopped,
+ * drawn in place for many frames, white or in warning tints (one raster for all of a vine's tints). Two renderers draw the
  * same made-up frames into two display buffers in turn, one of them without any of this, and all of the buffer must agree at the
  * end of every frame: its textures may change, or with swrFavorSpeed, which only halves those that may not, it forgets what it
  * kept before every draw. BS_CHECK_CLEAR has the renderers look for drawing they did not mark as well. No game data. */
@@ -117,10 +118,12 @@ static void forget(SWTexture* texture)
 int main(int argc, char** argv)
 {
     int frames = argc > 1 ? atoi(argv[1]) : 2000;
-    enum { MOST = 40, POSES = 12 };
+    enum { MOST = 48, POSES = 12, STOPPED = 8 };
     setenv("BS_CHECK_CLEAR", "1", 1);
     setUp();
-    unsigned upright = 0, mirrored = 0, pipesByRuns = 0, pipesTinted = 0, kept = 0, shown = 0;
+    unsigned upright = 0, mirrored = 0, pipesByRuns = 0, pipesTinted = 0, kept = 0, shown = 0, stoppedTinted = 0;
+    Draw stopped[STOPPED];
+    bool stoppedShown[STOPPED];
     int width = 320, height = 240, zoom = 1;
     uint32_t tints[3] = { 0x999999, 0x999999, 0xffffff }; /* of the background pipes */
     Pose poses[POSES];
@@ -135,7 +138,16 @@ int main(int argc, char** argv)
                                     (below(3) ? 1.0f : 0.5f + fraction()) * (below(3) ? 1.0f : -1.0f),
                                     (below(3) ? 1.0f : 0.5f + fraction()) * (below(3) ? 1.0f : -1.0f),
                                     below(2) ? -1 : below(1000), below(2) ? -1 : below(1000) };
+            for (int i = 0; i < STOPPED; i++) {
+                const TexturePageItem* t = &data[0].tpag.items[VINE];
+                stopped[i] = (Draw) { .item = VINE, .x = (float) (below(width * zoom + 80) - 40), .y = (float) (below(height * zoom + 80) - 40),
+                                      .originX = pivot(below(2) ? -1 : below(1000), t->sourceWidth), .originY = pivot(below(2) ? -1 : below(1000), t->sourceHeight),
+                                      .scaleX = 1.0f, .scaleY = 1.0f, .angle = (float) below(360) + fraction(), .alpha = 1.0f, .color = 0xffffff };
+                stoppedShown[i] = false;
+            }
         }
+        static const uint32_t warnings[3] = { 0xffe0e0, 0xffc0a0, 0xf0b0b0 };
+        bool stoppedNow[STOPPED] = { false };
         if (below(8) == 0) {
             tints[0] = below(2) ? 0x999999 : (uint32_t) below(0x1000000);
             tints[1] = below(4) ? tints[0] : (uint32_t) below(0x1000000);
@@ -148,6 +160,12 @@ int main(int argc, char** argv)
                 draws[count++] = (Draw) { .item = PIPES, .x = (float) (side ? 170 - 25 * i : width * zoom - 210 + 30 * i), .y = (float) (below(30) - 26 + 9 * i),
                                           .scaleX = (below(3) ? 0.98f + 0.04f * fraction() : below(2) ? 1.0f : 0.7f + 0.6f * fraction()) * (side ? -1.0f : 1.0f),
                                           .scaleY = below(3) ? 1.0f : 0.95f + 0.1f * fraction(), .alpha = 1.0f, .color = tints[i] };
+        for (int i = 0; i < STOPPED && below(5) != 0; i++) { /* some of the stopped vines, each in its warning tint of the moment */
+            int which = below(STOPPED);
+            if (below(4) == 0) stopped[which].color = below(4) ? warnings[below(3)] : 0xffffff;
+            stoppedNow[which] = true;
+            draws[count++] = stopped[which];
+        }
         for (int more = 2 + below(MOST - count - 2); more > 0; more--) {
             Draw d = { .alpha = below(12) ? 1.0f : fraction(), .color = below(5) ? 0xffffff : (uint32_t) below(0x1000000) };
             d.item = below(3) == 0 ? PART + below(3) : PICTURES + below(ITEMS - PICTURES);
@@ -186,12 +204,15 @@ int main(int argc, char** argv)
                     upright += d->scaleX == 1.0f;
                     mirrored += d->scaleX == -1.0f;
                 }
+                for (int k = 0; k < STOPPED; k++)
+                    if (d->item == VINE && memcmp(d, &stopped[k], sizeof(*d)) == 0 && stoppedShown[k] && d->color != 0xffffff) stoppedTinted++;
                 if (d->item == PIPES) { pipesByRuns += runs; pipesTinted += runs && d->color != 0xffffff && texture->tinted != NULL && texture->tintedAs == swrConvertPixel(d->color); }
             }
             renderer->vtable->endView(renderer);
             swrOverlayFlush(swr);
             swrTiledOwedSettle(swr);
         }
+        for (int k = 0; k < STOPPED; k++) stoppedShown[k] |= stoppedNow[k];
         for (int item = 0; item < ITEMS; item++) {
             const SWTexture* texture = sides[ONE_BY_ONE].swr->textures[item];
             if (!texture->immutable && (texture->runs != NULL || texture->tinted != NULL)) {
@@ -213,9 +234,10 @@ int main(int argc, char** argv)
         }
     }
     printf("picture-runs: %d frames agree, %u draws; by runs: %u upright, %u of them mirrored, %u background pipes (%u darkened); "
-           "%u new poses of turned ones\n", frames, shown, upright + mirrored, mirrored, pipesByRuns, pipesTinted, kept);
+           "%u new poses of turned ones; %u stopped vines in a warning tint\n", frames, shown, upright + mirrored, mirrored, pipesByRuns, pipesTinted, kept,
+           stoppedTinted);
     unsigned enough = (unsigned) frames / 2;
-    if (upright < enough || mirrored < enough || pipesTinted < enough || kept < enough) {
+    if (upright < enough || mirrored < enough || pipesTinted < enough || kept < enough || stoppedTinted < enough) {
         fprintf(stderr, "FAIL: hardly anything was drawn that way\n");
         return 1;
     }

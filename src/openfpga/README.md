@@ -119,7 +119,8 @@ make solid-fill-fixture      # builds exact RGB555 fill/blending and boundary ch
 make waved-picture-fixture   # checks Hotland's one-pass lava against the draws it stands in for
 make mirrored-layers-fixture # checks stacks of mirrored layers (Deltarune's creation screens) against single draws
 make turned-sprites-fixture  # checks turned sprites (spinning bullets) against the general loop, pixel by pixel
-make picture-runs-fixture    # checks pictures copied by their opaque runs, background pipes and kept rasters against plain draws
+make picture-runs-fixture    # checks pictures copied by their opaque runs, background pipes and kept rasters (stopped vines in warning tints too) against plain draws
+make flowey-stalks-fixture   # checks Flowey's held side-stalk poses drawn from kept copies against texel-by-texel draws
 make specks-fixture          # checks small sprites of one solid colour, drawn the short way, against the usual one
 make glowing-text-fixture    # checks Deltarune's glowing letters in one pass against the nine draws of each
 make bench-scene-fixture     # builds asset-free benchmark room/live-object checks
@@ -595,6 +596,19 @@ unchanged. Unfinished assets load normally when first needed.
 The `Prefetch: common` and `Prefetch: battle` log lines report assets loaded,
 already present, or not reached, along with background-read and loading work.
 `--no-prefetch` (desktop: `BS_PREFETCH=0`) disables it for comparisons. The
+textures of Photoshop Flowey's opening are read the same way during the fake
+opening before his room (`room_f_intro` to `room_f_room`): 38 items in Speed,
+90 in Accuracy, and the TV frame his fight proper starts with. Its log line is `Prefetch: next room`. In Speed,
+what his room's first frames would make from them (the rear pipes'
+backdrop, the stalks' eye pipes, the arm's and TV case's rows, 25
+half-size copies and the stalk poses' own) is made ahead too, each as soon as its items are in, in
+pieces of 4 to 5 ms in spare time: `Prefetch: Flowey's art made ahead`.
+`--no-flowey-preload` (desktop: `BS_FLOWEY_PRELOAD=0`) disables all of that
+alone. In `--bench-flowey-live` the log also has when the pieces were made,
+the updates' spare time, anything not made, and `made` lines: what each slow
+update in his room made for the first time (count/ms). On desktop,
+`BS_POCKET_COSTS="1450,20,675,7"` gives that work the time it takes on the
+Pocket (ns a texel, ms a read, us an item's piece, ms the update's own). The
 benchmark also counts assets still loaded during battle. Scheduling and table
 format are described in `platform/of_platform.c` and
 `platform/game_undertale_prefetch.h`.
@@ -642,9 +656,7 @@ keeps its pace and loses smoothness instead. The game's Draw events still
 run on a skipped frame, because Undertale keeps logic in them; only the
 pixel work is left out, and drawing to surfaces still happens. Time the
 limiter loses by waking late from a sleep counts as debt too. No two frames
-in a row are skipped, except in Undertale's Photoshop Flowey fight once its
-intro is over (`obj_flowey_master.introcon` is -1) and the player has HP,
-where two may be. The debt is capped at one frame, a frame and a half in a
+in a row are skipped. The debt is capped at one frame, a frame and a half in a
 battle, so a long stall (a room load) is not chased with a burst of fast
 frames. The benchmark never skips. On desktop, `BS_SLOW_DRAW_US=<n>` spends
 n microseconds on every drawn frame, so that skipping can be tried there.
@@ -822,7 +834,8 @@ checks that the attack controller is still live and the player has HP at
 that boundary, then halts. This run skips the standalone post-run probes.
 
 The Photoshop Flowey tour uses Undertale v1.08's `room_floweyx` checkpoints
-at `fplot=3` and `fplot=7`. It reports 160 frames of phase 2 vine pressure
+at `fplot=3` and `fplot=7`. As in the game, the first is entered from Flowey's
+fake opening, after 300 updates of `room_f_intro`. It reports 160 frames of phase 2 vine pressure
 (`vines`) and 160 frames of phase 6 eye shots (`eyes`), with room entry and
 attack setup reported separately. Each window ends with the expected battle
 phase, positive HP and its live attack object (`obj_gigavine` or

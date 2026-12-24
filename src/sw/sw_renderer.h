@@ -44,6 +44,16 @@ size_t SWRenderer_layerBatchBytes(Renderer* renderer, uint32_t* used, uint32_t* 
 void SWRenderer_setFloweySpeedAssets(Renderer* renderer);
 void SWRenderer_setFloweySpeedRoom(Renderer* renderer, bool active);
 void SWRenderer_drawFloweyStalkEyePipes(Renderer* renderer);
+// Flowey's first Speed frames' kept art and half-size copies, made ahead in pieces from items
+// already in (`halves`: the items drawn at half size; at most 61). Next picks a piece and gives
+// its size in texels and its sort of work (0 when none can be made now), Run makes it, Left names
+// what is not made, and End drops what is half made, and with `keep` false what was made ahead
+// and never drawn by.
+enum { SWR_FLOWEY_AHEAD_SORTS = 5 };
+unsigned SWRenderer_floweyAheadNext(Renderer* renderer, const int32_t* halves, int count, unsigned* sort);
+void SWRenderer_floweyAheadLeft(Renderer* renderer, const int32_t* halves, int count, char* out, size_t size);
+void SWRenderer_floweyAheadRun(Renderer* renderer, const int32_t* halves, int count);
+void SWRenderer_floweyAheadEnd(Renderer* renderer, const int32_t* halves, int count, bool keep);
 /* Loads a TPAG item ahead of its first draw, into free cache room only; see
  * swrPrefetchItem. Returns its SwrPrefetch result: 0 loaded, 1 already there,
  * 2 not one loaded on its own (or it failed), 3 no free room. */
