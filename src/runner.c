@@ -3736,7 +3736,16 @@ const char* Runner_getProgramDirectory(Runner* runner) {
     return runner->programDirectory;
 }
 
+bool RValue_instanceRefsMade = false;
+
+// Rewrites instance-tagged ids of destroyed instances to noone. This visits
+// every slot of every instance, so a burst of destroys costs instances x
+// slots each: Undertale's enemy dust frees up to ~150 of ~1100 particles a
+// frame, a million slot checks. Only RValue_makeInstanceRef (GMS2's
+// @@This@@/@@Other@@, method_get_self) makes tagged values, so a game that
+// has never made one (Undertale's WAD 16 code never does) has none to clear.
 static void clearDestroyedInstanceReferences(Runner* runner, Instance* destroyedInst) {
+    if (!RValue_instanceRefsMade) return;
     repeat(arrlen(runner->instances), i) {
         Instance* inst = runner->instances[i];
         if (inst == nullptr || !inst->active || inst->destroyed) continue;
