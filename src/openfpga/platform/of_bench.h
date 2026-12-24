@@ -115,6 +115,9 @@ void ofBenchNoteRead(int kind, int after, uint64_t nanos);
 void ofBenchNotePrefetch(unsigned items, unsigned noRoom, unsigned left, unsigned updates, unsigned reads,
                          uint64_t readNanos, uint64_t nanos);
 void ofBenchNoteBattleLoads(unsigned items, uint64_t nanos);
+/* A frame that changed the screen's size: blacking out what could show
+ * meanwhile, the OS's change, drawing the frame and flipping it. */
+void ofBenchNoteModeChange(uint64_t blankNanos, uint64_t setNanos, uint64_t drawNanos, uint64_t flipNanos);
 /* Texture items loaded at a draw, anywhere (the town walk's frame table). */
 void ofBenchNoteItemLoads(unsigned items, uint64_t nanos);
 /* What a call costs on this machine, in nanoseconds, each averaged over a few

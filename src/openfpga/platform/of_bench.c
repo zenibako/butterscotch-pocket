@@ -56,6 +56,12 @@ static struct {
     unsigned bursts, items, noRoom, left, updates, reads, loads;
     uint64_t readNanos, nanos, loadNanos;
 } g_prefetchSections[OF_BENCH_MAX_SECTIONS];
+/* Changes of the screen's size (ofBenchNoteModeChange): the sums of the
+ * parts of the frames that made one, and the longest of those frames. */
+static struct {
+    unsigned count;
+    uint64_t nanos[4], mostNanos;
+} g_modeChanges[OF_BENCH_MAX_SECTIONS];
 #define LIVE_LONG_UPDATE_NANOS 66666667ull
 #define LIVE_LONG_GAP_NANOS 100000000ull
 typedef struct {
@@ -445,6 +451,35 @@ void ofBenchNoteBattleLoads(unsigned items, uint64_t nanos) {
     g_prefetchSections[g_section].loadNanos += nanos;
 }
 
+void ofBenchNoteModeChange(uint64_t blankNanos, uint64_t setNanos, uint64_t drawNanos, uint64_t flipNanos) {
+    if (!g_running || g_section >= OF_BENCH_MAX_SECTIONS) return;
+    uint64_t parts[4];
+    parts[0] = blankNanos;
+    parts[1] = setNanos;
+    parts[2] = drawNanos;
+    parts[3] = flipNanos;
+    uint64_t total = 0;
+    for (int i = 0; i < 4; ++i) {
+        g_modeChanges[g_section].nanos[i] += parts[i];
+        total += parts[i];
+    }
+    ++g_modeChanges[g_section].count;
+    if (total > g_modeChanges[g_section].mostNanos) g_modeChanges[g_section].mostNanos = total;
+}
+
+static void reportModeChanges(void) {
+    ofLogPrint("screen size changes: mean ms to blank, set (OS), draw the first frame, flip; most in all\n");
+    ofLogPrint("phase count  blank    set   draw   flip   most\n");
+    for (int i = 0; i < g_def.sectionCount; ++i) {
+        unsigned count = g_modeChanges[i].count;
+        if (count == 0) continue;
+        unsigned mean[4];
+        for (int k = 0; k < 4; ++k) mean[k] = (unsigned) (g_modeChanges[i].nanos[k] / count / 1000000u);
+        ofLogPrint("%-5s %5u %6u %6u %6u %6u %6u\n", g_def.sections[i].tag, count, mean[0], mean[1], mean[2], mean[3],
+                   (unsigned) (g_modeChanges[i].mostNanos / 1000000u));
+    }
+}
+
 static void reportPrefetch(void) {
     if (ofGame.battlePrefetch == NULL) return;
     ofLogPrint("battle textures: loaded ahead in encounters (bursts, items, skipped for no room, not reached\n"
@@ -630,6 +665,7 @@ static void advanceBenchFrame(Runner *runner, uint64_t now) {
     if (g_def.livePacing) reportLive();
     else reportWork();
     reportPrefetch();
+    reportModeChanges();
     ofLogPrint("--- end of report ---\n"); /* ofLogDump keeps a report from its title to this line */
     ofLogDump();
     ofDiagHalt("benchmark finished");

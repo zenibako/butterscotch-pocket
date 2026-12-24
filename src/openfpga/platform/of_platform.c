@@ -105,7 +105,7 @@ bool ofPlatformTallFrame(void) {
 static bool g_showingFramebuffer = false;
 static bool g_loadingVideo = false; /* the loading screen set the video mode up */
 static bool g_loadingShown = false; /* and has put a frame on screen */
-static void blankDisplayBuffers(void);
+static void blankDisplayBuffers(uint32_t bytes, const void *except);
 static void declareScalerSlots(void);
 static const char *g_inputScript = NULL;
 static bool g_uncapped = false;
@@ -427,7 +427,7 @@ bool platformInit(int32_t reqW, int32_t reqH, const char *title, bool headless, 
     if (g_loadingVideo) return true;
     /* Stay on the text terminal until the first frame is ready, so load-time
      * log lines (and any early failure) are visible on the device. */
-    blankDisplayBuffers();
+    blankDisplayBuffers(0, NULL);
     of_video_init();
     declareScalerSlots();
     of_video_set_color_mode(OF_VIDEO_MODE_RGB555);
@@ -533,15 +533,6 @@ bool platformGetWindowSize(int32_t *outW, int32_t *outH) {
     return true;
 }
 
-/* Blacks out all three display buffers, as big as the largest mode.
- *
- * openfpgaOS (902a8ad) changes the scanout's size and colour mode first and
- * clears its buffers after, and of_video_init switches from the terminal to
- * the app's buffers without clearing them at all. Whatever the shown buffer
- * held is meanwhile read at the new size: an old frame from the last run, or
- * at 640x480 a 320x240 frame read four times too wide, which looks like
- * static. Clearing them beforehand leaves only black to show. Also the
- * renderer's: it draws in place into these buffers. */
 /* The core's scaler slots (its video.json), with slot 5 at 640x576 10:9 for
  * the tall battles (ofGame.tallBattle). of_video_init() puts the runtime's
  * default table back, so this runs after each of_video_init(). A runtime or
@@ -563,30 +554,54 @@ static void declareScalerSlots(void) {
 #endif
 }
 
-static void blankDisplayBuffers(void) {
+/* Blacks out the three display buffers.
+ *
+ * openfpgaOS (902a8ad) changes the scanout's size and colour mode first and
+ * clears its buffers after, and of_video_init switches from the terminal to
+ * the app's buffers without clearing them at all. Whatever the shown buffer
+ * held is meanwhile read at the new size: an old frame from the last run, or
+ * at 640x480 a 320x240 frame read four times too wide, which looks like
+ * static. Clearing them beforehand leaves only black to show. Also the
+ * renderer's: it draws in place into these buffers.
+ *
+ * bytes: how much of each, 0 for the largest mode's; except: a buffer to
+ * leave alone, or NULL. */
+static void blankDisplayBuffers(uint32_t bytes, const void *except) {
 #ifndef OF_PC
     /* Do not assume a tall allocation before registration, or clear past
      * the runtime's reported per-buffer capacity when a mode is refused. */
     of_video_caps_t caps;
     of_video_get_caps(&caps);
-    uint32_t bytes = (uint32_t) OF_HIRES_W * (g_tallSlotDeclared && g_hiresTallAvailable ? OF_HIRES_TALL_H : OF_HIRES_H) * sizeof(uint16_t);
+    if (bytes == 0) bytes = (uint32_t) OF_HIRES_W * (g_tallSlotDeclared && g_hiresTallAvailable ? OF_HIRES_TALL_H : OF_HIRES_H) * sizeof(uint16_t);
     if (bytes > caps.max_frame_bytes) bytes = caps.max_frame_bytes;
     if (bytes == 0) return;
     for (int i = 0; i < 3; i++) {
         uint8_t *buffer = of_video_buffer_addr(i);
-        if (buffer == NULL) continue;
+        if (buffer == NULL || buffer == except) continue;
         memset(buffer, 0, bytes);
         of_cache_clean_range(buffer, bytes);
     }
     swrFramebufferTouched();
+#else
+    (void) bytes;
+    (void) except;
 #endif
 }
+
+/* The change of screen size since the last frame shown, for the benchmark's
+ * report: when it was over (0: none), and how long its two halves took. */
+static uint64_t g_modeChangedAt, g_modeBlankNanos, g_modeSetNanos;
 
 /* Switches the display to match the frame about to be presented. */
 static void matchVideoMode(int width, int height) {
     if (width == g_modeW && height == g_modeH) return;
 
-    blankDisplayBuffers();
+    /* Only what can show before the OS has cleared all three buffers itself:
+     * the shown buffer, or the one waiting to be, as far as the new size reads.
+     * Neither is the one being drawn. */
+    uint64_t start = nowNanos();
+    blankDisplayBuffers((uint32_t) width * (uint32_t) height * sizeof(uint16_t), of_video_surface());
+    uint64_t blanked = nowNanos();
     of_video_mode_t want = { (uint16_t) width, (uint16_t) height, 0, OF_VIDEO_MODE_RGB555, 0 };
     if (of_video_set_mode(&want) < 0) {
         if (height == OF_HIRES_TALL_H) {
@@ -612,6 +627,10 @@ static void matchVideoMode(int width, int height) {
         of_video_mode_t got;
         of_video_get_mode(&got);
         g_modeStride = got.stride;
+        swrFramebufferTouched(); /* the OS cleared them all */
+        g_modeChangedAt = nowNanos();
+        g_modeBlankNanos = blanked - start;
+        g_modeSetNanos = g_modeChangedAt - blanked;
         logInfo("Video: %ux%u, stride %u\n", (unsigned) got.width, (unsigned) got.height, (unsigned) got.stride);
     }
     g_modeW = width;
@@ -1064,6 +1083,10 @@ void platformSwapBuffers(void) {
     if (submitted) of_video_flip();
     uint64_t flipNanos=nowNanos() - flipStart;
     ofBenchAddFlipTime(flipNanos, submitted);
+    if (g_modeChangedAt != 0) {
+        ofBenchNoteModeChange(g_modeBlankNanos, g_modeSetNanos, flipStart - g_modeChangedAt, flipNanos);
+        g_modeChangedAt = 0;
+    }
 #ifndef OF_PC
     ofLogSetConsole(false);
 #endif
@@ -1149,7 +1172,7 @@ bool ofPlatformShowLogAndHalt(void) {
 uint16_t *ofPlatformLoadingSurface(bool *fresh, int *height) {
     if (g_showingFramebuffer) return NULL; /* the game has the screen */
     if (!g_loadingVideo) {
-        blankDisplayBuffers();
+        blankDisplayBuffers(0, NULL);
         of_video_init();
         declareScalerSlots();
         of_video_set_color_mode(OF_VIDEO_MODE_RGB555);
@@ -1714,6 +1737,7 @@ static void prefetchEnd(void) {
     char label[32];
     if (g_prefetchBattle == OF_PREFETCH_WARMUP) snprintf(label, sizeof(label), "common");
     else if (g_prefetchBattle == OF_PREFETCH_ROOM) snprintf(label, sizeof(label), "next room");
+    else if (g_prefetchBattle == OF_PREFETCH_ATTACK) snprintf(label, sizeof(label), "attack");
     else snprintf(label, sizeof(label), "battle %d", g_prefetchBattle);
     logInfo("Prefetch: %s: %u of %u items loaded (%u there, %u no room, %u not reached), %u reads in the background "
             "(%u ms; others waited %u ms for them) and %u at loading, %u ms of loading, %u ms past update times over %u of %u updates\n",
