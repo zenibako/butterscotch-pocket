@@ -597,9 +597,17 @@ already present, or not reached, along with background-read and loading work.
 `--no-prefetch` (desktop: `BS_PREFETCH=0`) disables it for comparisons. The
 textures of Photoshop Flowey's opening are read the same way during the fake
 opening before his room (`room_f_intro` to `room_f_room`): 38 items in Speed,
-90 in Accuracy, and the TV frame his fight proper starts with. Its log line is
-`Prefetch: next room`. `--no-flowey-preload`
-(desktop: `BS_FLOWEY_PRELOAD=0`) disables that alone. The
+90 in Accuracy, and the TV frame his fight proper starts with. Its log line is `Prefetch: next room`. In Speed,
+what his room's first frames would make from them (the rear pipes'
+backdrop, the stalks' eye pipes, the arm's and TV case's rows, and 25
+half-size copies) is made ahead too, each as soon as its items are in, in
+pieces of 4 to 5 ms in spare time: `Prefetch: Flowey's art made ahead`.
+`--no-flowey-preload` (desktop: `BS_FLOWEY_PRELOAD=0`) disables all of that
+alone. In `--bench-flowey-live` the log also has when the pieces were made,
+the updates' spare time, anything not made, and `made` lines: what each slow
+update in his room made for the first time (count/ms). On desktop,
+`BS_POCKET_COSTS="1450,20,675,7"` gives that work the time it takes on the
+Pocket (ns a texel, ms a read, us an item's piece, ms the update's own). The
 benchmark also counts assets still loaded during battle. Scheduling and table
 format are described in `platform/of_platform.c` and
 `platform/game_undertale_prefetch.h`.

@@ -649,6 +649,16 @@ static const int16_t g_floweyOpeningAccuracy[] = {
     5688, 5695, 5703, 5714, 5723, 5732, 5741, 5751, 5759, 5766, 5775, 5782, 5790, 5270, 5279, 5287,
     5295, 5303, 5314, 5332, 5341, 5358, 5366, 5384, 5394, 5835,
 };
+/* Of the Speed items, those drawn at half size from copies made at their first draw (see
+ * SWRenderer_floweyAheadNext), recorded on desktop from --bench-flowey-smooth: these copies, the
+ * rear pipes' backdrop, the stalks' eye pipes and the arm's and TV case's rows are made ahead too,
+ * once the items are in. On the Pocket the first fade's update drew for 190 ms against 51 the
+ * second time, nothing read (BsFlowey2, 2026-12-24); on desktop those first-use copies are all
+ * that update makes that the second time does not. */
+static const int32_t g_floweyOpeningHalves[] = {
+    6112, 6055, 5324, 5242, 5570, 5237, 5249, 5450, 5254, 5468, 5238, 5108, 5223, 5102, 5243, 5374,
+    5427, 5479, 5520, 5568, 5625, 5680, 5732, 5782, 5270,
+};
 /* At the start of his fight proper (233 updates into his room, the TV's next picture), this TV
  * frame was read at its first draw: on the Pocket that update took 176 ms, 33 of them the frame and
  * 114 a sound, mus_repeat_1 (BsFlowey2, 2026-12-24). The frame is read with the opening's items,
@@ -676,6 +686,8 @@ static int floweyOpeningPrefetch(Runner *runner, int32_t *entries, int max, int 
     int count = 0;
     for (size_t i = 0; i < length && count < max; ++i) entries[count++] = list[i];
     if (count < max) entries[count++] = FLOWEY_FIGHT_ITEM;
+    if (swrSmoothMinify)
+        ofPlatformPrefetchFloweyAhead(g_floweyOpeningHalves, (int) (sizeof(g_floweyOpeningHalves) / sizeof(g_floweyOpeningHalves[0])));
     *battle = OF_PREFETCH_ROOM;
     *left = -1;
     return count;

@@ -40,6 +40,9 @@ bool platformPackRead(const char *path, uint32_t offset, uint32_t size, void *de
  * calls ofBgReadSettle first, which waits for it to finish (its result is still
  * given by the next poll). */
 enum { OF_BG_IDLE, OF_BG_BUSY, OF_BG_DONE, OF_BG_FAILED };
+#ifdef OF_PC
+unsigned ofPocketCost(int which); /* BS_POCKET_COSTS (of_platform.c) */
+#endif
 uint32_t ofBgReadMax(void);
 bool ofBgReadStart(const char *path, uint32_t offset, uint32_t size, void *dest);
 int ofBgReadPoll(void);

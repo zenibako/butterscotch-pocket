@@ -9,6 +9,7 @@
 #include "of_bench_scene.h"
 #include "of_perf.h"
 #include "sw_call_notes.h"
+#include "sw_made.h"
 #include "sw_texture_pack.h"
 #include "sw_renderer.h"
 
@@ -16,6 +17,7 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 
 
 static bool g_running = false;
@@ -185,6 +187,7 @@ bool ofBenchStartFloweyTour(bool livePacing) {
     g_openingWindow = g_lastOpeningUpdate = 0;
     g_lastOpeningTexture = ofPerfTextureLoadNanos();
     swrTexturePackGetReadTotals(&g_lastOpeningReads);
+    swrMadeClock = livePacing ? nowNanos : NULL;
     return true;
 }
 
@@ -600,6 +603,7 @@ static void advanceBenchFrame(Runner *runner, uint64_t now) {
 
     g_running = false;
     swrCallNotes = false;
+    swrMadeClock = NULL;
     ofPerfDetailEvery(0);
     /* The title can identify the build or its optimisation flags. */
     const char *note = "";
@@ -675,6 +679,45 @@ static void recordOpening(int update, uint64_t work, bool drawn) {
     }
 }
 
+/* The live Flowey tour: what an update's draws made for the first time (SwrMade: count/ms by sort), for each of his
+ * room's updates that made OF_MADE_NANOS of it, and in the opening windows for each slow one whatever it made. */
+#ifndef OF_MADE_NANOS
+#define OF_MADE_NANOS 5000000u
+#endif
+#define OF_MADE_SLOW_NANOS 45000000u
+#define OF_MADE_FIGHT_LINES 24
+
+static void noteMade(Runner *runner, int update, uint64_t work, bool framed) {
+    static const char *const names[SWR_MADE_SORTS] = { "half", "rows", "backdrop", "eyes", "stalk", "spans", "bounds", "box", "tint", "raster" };
+    static int fightLines, lastUpdate;
+    if (swrMadeClock == NULL || update <= lastUpdate) return;
+    lastUpdate = update;
+    SwrMade made = swrMade;
+    memset(&swrMade, 0, sizeof(swrMade));
+    const char *room = runner->currentRoom != NULL ? runner->currentRoom->name : NULL;
+    if (room == NULL || strcmp(room, g_def.sections[0].roomName) != 0) return;
+    bool opening = false;
+    for (int i = 0; i < ofGame.floweyOpeningCount; ++i)
+        opening |= update >= ofGame.floweyOpening[i].firstUpdate && update < ofGame.floweyOpening[i].endUpdate;
+    uint64_t total = 0;
+    for (int i = 0; i < SWR_MADE_SORTS; ++i) total += made.nanos[i];
+    if (total < OF_MADE_NANOS && !(opening && work >= OF_MADE_SLOW_NANOS)) return;
+    if (!opening && ++fightLines > OF_MADE_FIGHT_LINES) return;
+    char line[160];
+    size_t at = 0;
+    line[0] = '\0';
+    for (int i = 0; i < SWR_MADE_SORTS && at < sizeof(line) - 1; ++i) {
+        if (made.count[i] == 0) continue;
+        int wrote = snprintf(line + at, sizeof(line) - at, " %s %u/%u", names[i], (unsigned) made.count[i],
+                             (unsigned) (made.nanos[i] / 1000000u));
+        if (wrote > 0) at += (size_t) wrote;
+    }
+    unsigned phase[OF_PHASES] = {0}, load[OF_LOAD_KINDS] = {0};
+    if (framed) ofPerfLastFrame(phase, load);
+    logInfo("made %d: work %u step %u draw %u tx %u fx %u:%s\n", update, (unsigned) (work / 1000000u), phase[OF_PHASE_STEP],
+            phase[OF_PHASE_DRAW], load[OF_LOAD_TEXTURE], load[OF_LOAD_SOUND], line[0] != '\0' ? line : " nothing");
+}
+
 void ofBenchPacedFrame(Runner *runner, int scriptUpdate, uint64_t waitStart, uint64_t waitEnd) {
     if (!g_running || !g_def.livePacing) return;
     uint64_t updateStart = g_liveLastPaceEnd;
@@ -683,6 +726,7 @@ void ofBenchPacedFrame(Runner *runner, int scriptUpdate, uint64_t waitStart, uin
     g_liveLastPaceEnd = waitEnd;
     if (updateStart != 0)
         recordOpening(scriptUpdate, waitStart - updateStart, g_liveFramePending && !g_liveSkipped);
+    if (updateStart != 0) noteMade(runner, scriptUpdate, waitStart - updateStart, g_liveFramePending);
     /* An update that changed room never reached the swap (no frame pending), but
      * its time is in the section's like any other, so it counts towards the
      * longest update and the stalls; only swapped ones are drawn or skipped. */
