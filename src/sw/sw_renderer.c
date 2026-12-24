@@ -876,8 +876,10 @@ static void SWRenderer_drawSprite(Renderer* renderer, int32_t tpagIndex, float x
             pivotY *= (float)tpag->targetHeight/ tpag->sourceHeight;
         
         swrOverlayFlush(swr);
+        // Flowey's vines are turned like any other sprite in Speed too: the coarse vine
+        // blocks (floweyVine) looked stair-stepped and were no faster than the raster cache.
         swrDrawSpriteRotated(renderer, dx, dy, dw, dh, texture, sx, sy, sw, sh, color, alpha, angleDeg, pivotX, pivotY,
-                             floweySpeed && tpagIndex == swr->floweyVineItem);
+                             false);
     }
     else
     {
