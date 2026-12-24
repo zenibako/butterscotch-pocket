@@ -513,17 +513,24 @@ bool platformGetWindowSize(int32_t *outW, int32_t *outH) {
     swrSmoothMinify = lowres;
     swrMirrorFaintAlpha = g_faintOverride >= 0 ? g_faintOverride : g_smoothLowres ? OF_SPEED_FAINT_ALPHA : 0;
     swrFavorSpeed = g_smoothLowres;
+    bool floweyRoom = false;
+#ifdef GAME_UNDERTALE
+    if (g_runner != NULL) {
+        const Room *room = g_runner->currentRoom;
+        floweyRoom = room != NULL && room->name != NULL && strcmp(room->name, "room_floweyx") == 0;
+    }
+#endif
 #ifdef USE_FLOAT_REALS
-    gmlFastTrig = g_smoothLowres;
+    /* Flowey's fight keeps exact sin and cos in Speed: on rt-os20 they cost it
+     * 0.2 ms a frame and the fast ones change no pixel there, so the two
+     * settings need not differ. Elsewhere fast trig saves ~0.5 ms (Hotland). */
+    gmlFastTrig = g_smoothLowres && !floweyRoom;
 #endif
     if (g_runner != NULL && g_runner->renderer != NULL && ofGame.battleUiActive != NULL)
         SWRenderer_setContrastEnabled(g_runner->renderer, lowres && battle);
 #ifdef GAME_UNDERTALE
-    if (g_runner != NULL && g_runner->renderer != NULL) {
-        const Room *room = g_runner->currentRoom;
-        SWRenderer_setFloweySpeedRoom(g_runner->renderer, lowres && room != NULL && room->name != NULL &&
-                                                         strcmp(room->name, "room_floweyx") == 0);
-    }
+    if (g_runner != NULL && g_runner->renderer != NULL)
+        SWRenderer_setFloweySpeedRoom(g_runner->renderer, lowres && floweyRoom);
 #endif
     *outW = hires ? OF_HIRES_W : OF_SCREEN_W;
     /* 10:9 full screen: 320x288, except in a room too short for it, which is
