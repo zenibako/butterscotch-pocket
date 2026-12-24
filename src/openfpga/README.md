@@ -820,7 +820,8 @@ checks that the attack controller is still live and the player has HP at
 that boundary, then halts. This run skips the standalone post-run probes.
 
 The Photoshop Flowey tour uses Undertale v1.08's `room_floweyx` checkpoints
-at `fplot=3` and `fplot=7`. It reports 160 frames of phase 2 vine pressure
+at `fplot=3` and `fplot=7`. As in the game, the first is entered from Flowey's
+fake opening, after 300 updates of `room_f_intro`. It reports 160 frames of phase 2 vine pressure
 (`vines`) and 160 frames of phase 6 eye shots (`eyes`), with room entry and
 attack setup reported separately. Each window ends with the expected battle
 phase, positive HP and its live attack object (`obj_gigavine` or
