@@ -130,7 +130,7 @@ class GitHub:
 ACTIONS_BOT = frozenset({"github-actions", "github-actions[bot]"})
 TITLES = {"merge": "Would auto-merge", "owner": "Needs you", "wait": "Waiting for bot review"}
 AUTO_MERGE = """query($id: ID!) { node(id: $id) { ... on PullRequest {
-  autoMergeRequest { enabledBy { login } } } } }"""
+  autoMergeRequest { enabledAt enabledBy { login } } } } }"""
 ENABLE = """mutation($id: ID!) { enablePullRequestAutoMerge(input: {pullRequestId: $id}) {
   clientMutationId } }"""
 DISABLE = """mutation($id: ID!) { disablePullRequestAutoMerge(input: {pullRequestId: $id}) {
@@ -154,6 +154,26 @@ def apply(gh, pr, verdict):
     return None
 
 
+def reset(gh, pr, pushed_sha, pushed_at):
+    """After a push, turn off auto-merge that was turned on before it.
+
+    GitHub keeps auto-merge on when someone with write access pushes, so a
+    one-click merge of the commit someone saw would also land a later commit
+    nobody has looked at. This matches the GitLab flow, where a push cancels
+    the approval. Auto-merge turned on after the push (by the owner, or by
+    the decider for the new head) is left alone, so a late reset can't undo
+    a newer decision, and a reset for an older push leaves it to the newer
+    push's own reset.
+    """
+    if pr["head"]["sha"] != pushed_sha:
+        return None
+    state = gh.graphql(AUTO_MERGE, id=pr["node_id"])["node"]["autoMergeRequest"]
+    if state is None or state["enabledAt"] > pushed_at:
+        return None
+    gh.graphql(DISABLE, id=pr["node_id"])
+    return f"auto-merge turned off after a push (it was on by {state['enabledBy']['login']})"
+
+
 def main():
     repo, number = os.environ["GITHUB_REPOSITORY"], int(os.environ["PR_NUMBER"])
     mode = os.environ.get("MERGE_DECISION_MODE", "shadow").strip() or "shadow"
@@ -161,6 +181,10 @@ def main():
     pr = gh.call("GET", f"/repos/{repo}/pulls/{number}")
     if pr["state"] != "open":
         print(f"#{number} is {pr['state']}; nothing to decide")
+        return 0
+    if "--reset-auto-merge" in sys.argv[1:]:
+        result = reset(gh, pr, os.environ["PUSHED_SHA"], os.environ["PUSHED_AT"])
+        print(f"#{number}: {result or 'nothing to turn off'}")
         return 0
     verdict, reasons = decide(pr, gh.pages(f"/pulls/{number}/files"),
                               gh.pages(f"/issues/{number}/comments"),

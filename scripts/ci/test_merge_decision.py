@@ -88,15 +88,17 @@ class Decide(unittest.TestCase):
 
 class Apply(unittest.TestCase):
     class FakeGitHub:
-        def __init__(self, enabled_by):
-            self.state = None if enabled_by is None else {"enabledBy": {"login": enabled_by}}
+        def __init__(self, enabled_by, enabled_at="2026-12-23T10:00:00Z"):
+            self.state = None if enabled_by is None else {
+                "enabledBy": {"login": enabled_by}, "enabledAt": enabled_at}
             self.calls = []
 
         def graphql(self, query, **_):
             self.calls.append(query.split("(")[0].split()[-1])
             return {"node": {"autoMergeRequest": self.state}}
 
-    PR = {"node_id": "PR_1"}
+    PR = {"node_id": "PR_1", "head": {"sha": HEAD}}
+    PUSHED_AT = "2026-12-23T11:00:00Z"
 
     def apply_with(self, verdict, enabled_by):
         gh = self.FakeGitHub(enabled_by)
@@ -110,6 +112,28 @@ class Apply(unittest.TestCase):
             for login in sorted(md.ACTIONS_BOT):
                 with self.subTest(verdict=verdict, login=login):
                     self.assertEqual(self.apply_with(verdict, login)[0], "auto-merge turned off")
+
+    def test_reset_turns_off_anyones_earlier_auto_merge(self):
+        for login in ("zenibako", "github-actions"):
+            with self.subTest(login=login):
+                gh = self.FakeGitHub(login)
+                self.assertIn(login, md.reset(gh, self.PR, HEAD, self.PUSHED_AT))
+                self.assertEqual(gh.calls, ["query", "mutation"])
+
+    def test_reset_keeps_auto_merge_turned_on_after_the_push(self):
+        gh = self.FakeGitHub("zenibako", enabled_at="2026-12-23T12:00:00Z")
+        self.assertIsNone(md.reset(gh, self.PR, HEAD, self.PUSHED_AT))
+        self.assertEqual(gh.calls, ["query"])
+
+    def test_reset_for_an_older_push_does_nothing(self):
+        gh = self.FakeGitHub("zenibako")
+        self.assertIsNone(md.reset(gh, self.PR, "d" * 40, self.PUSHED_AT))
+        self.assertEqual(gh.calls, [])
+
+    def test_reset_without_auto_merge_does_nothing(self):
+        gh = self.FakeGitHub(None)
+        self.assertIsNone(md.reset(gh, self.PR, HEAD, self.PUSHED_AT))
+        self.assertEqual(gh.calls, ["query"])
 
     def test_leaves_the_owners_auto_merge_alone(self):
         for verdict in ("owner", "wait"):
