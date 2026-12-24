@@ -49,7 +49,7 @@ void SWRenderer_drawFloweyStalkEyePipes(Renderer* renderer);
 // its size in texels and its sort of work (0 when none can be made now), Run makes it, Left names
 // what is not made, and End drops what is half made, and with `keep` false what was made ahead
 // and never drawn by.
-enum { SWR_FLOWEY_AHEAD_SORTS = 4 };
+enum { SWR_FLOWEY_AHEAD_SORTS = 5 };
 unsigned SWRenderer_floweyAheadNext(Renderer* renderer, const int32_t* halves, int count, unsigned* sort);
 void SWRenderer_floweyAheadLeft(Renderer* renderer, const int32_t* halves, int count, char* out, size_t size);
 void SWRenderer_floweyAheadRun(Renderer* renderer, const int32_t* halves, int count);

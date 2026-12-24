@@ -221,6 +221,7 @@ typedef struct
     uint16_t floweyAheadPiece;      // the piece SWRenderer_floweyAheadNext chose
     uint8_t floweyAheadKept;        // what of the kept art was made ahead (SWR_AHEAD_* bits)
     uint64_t floweyAheadHalves;     // the half-size copies made ahead, by their place in the list
+    uint16_t floweyAheadStalks, floweyAheadStalksTried; // the stalk poses' copies made ahead, and tried in vain, by pose
     uint64_t floweyAheadTried;      // the pieces tried that could not be made (bits as floweyAheadHalves; 61-63 the rest)
     uintpixel_t* mainFb;
     uint16_t mainWidth;

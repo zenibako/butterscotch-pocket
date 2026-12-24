@@ -8052,6 +8052,27 @@ static SWTexture* swrCopyFloweyStalk(const SWTexture* half, int sx, int sy, int 
 }
 #endif
 
+// Ahead of its first draw (SWRenderer_floweyAheadRun): the copy swrDrawFloweyStalkHalf would keep of a held pose, from
+// its half-size copy, where its checks on the texture would let it make one. NULL where they would not, there is no
+// half-size copy yet, or memory is short.
+SWTexture* swrMakeFloweyStalkCopy(SWTexture* texture, int sx, int sy, int sw, int sh)
+{
+#ifdef SW_HAS_PREMUL_BLEND
+    if (!texture->immutable || texture->halfBuffer == NULL || sx < 0 || sx > 1 || sy < 0 || sy > 1 ||
+        sw < 2 || (sw & 1) || sh < 2 || texture->width < sx + sw || texture->width > sx + sw + 1 ||
+        texture->height < sy + sh || texture->height > sy + sh + 1 ||
+        texture->halfPhaseX != sx || texture->halfPhaseY != sy) return NULL;
+    SWTexture half = *texture;
+    half.buffer = texture->halfBuffer;
+    half.width = (texture->width + sx + 1) / 2;
+    half.height = (texture->height + sy + 1) / 2;
+    return swrCopyFloweyStalk(&half, sx, sy, sw / 2, sh / 2);
+#else
+    (void) texture; (void) sx; (void) sy; (void) sw; (void) sh;
+    return NULL;
+#endif
+}
+
 bool swrDrawFloweyStalkHalf(Renderer* renderer, SWTexture* texture, float dx, float dy,
                            int sx, int sy, int sw, int sh, bool mirrored, uint32_t color, unsigned pose,
                            SWTexture** copy)
@@ -8080,7 +8101,11 @@ bool swrDrawFloweyStalkHalf(Renderer* renderer, SWTexture* texture, float dx, fl
     (void) pose;
 #endif
     if (copy != NULL) {
-        if (*copy == NULL) *copy = swrCopyFloweyStalk(&half, sx, sy, sw / 2, sh / 2);
+        if (*copy == NULL) {
+            SwrMadeMark made = swrMadeBegin();
+            *copy = swrCopyFloweyStalk(&half, sx, sy, sw / 2, sh / 2);
+            swrMadeEnd(made, SWR_MADE_STALK);
+        }
         if (*copy != NULL)
             return swrDrawFloweyStalkPixels(renderer, *copy, dx, dy, 0, 0, sw / 2, sh / 2, mirrored, color);
     }

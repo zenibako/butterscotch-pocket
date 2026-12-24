@@ -4951,8 +4951,8 @@ void SWRenderer_drawFloweyStalkEyePipes(Renderer* renderer)
 }
 
 /* Flowey's first Speed frames make the kept art and the half-size copies they draw by: the
- * backdrop of rear pipes and vines (swrDrawFloweyPipeBackdrop), the stalks' eye pipes, the
- * arm's and TV case's rows (swrDrawFloweyArt), and a half-size copy of each item drawn at half
+ * backdrop of rear pipes and vines (swrDrawFloweyPipeBackdrop), the stalks' eye pipes and held
+ * poses' copies (swrDrawFloweySideStalk), the arm's and TV case's rows (swrDrawFloweyArt), and a half-size copy of each item drawn at half
  * size. On the Pocket the first fade's update drew for 190 ms against 51 the second time
  * (BsFlowey2, 2026-12-24), with nothing read. These make them ahead, in his fake opening's
  * spare time (see floweyOpeningPrefetch), one piece a call, from items already loaded:
@@ -4966,6 +4966,7 @@ void SWRenderer_drawFloweyStalkEyePipes(Renderer* renderer)
 enum {
     SWR_AHEAD_BACKDROP = 1, SWR_AHEAD_EYE_PIPES = 2, SWR_AHEAD_ARM = 4, SWR_AHEAD_CASE = 8,
     SWR_AHEAD_HALF = 0x100, SWR_AHEAD_ART = 0x200, SWR_AHEAD_EYE_STEP = 0x300, SWR_AHEAD_BACKDROP_STEP = 0x400,
+    SWR_AHEAD_STALK = 0x500, // the stalk poses' copies (floweyStalkCopies)
     SWR_AHEAD_PIECE_TEXELS = 3072,
     // A turned stamp counts as this many texels, and this many are a piece.
     SWR_AHEAD_STAMP_TEXELS = 736, SWR_AHEAD_STAMPS = 4,
@@ -5000,6 +5001,23 @@ static int32_t swrAheadArtItem(const SWRenderer* swr, int kind)
     const TexturePageItem* tpag = &swr->base.dataWin->tpag.items[item];
     int w = kind == SWR_FLOWEY_ART_ARM ? 171 : 155, h = kind == SWR_FLOWEY_ART_ARM ? 275 : 167;
     return tpag->sourceWidth == w && tpag->sourceHeight == h && tpag->targetWidth == w && tpag->targetHeight == h ? item : -1;
+}
+
+// The item a stalk pose is held as (swrDrawFloweySideStalk), or -1.
+static int32_t swrAheadStalkItem(const SWRenderer* swr, unsigned pose)
+{
+    if (swr->floweyStalkSprite < 0) return -1;
+    const Sprite* sprite = &swr->base.dataWin->sprt.sprites[swr->floweyStalkSprite];
+    unsigned frame = pose * SWR_FLOWEY_STALK_HOLD;
+    return frame < sprite->textureCount ? sprite->tpagIndices[frame] : -1;
+}
+
+// Whether the copy of a stalk pose is one its draw would make and keep: copies on, no baked pose.
+static bool swrAheadStalkWanted(SWRenderer* swr, unsigned pose, const TexturePageItem* tpag)
+{
+    return swrFloweyStalkCopiesOn() && swr->floweyStalkCopies[pose] == NULL && swr->floweyStalkPoses[pose] == NULL &&
+           !(swr->floweyAheadStalksTried >> pose & 1) &&
+           !swrTexturePackHasFloweyStalk(pose, tpag->sourceWidth / 2, tpag->sourceHeight / 2);
 }
 
 // Whether every item the backdrop is made from is in.
@@ -5040,7 +5058,7 @@ static bool swrAheadEyesWanted(const SWRenderer* swr)
 }
 
 // Picks the next piece, the art most of the first fade waits for first: the backdrop, the half-size copies in order of
-// first use, the arm's and TV case's rows, the stalks' eye pipes; each as soon as what it is made from is in. Its size
+// first use, the arm's and TV case's rows, the stalks' eye pipes, their poses' copies; each as soon as what it is made from is in. Its size
 // in texels (a guide to its cost), and in *sort, which sort of work it is (SWR_FLOWEY_AHEAD_SORTS of them, as just listed). 0 when there is
 // nothing left that can be done now.
 unsigned SWRenderer_floweyAheadNext(Renderer* renderer, const int32_t* halves, int count, unsigned* sort)
@@ -5085,6 +5103,17 @@ unsigned SWRenderer_floweyAheadNext(Renderer* renderer, const int32_t* halves, i
         swr->floweyAheadPiece = SWR_AHEAD_EYE_STEP;
         *sort = 3;
         return swr->floweyAheadEyeStep == 0 ? SWR_AHEAD_STAMPS * SWR_AHEAD_STAMP_TEXELS : SWR_AHEAD_PIECE_TEXELS;
+    }
+    for (unsigned pose = 0; pose < SWR_FLOWEY_STALK_POSES; ++pose) {
+        int32_t item = swrAheadStalkItem(swr, pose);
+        if (item < 0) continue;
+        const TexturePageItem* tpag = &renderer->dataWin->tpag.items[item];
+        SWTexture* texture = swrAheadTexture(swr, item);
+        if (!swrAheadStalkWanted(swr, pose, tpag) || texture == NULL || texture->halfBuffer == NULL) continue;
+        swr->floweyAheadPiece = (uint16_t) (SWR_AHEAD_STALK + pose);
+        *sort = 4;
+        // Whole: rows copied as they are, for an eighth or less of what working a texel out costs.
+        return ((unsigned) tpag->sourceWidth / 2) * ((unsigned) tpag->sourceHeight / 2) / 8;
     }
     return 0;
 }
@@ -5184,6 +5213,19 @@ void SWRenderer_floweyAheadRun(Renderer* renderer, const int32_t* halves, int co
         swrAheadRunBackdrop(swr);
     } else if (piece == SWR_AHEAD_EYE_STEP) {
         swrAheadRunEyes(swr);
+    } else if (piece >= SWR_AHEAD_STALK && piece < SWR_AHEAD_STALK + SWR_FLOWEY_STALK_POSES) {
+        // As swrDrawFloweySideStalk and swrDrawFloweyStalkHalf, at the pose's first draw.
+        unsigned pose = piece - SWR_AHEAD_STALK;
+        int32_t item = swrAheadStalkItem(swr, pose);
+        SWTexture* texture = swrAheadTexture(swr, item);
+        if (texture == NULL) return;
+        const TexturePageItem* tpag = &renderer->dataWin->tpag.items[item];
+        if (!swrAheadStalkWanted(swr, pose, tpag)) return;
+        swr->floweyStalkCopies[pose] = swrMakeFloweyStalkCopy(texture, tpag->sourceX - texture->originX,
+                                                               tpag->sourceY - texture->originY,
+                                                               tpag->sourceWidth, tpag->sourceHeight);
+        if (swr->floweyStalkCopies[pose] != NULL) swr->floweyAheadStalks |= (uint16_t) (1u << pose);
+        else swr->floweyAheadStalksTried |= (uint16_t) (1u << pose);
     } else if (piece >= SWR_AHEAD_HALF && piece < SWR_AHEAD_HALF + 61) {
         int at = (int) (piece - SWR_AHEAD_HALF);
         SWTexture* texture = at < count ? swrAheadItem(swr, halves[at]) : NULL;
@@ -5257,6 +5299,13 @@ void SWRenderer_floweyAheadLeft(Renderer* renderer, const int32_t* halves, int c
         if (item >= 0 && (texture == NULL || texture->floweyArtRows == NULL)) SWR_LEFT("%s, ", art == SWR_FLOWEY_ART_ARM ? "arm" : "TV case");
     }
     if (swr->floweyStalkEyePipes == NULL && swr->floweyPipeSegmentItem >= 0) SWR_LEFT("eye pipes, ");
+    left = 0;
+    for (unsigned pose = 0; pose < SWR_FLOWEY_STALK_POSES; ++pose) {
+        int32_t item = swrAheadStalkItem(swr, pose);
+        left += item >= 0 && ((swr->floweyAheadStalksTried >> pose & 1) ||
+                              swrAheadStalkWanted(swr, pose, &renderer->dataWin->tpag.items[item]));
+    }
+    if (left != 0) SWR_LEFT("%d stalk poses, ", left);
     #undef SWR_LEFT
     if (at >= 2 && out[at - 2] == ',') out[at - 2] = '\0';
     if (at == 0) snprintf(out, size, "nothing");
@@ -5289,6 +5338,11 @@ void SWRenderer_floweyAheadEnd(Renderer* renderer, const int32_t* halves, int co
             swrFreeTexture(swr->floweyStalkEyePipes);
             swr->floweyStalkEyePipes = NULL;
         }
+        for (unsigned pose = 0; pose < SWR_FLOWEY_STALK_POSES; ++pose) {
+            if (!(swr->floweyAheadStalks >> pose & 1)) continue;
+            swrFreeTexture(swr->floweyStalkCopies[pose]);
+            swr->floweyStalkCopies[pose] = NULL;
+        }
         for (int art = SWR_FLOWEY_ART_ARM; art <= SWR_FLOWEY_ART_CASE; ++art) {
             if (!(swr->floweyAheadKept & (art == SWR_FLOWEY_ART_ARM ? SWR_AHEAD_ARM : SWR_AHEAD_CASE))) continue;
             int32_t item = swrAheadArtItem(swr, art);
@@ -5304,6 +5358,7 @@ void SWRenderer_floweyAheadEnd(Renderer* renderer, const int32_t* halves, int co
     swr->floweyAheadKept = 0;
     swr->floweyAheadHalves = 0;
     swr->floweyAheadTried = 0;
+    swr->floweyAheadStalks = swr->floweyAheadStalksTried = 0;
 }
 
 bool SWRenderer_isSkippingScreen(const Renderer* renderer)

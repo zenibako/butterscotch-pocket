@@ -1671,7 +1671,7 @@ static void prefetchAheadEnd(void) {
         logInfo("  ahead: items in at update %u, pieces from %u to %u of %u, %u without room; spare %u ms mean, %u least\n",
                 g_aheadRun.itemsIn, g_aheadRun.first, g_aheadRun.last, g_burst.updates, g_aheadRun.forced,
                 (unsigned) (g_aheadRun.spareNanos / updates / 1000000u), (unsigned) (g_aheadRun.spareLeast / 1000000u));
-        static const char *const names[SWR_FLOWEY_AHEAD_SORTS] = { "backdrop", "copies", "rows", "eye pipes" };
+        static const char *const names[SWR_FLOWEY_AHEAD_SORTS] = { "backdrop", "copies", "rows", "eye pipes", "stalks" };
         for (int i = 0; i < SWR_FLOWEY_AHEAD_SORTS; ++i)
             logInfo("  ahead: %s %u pieces %u ms\n", names[i], g_aheadRun.pieces[i], (unsigned) (g_aheadRun.nanos[i] / 1000000u));
         logInfo("  ahead: not made: %s\n", left);

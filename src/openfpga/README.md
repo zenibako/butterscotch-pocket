@@ -599,8 +599,8 @@ textures of Photoshop Flowey's opening are read the same way during the fake
 opening before his room (`room_f_intro` to `room_f_room`): 38 items in Speed,
 90 in Accuracy, and the TV frame his fight proper starts with. Its log line is `Prefetch: next room`. In Speed,
 what his room's first frames would make from them (the rear pipes'
-backdrop, the stalks' eye pipes, the arm's and TV case's rows, and 25
-half-size copies) is made ahead too, each as soon as its items are in, in
+backdrop, the stalks' eye pipes, the arm's and TV case's rows, 25
+half-size copies and the stalk poses' own) is made ahead too, each as soon as its items are in, in
 pieces of 4 to 5 ms in spare time: `Prefetch: Flowey's art made ahead`.
 `--no-flowey-preload` (desktop: `BS_FLOWEY_PRELOAD=0`) disables all of that
 alone. In `--bench-flowey-live` the log also has when the pieces were made,
