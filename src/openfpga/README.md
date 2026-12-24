@@ -597,7 +597,8 @@ already present, or not reached, along with background-read and loading work.
 `--no-prefetch` (desktop: `BS_PREFETCH=0`) disables it for comparisons. The
 textures of Photoshop Flowey's opening are read the same way during the fake
 opening before his room (`room_f_intro` to `room_f_room`): 38 items in Speed,
-90 in Accuracy. Its log line is `Prefetch: next room`. `--no-flowey-preload`
+90 in Accuracy, and the TV frame his fight proper starts with. Its log line is
+`Prefetch: next room`. `--no-flowey-preload`
 (desktop: `BS_FLOWEY_PRELOAD=0`) disables that alone. The
 benchmark also counts assets still loaded during battle. Scheduling and table
 format are described in `platform/of_platform.c` and

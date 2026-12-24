@@ -649,7 +649,15 @@ static const int16_t g_floweyOpeningAccuracy[] = {
     5688, 5695, 5703, 5714, 5723, 5732, 5741, 5751, 5759, 5766, 5775, 5782, 5790, 5270, 5279, 5287,
     5295, 5303, 5314, 5332, 5341, 5358, 5366, 5384, 5394, 5835,
 };
-static const int16_t g_floweyOpeningCheck[][4] = { { 6055, 14, 354, 269 }, { 5324, 14, 360, 181 }, { 5835, 17, 80, 72 } };
+/* At the start of his fight proper (233 updates into his room, the TV's next picture), this TV
+ * frame was read at its first draw: on the Pocket that update took 176 ms, 33 of them the frame and
+ * 114 a sound, mus_repeat_1 (BsFlowey2, 2026-12-24). The frame is read with the opening's items,
+ * after them, in either mode. The sound is not: it is music (not embedded in data.win), which a
+ * prefetch does not read (preloadTrack), though at 80 KB a first play reads it whole. */
+#define FLOWEY_FIGHT_ITEM 5677
+static const int16_t g_floweyOpeningCheck[][4] = {
+    { 6055, 14, 354, 269 }, { 5324, 14, 360, 181 }, { 5835, 17, 80, 72 }, { FLOWEY_FIGHT_ITEM, 17, 90, 105 },
+};
 
 static int floweyOpeningPrefetch(Runner *runner, int32_t *entries, int max, int *battle, int *left) {
     const char *room = runner->currentRoom != NULL ? runner->currentRoom->name : NULL;
@@ -667,6 +675,7 @@ static int floweyOpeningPrefetch(Runner *runner, int32_t *entries, int max, int 
                                     : sizeof(g_floweyOpeningAccuracy) / sizeof(g_floweyOpeningAccuracy[0]);
     int count = 0;
     for (size_t i = 0; i < length && count < max; ++i) entries[count++] = list[i];
+    if (count < max) entries[count++] = FLOWEY_FIGHT_ITEM;
     *battle = OF_PREFETCH_ROOM;
     *left = -1;
     return count;
