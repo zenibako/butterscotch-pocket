@@ -1317,6 +1317,20 @@ void ofPlatformSetPrefetch(bool on) {
     g_prefetchOn = on;
 }
 
+static int g_floweyPreloadOn = -1; /* -1: not decided yet */
+
+void ofPlatformSetFloweyPreload(bool on) {
+    g_floweyPreloadOn = on;
+}
+
+bool ofPlatformFloweyPreload(void) {
+    if (g_floweyPreloadOn < 0) {
+        const char *env = getenv("BS_FLOWEY_PRELOAD");
+        g_floweyPreloadOn = env == NULL || strcmp(env, "0") != 0;
+    }
+    return g_floweyPreloadOn != 0;
+}
+
 /* Loaded strictly in an update's spare time, and not at all without a frame limit:
  * what is loaded ahead of nothing in particular (see OF_PREFETCH_WARMUP). */
 static bool prefetchSpareOnly(int battle) {

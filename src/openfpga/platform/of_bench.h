@@ -58,6 +58,10 @@ void ofPlatformSetSmoothLowres(bool enabled);
  * the game's own choice per battle (ofGame.speedHalfBattle). --speed-full-battles / --speed-half-battles. */
 void ofPlatformSetSpeedFullBattles(bool full);
 void ofPlatformSetPrefetch(bool on);
+/* Undertale: Photoshop Flowey's opening textures read during the fake opening before his room (see
+ * floweyOpeningPrefetch). On unless --no-flowey-preload, or BS_FLOWEY_PRELOAD=0 on desktop. */
+void ofPlatformSetFloweyPreload(bool on);
+bool ofPlatformFloweyPreload(void);
 /* Full screen (prototype): 320-wide frames are drawn at 320x288, the Pocket's 10:9 screen shape, with the
  * room view grown 24 px up and 24 px down, evenly about its centre, to fill it (the runner's widescreen hack).
  * Rooms too short for the grown view are drawn at 320x240, as at 4:3; in the others a fade or flash over the 4:3
