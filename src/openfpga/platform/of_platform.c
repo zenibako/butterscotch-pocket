@@ -2078,6 +2078,16 @@ static void showLogQrScreen(void) {
         int qrTop = ofFontLineHeight(labelScale) + 4 * labelScale;
         static of_qr_t qr;
         static size_t starts[OF_QR_MAX_PAGES + 1];
+        /* Paging takes a few seconds on the Pocket: say so over a white
+         * screen first, instead of showing the new mode's stale buffer. */
+        {
+            uint16_t *fb = (uint16_t *) (void *) of_video_surface();
+            g_nextFb = fb;
+            swrFramebufferTouched();
+            for (int i = 0; i < width * height; i++) fb[i] = 0x7FFF;
+            ofPerfDrawMode(fb, width, height, "Making the QR codes...");
+            of_video_flip();
+        }
         /* A copy: a line logged from here on can move the log's history. */
         size_t logLen = 0;
         bool keepEnd = false;
@@ -2091,6 +2101,7 @@ static void showLogQrScreen(void) {
             pages = logQrPages(copy + OF_LOG_QR_NOTE_ROOM, logLen, keepEnd, width, height - qrTop, &text, starts);
         }
         logInfo("QR code: %d page%s\n", pages, pages == 1 ? "" : "s");
+        menuIdle(); /* a Memory request made while paging */
         int page = 0, made = -1;
 #ifdef OF_PC
         const char *wantPage = getenv("BS_QR_PAGE");
