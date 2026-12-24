@@ -2,7 +2,7 @@
  * each quarter of an area, flipped so that the four meet in the middle, many times over at low opacity, with
  * translucent fills of the whole area in between. Two renderers draw the same made-up frames into two display buffers
  * in turn, one of them with every draw made on its own (swrMirrorMerge off), and all of the buffer must agree at the
- * end of every frame. With swrFavorSpeed the stack is that picture's every second pixel each way, repeated.
+ * end of every frame, whether or not speed is favoured (swrFavorSpeed).
  * BS_CHECK_CLEAR has the renderers look for drawing they did not mark as well. No game data. */
 #include "sw_renderer_private.h"
 #include <math.h>
@@ -118,8 +118,7 @@ static void drawLayers(Renderer* renderer, const Layer* layers, int count, Area 
         if (l->item < 0)
             renderer->vtable->drawRectangle(renderer, area.x - area.w - l->beyond, area.y - area.h - l->beyond, area.x + area.w + l->beyond,
                                             area.y + area.h - 1 + l->beyond, l->color, l->alpha, false);
-        /* What a renderer that merges layers leaves out, the other one doesn't get. */
-        else if (swrMirrorMerge || swrIntAlpha(l->alpha) >= swrMirrorFaintAlpha)
+        else
             for (int q = 0; q < l->quarters; q++)
                 renderer->vtable->drawSprite(renderer, l->item, area.x, area.y, 0, 0, q == 1 || q == 2 ? -l->scaleX : l->scaleX,
                                              q >= 2 ? -l->scaleY : l->scaleY, 0, l->color, l->alpha);
@@ -144,8 +143,8 @@ int main(void)
 {
     setenv("BS_CHECK_CLEAR", "1", 1);
     setUp();
-    unsigned known = 0, whole = 0, read = 0, coarse = 0, coarseRead = 0, layersMerged = 0;
-    int width = 320, height = 240, usualFaintAlpha = swrMirrorFaintAlpha;
+    unsigned known = 0, whole = 0, read = 0, favored = 0, favoredRead = 0, layersMerged = 0;
+    int width = 320, height = 240;
     for (int frame = 0; frame < FRAMES; frame++) {
         if (frame % 20 == 0) {
             newPage();
@@ -168,9 +167,6 @@ int main(void)
             area.y = area.h + (float) (wide ? 0 : below(height + 1 - 2 * (int) area.h));
             if (!wide && !high && below(4) == 0) { area.x += (float) (below(40) - 20); area.y += (float) (below(40) - 20); }
         }
-        /* A layer too faint to show is left out, but only if it could have been merged otherwise. */
-        bool leavesOut = asInGame && width <= 640 && width % 2 == 0 && height % 2 == 0 && below(3) == 0;
-        swrMirrorFaintAlpha = leavesOut ? usualFaintAlpha : 0;
         Layer layers[MAX_LAYERS];
         int count = below(20) == 0 ? 0 : 1 + below(below(6) == 0 ? MAX_LAYERS : 7);
         for (int i = 0; i < count; i++) {
@@ -178,23 +174,22 @@ int main(void)
             l->item = i > 0 && below(6) == 0 ? -1 : asInGame && below(3) ? 0 : below(ITEMS);
             l->alpha = below(12) == 0 ? fraction() * 1.1f : fraction() * 0.4f;
             l->color = below(4) ? 0xFFFFFF : (uint32_t) below(0x1000000);
-            l->quarters = !leavesOut && below(60) == 0 ? below(4) : 4;
+            l->quarters = below(60) == 0 ? below(4) : 4;
             l->beyond = asInGame && below(2) ? 10.0f : 0.0f;
             if (l->item < 0) { if (below(2)) l->color = 0; continue; }
             float fitX = area.w / (float) items[l->item].sourceWidth, fitY = area.h / (float) items[l->item].sourceHeight;
             l->scaleX = asInGame ? fitX * (1.0f + fraction()) : fitX;
             l->scaleY = asInGame ? fitY * (1.0f + fraction()) : fitY;
-            if (leavesOut) { l->scaleX = fmaxf(l->scaleX, 1.0f); l->scaleY = fmaxf(l->scaleY, 1.0f); }
-            else if (below(40) == 0) l->scaleX *= 0.5f;
+            if (below(40) == 0) l->scaleX *= 0.5f;
         }
-        /* A coarse frame has no other draws, so that what it should look like can be told from the exact one. */
+        /* With speed favoured a merged stack still comes out exact. Only the stack is let out that way, as other faint
+         * draws are left out then, so such a frame has no other draws. */
         bool speed = below(4) == 0;
         uint32_t clearColor = below(2) ? 0 : (uint32_t) below(0x1000000);
         int beforeCount = !speed && below(4) == 0 ? 1 + below(5) : 0, afterCount = !speed && below(3) == 0 ? 1 + below(6) : 0;
         int more = below(speed ? 2 : 6) == 0 ? below(count + 1) : 0; /* over a stack that was let out: what is there is mirrored too */
         bool clears = below(10) != 0;
         uint32_t draws = seed;
-        int cx = 0, cy = 0, w = 0, h = 0;
         for (int side = 0; side < 2; side++) {
             SWRenderer* swr = sides[side].swr;
             Renderer* renderer = &swr->base;
@@ -215,10 +210,9 @@ int main(void)
                     whole += covers;
                     if (covers) swr->dirty->known = false; /* as it is again once the clear has been written */
                     if (speed && stack == (more > 0) && swr->mirrorStage == 0 && mirroredUnder(swr)) {
-                        cx = swr->mirrorCx; cy = swr->mirrorCy; w = swr->mirrorW; h = swr->mirrorH;
                         swrFavorSpeed = true;
-                        coarse++;
-                        coarseRead += !swr->mirrorUnderKnown;
+                        favored++;
+                        favoredRead += !swr->mirrorUnderKnown;
                     }
                 }
                 swrOverlayFlush(swr);
@@ -234,26 +228,19 @@ int main(void)
             swrTiledOwedSettle(swr);
         }
         const uintpixel_t* expected = sides[SINGLY].buffers[frame & 1];
-        uintpixel_t* actual = sides[MERGED].buffers[frame & 1];
+        const uintpixel_t* actual = sides[MERGED].buffers[frame & 1];
         for (int i = 0; i < width * height; i++) {
-            int x = i % width, y = i / width, exact = i;
-            if (w != 0 && x >= cx - w && x < cx + w && y >= cy - h && y < cy + h) {
-                int column = x >= cx ? x - cx : cx - 1 - x, row = y >= cy ? y - cy : cy - 1 - y;
-                exact = (cy + (row & ~1)) * width + cx + (column & ~1);
-            }
-            if (actual[i] == expected[exact]) continue;
-            fprintf(stderr, "FAIL: frame %d, pixel %d,%d: %04x, not %04x (%d layers%s, quarters of %dx%d%s)\n", frame, x, y,
-                    (unsigned) actual[i], (unsigned) expected[exact], count, clears ? "" : ", no clear",
-                    sides[MERGED].swr->mirrorW, sides[MERGED].swr->mirrorH, w != 0 ? ", coarse" : "");
+            if (actual[i] == expected[i]) continue;
+            fprintf(stderr, "FAIL: frame %d, pixel %d,%d: %04x, not %04x (%d layers%s, quarters of %dx%d%s)\n", frame, i % width, i / width,
+                    (unsigned) actual[i], (unsigned) expected[i], count, clears ? "" : ", no clear",
+                    sides[MERGED].swr->mirrorW, sides[MERGED].swr->mirrorH, speed ? ", speed favoured" : "");
             return 1;
         }
-        /* The next frame in this buffer starts from the same picture on both sides. */
-        if (w != 0) memcpy(actual, expected, (size_t) (width * height) * sizeof(*actual));
     }
     printf("mirrored-layers: %d frames agree; %u stacks over one colour (%u of them in place of a clear), %u over a picture, "
-           "%u coarse (%u over a picture), %u layers\n", FRAMES, known, whole, read, coarse, coarseRead, layersMerged);
-    if (known < FRAMES / 4 || whole < FRAMES / 5 || known - whole < FRAMES / 40 || read < FRAMES / 10 || coarse < FRAMES / 20 ||
-        coarseRead < FRAMES / 60) {
+           "%u with speed favoured (%u over a picture), %u layers\n", FRAMES, known, whole, read, favored, favoredRead, layersMerged);
+    if (known < FRAMES / 4 || whole < FRAMES / 5 || known - whole < FRAMES / 40 || read < FRAMES / 10 || favored < FRAMES / 20 ||
+        favoredRead < FRAMES / 60) {
         fprintf(stderr, "FAIL: hardly any stack was merged\n");
         return 1;
     }

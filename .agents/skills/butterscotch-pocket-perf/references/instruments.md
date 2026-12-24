@@ -96,9 +96,9 @@ the debug buttons on. The log overlay itself
 costs a lot of frame time, so read the numbers with it off.
 
 **Performance Mode, Speed or Accuracy.** Always ask which the user was in; numbers from
-the two are not comparable. Speed does three things: 640x480 rooms at
-320x240 smoothed, faint mirrored blend layers left out
-(`swrMirrorFaintAlpha` 8, against 0 in accuracy), and frame skipping. With
+the two are not comparable. Speed mainly does two things: 640x480 rooms at
+320x240 smoothed (most Undertale battles stay at full size), and frame
+skipping; the comment above `decideFrameSkip` in `of_platform.c` lists the rest. With
 skipping on, "average work" falls because skipped frames are cheap, and
 the worst period can go under 33 (a frame shortened to pay back time), so
 judge a scene in speed mode by the skipped count: 0 means it holds full
