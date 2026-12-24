@@ -126,12 +126,27 @@ static bool g_smoothLowres = false;
 #else
 static bool g_smoothLowres = true;
 #endif
-/* GML's sin and cos follow the choice (real_type.h): set with it, before the next update runs. */
+static bool inFloweyRoom(void) {
+#ifdef GAME_UNDERTALE
+    const Room *room = g_runner != NULL ? g_runner->currentRoom : NULL;
+    return room != NULL && room->name != NULL && strcmp(room->name, "room_floweyx") == 0;
+#else
+    return false;
+#endif
+}
+
+/* GML's sin and cos follow the choice (real_type.h): set with it and before each update, which may be a room's first.
+ * Flowey's fight keeps the exact ones in Speed: on rt-os20 they cost it 0.2 ms a frame and the fast ones change no
+ * pixel there, so the two settings need not differ. Elsewhere fast trig saves ~0.5 ms (Hotland). */
+static void chooseTrig(void) {
+#ifdef USE_FLOAT_REALS
+    gmlFastTrig = g_smoothLowres && !inFloweyRoom();
+#endif
+}
+
 static void setSmoothLowres(bool on) {
     g_smoothLowres = on;
-#ifdef USE_FLOAT_REALS
-    gmlFastTrig = on;
-#endif
+    chooseTrig();
 }
 #define OF_MODE_SHOWN_NANOS 2000000000ull
 static uint64_t g_modeShownUntil = 0;
@@ -502,24 +517,11 @@ bool platformGetWindowSize(int32_t *outW, int32_t *outH) {
     bool hires = g_hiresAvailable && !lowres && shown > OF_SCREEN_W;
     swrSmoothMinify = lowres;
     swrFavorSpeed = g_smoothLowres;
-    bool floweyRoom = false;
-#ifdef GAME_UNDERTALE
-    if (g_runner != NULL) {
-        const Room *room = g_runner->currentRoom;
-        floweyRoom = room != NULL && room->name != NULL && strcmp(room->name, "room_floweyx") == 0;
-    }
-#endif
-#ifdef USE_FLOAT_REALS
-    /* Flowey's fight keeps exact sin and cos in Speed: on rt-os20 they cost it
-     * 0.2 ms a frame and the fast ones change no pixel there, so the two
-     * settings need not differ. Elsewhere fast trig saves ~0.5 ms (Hotland). */
-    gmlFastTrig = g_smoothLowres && !floweyRoom;
-#endif
     if (g_runner != NULL && g_runner->renderer != NULL && ofGame.battleUiActive != NULL)
         SWRenderer_setContrastEnabled(g_runner->renderer, lowres && battle);
 #ifdef GAME_UNDERTALE
     if (g_runner != NULL && g_runner->renderer != NULL)
-        SWRenderer_setFloweySpeedRoom(g_runner->renderer, lowres && floweyRoom);
+        SWRenderer_setFloweySpeedRoom(g_runner->renderer, lowres && inFloweyRoom());
 #endif
     *outW = hires ? OF_HIRES_W : OF_SCREEN_W;
     /* 10:9 full screen: 320x288, except in a room too short for it, which is
@@ -2172,6 +2174,7 @@ static void runMenu(void) {
 /* Returns true when the app should quit; a Pocket core never does. */
 bool platformHandleEvents(void) {
     ofPerfPhase(OF_PHASE_STEP);
+    chooseTrig();
     ofFocusInput(g_runner,g_scriptFrame+1);
     of_input_poll();
 

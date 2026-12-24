@@ -48,7 +48,7 @@ static void setUp(void)
  * something else to draw under them. */
 static bool newPages(void)
 {
-    static uintpixel_t pixels[(220 + 2) * (260 + 2)];
+    static uintpixel_t pixels[(263 + 2) * (254 + 2)]; /* the widest page, the last one's, by the tallest, a pose's */
     for (int item = 0; item <= POSES; item++) {
         int sx = below(2), sy = below(2);
         int sw = item == FILLER ? 64 + below(200) : 2 * (8 + below(100)), sh = item == FILLER ? 32 + below(200) : 2 * (8 + below(120));
