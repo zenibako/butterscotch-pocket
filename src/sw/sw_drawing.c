@@ -7090,10 +7090,19 @@ void swrTiledHeldWrite(SWRenderer* swr, uintpixel_t color)
 }
 
 #if PIXEL_SIZE == 16 && !defined SW_DITHERED_BLENDING
+// BS_NO_VINE_REUSE=1 (desktop) keeps a raster of a long vine only for its
+// untinted draws, and makes at most one of them a frame.
+static bool swrVineReuseOn(void)
+{
+    static int off = -1;
+    if (off < 0) off = getenv("BS_NO_VINE_REUSE") != NULL;
+    return !off;
+}
+
 // Keep translated pipe and eye poses separate from stationary vine poses.
 enum { SWR_RASTER_SLOTS = 64, SWR_TURNED_SLOTS = 128, SWR_RASTER_CAPACITY = 128,
        SWR_RASTER_BYTES = 192 * 1024, SWR_RASTER_BUILDS = 8,
-       SWR_VINE_SLOTS = 12, SWR_VINE_BYTES = 256 * 1024,
+       SWR_VINE_SLOTS = 12, SWR_VINE_BYTES = 256 * 1024, SWR_VINE_REUSE_SLOTS = 24, SWR_VINE_BUILDS = 16,
        SWR_SPEED_VINE_SLOTS = 16, SWR_SPEED_VINE_BUILDS = 2,
        SWR_EYE_SIZE = 40, SWR_EYE_BYTES = 128 * 1024, SWR_EYE_BUILDS = 2,
        SWR_TOTAL_RASTER_BYTES = SWR_RASTER_BYTES + SWR_VINE_BYTES + SWR_EYE_BYTES };
@@ -7166,8 +7175,12 @@ static SWRotatedRaster* swrAddRotatedRaster(SWRotatedRasterCache* cache, const S
 
 // Draws a sprite in a pose there is no raster for. Where its pixels went is noted down on the way, for one to be made
 // from them, unless some of it is off the target and the raster is not for this place alone. OTHER: it drew nothing.
+// A raster is kept of the draw's texels in key->tint. A draw in another tint
+// (replayTint, a vine's: see swrDrawSpriteRotated) is drawn in key->tint and
+// noted, then tinted where it went: the texels are opaque, so this is the
+// same as drawing it in that tint.
 static SWRasterPath swrDrawNewRaster(SWRenderer* swr, SWRotatedRasterCache* cache, SWTexture* texture, int x, int y,
-                                     const SWRasterKey* key, bool stationary, int slots, size_t limit)
+                                     const SWRasterKey* key, bool stationary, int slots, size_t limit, uintpixel_t replayTint)
 {
     enum { MOST_RUNS = 2048 };
     bool flipX = key->dw < 0, flipY = key->dh < 0;
@@ -7179,8 +7192,10 @@ static SWRasterPath swrDrawNewRaster(SWRenderer* swr, SWRotatedRasterCache* cach
     if (use != SWR_TURNED_DRAW) return use == SWR_TURNED_NOTHING ? SWR_RASTER_BUILT : SWR_RASTER_OTHER;
     SWTurnedNote note = { .limit = MOST_RUNS, .x = x, .y = y };
     if (stationary || t.whole) note.spans = (SWRasterSpan*) malloc(MOST_RUNS * sizeof(SWRasterSpan));
+    bool retint = (replayTint & 0x7fff) != 0x7fff && replayTint != (uintpixel_t) key->tint;
     if (note.spans == NULL) {
-        if ((key->tint & 0x7fff) == 0x7fff) swrDrawTurnedPlain(swr, &t);
+        if (retint) t.tintColor = replayTint;
+        if ((t.tintColor & 0x7fff) == 0x7fff) swrDrawTurnedPlain(swr, &t);
         else swrDrawTurnedTinted(swr, &t);
         return SWR_RASTER_BUILT;
     }
@@ -7191,8 +7206,15 @@ static SWRasterPath swrDrawNewRaster(SWRenderer* swr, SWRotatedRasterCache* cach
         memcpy(entry->spans, note.spans, (size_t) entry->count * sizeof(SWRasterSpan));
         for (int i = 0; i < entry->count; ++i) {
             SWRasterSpan span = entry->spans[i];
-            swrCopyPixels(colors + span.offset, swr->fb + (y + span.y) * swr->fbPitch + x + span.x, span.count);
+            uintpixel_t* dst = swr->fb + (y + span.y) * swr->fbPitch + x + span.x;
+            swrCopyPixels(colors + span.offset, dst, span.count);
+            if (retint)
+                for (int j = 0; j < span.count; ++j) dst[j] = tint(replayTint, dst[j]);
         }
+    } else if (retint) {
+        // Not kept: the same pixels again, in the tint asked for.
+        t.tintColor = replayTint;
+        swrDrawTurnedTinted(swr, &t);
     }
     free(note.spans);
     return SWR_RASTER_BUILT;
@@ -7299,14 +7321,17 @@ static SWRasterPath swrDrawRotatedRaster(SWRenderer* swr, SWTexture* texture, in
             cache->frame = swr->frameCounter;
             cache->builds = 0;
         }
-        int buildLimit = speedVine ? SWR_SPEED_VINE_BUILDS : stationary ? 1 :
+        // Making a vine's raster costs little more than drawing it: Flowey's
+        // vines stop up to fifteen at a time, and each is then drawn for many frames.
+        int buildLimit = speedVine ? SWR_SPEED_VINE_BUILDS : stationary ? (swrVineReuseOn() ? SWR_VINE_BUILDS : 1) :
                          eye ? SWR_EYE_BUILDS : SWR_RASTER_BUILDS;
         if (cache->builds >= buildLimit) return SWR_RASTER_OTHER;
         cache->builds++;
         if (!speedVine)
             return swrDrawNewRaster(swr, cache, texture, x, y, key, stationary,
-                                    stationary ? SWR_VINE_SLOTS : turned ? SWR_TURNED_SLOTS : SWR_RASTER_SLOTS,
-                                    stationary ? SWR_VINE_BYTES : eye ? SWR_EYE_BYTES : SWR_RASTER_BYTES);
+                                    stationary ? (swrVineReuseOn() ? SWR_VINE_REUSE_SLOTS : SWR_VINE_SLOTS) :
+                                    turned ? SWR_TURNED_SLOTS : SWR_RASTER_SLOTS,
+                                    stationary ? SWR_VINE_BYTES : eye ? SWR_EYE_BYTES : SWR_RASTER_BYTES, replayTint);
         entry = swrBuildVineRaster(swr, cache, texture, key);
         if (entry == NULL) return SWR_RASTER_OTHER;
         path = SWR_RASTER_BUILT;
@@ -7965,7 +7990,10 @@ void swrDrawSpriteRotated(
     bool pipe = sw == SWR_PIPE_RASTER_W && sh == SWR_PIPE_RASTER_H;
     bool eye = sw == SWR_EYE_SIZE && sh == SWR_EYE_SIZE && (packed & 0x7fff) == 0x7fff &&
                w >= -SWR_EYE_SIZE && w <= SWR_EYE_SIZE && h >= -SWR_EYE_SIZE && h <= SWR_EYE_SIZE;
-    bool vine = sw == SWR_VINE_W && sh == SWR_VINE_H && (floweyVine || (packed & 0x7fff) == 0x7fff) &&
+    // A long vine is kept in white and tinted where it goes (swrDrawNewRaster),
+    // so that one raster serves the warning tints of a vine that has stopped.
+    bool vineTint = !floweyVine && sw == SWR_VINE_W && sh == SWR_VINE_H && (packed & 0x7fff) != 0x7fff && swrVineReuseOn();
+    bool vine = sw == SWR_VINE_W && sh == SWR_VINE_H && (floweyVine || vineTint || (packed & 0x7fff) == 0x7fff) &&
                 ((w == SWR_VINE_W && h == SWR_VINE_H) ||
                  (w == (SWR_VINE_W + 1) / 2 && h == (SWR_VINE_H + 1) / 2)) &&
                 swr->portX >= 0 && swr->portY >= 0 && swr->maxX <= 640 && swr->maxY <= 480 &&
@@ -7995,10 +8023,11 @@ void swrDrawSpriteRotated(
         }
         // The fully extended Speed vine briefly changes tint without changing
         // its texture samples. Store them once and tint the covered pixels.
-        if (speedVine) key.tint = swrConvertPixel(0xffffff);
+        vineTint = vineTint && vine;
+        if (speedVine || vineTint) key.tint = swrConvertPixel(0xffffff);
         uintpixel_t* before = turned ? swrTurnedCheckBegin(swr) : NULL;
         SWRasterPath path = swrDrawRotatedRaster(swr, texture, x, y, &key, vine, speedVine, turned,
-                                               speedVine ? packed : swrConvertPixel(0xffffff));
+                                               speedVine || vineTint ? packed : swrConvertPixel(0xffffff));
 #ifdef SW_DRAW_PROFILE
         if (pipe && swrCallNotes && swrDrawTimed) swrLastPipeRasterPath = path;
 #endif
