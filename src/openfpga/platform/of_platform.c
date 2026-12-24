@@ -1272,7 +1272,7 @@ static void createObject(const char *name) {
  * load as before. --no-prefetch, or BS_PREFETCH=0 on desktop, turns this off
  * to compare. Without a frame limit (desktop runs, the benchmark) everything
  * is loaded in the encounter's first update, reading as it goes. */
-#define OF_PREFETCH_MAX 160
+#define OF_PREFETCH_MAX 200 /* Photoshop Flowey's opening asks for 167 */
 #define OF_PREFETCH_AHEAD_BYTES (192u * 1024u)
 #define OF_PREFETCH_AHEAD_ENTRIES 16
 #define OF_PREFETCH_LATE_NANOS 4000000ull

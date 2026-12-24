@@ -500,8 +500,15 @@ static bool numeric(RValue value) {
 #include "game_undertale_prefetch.h"
 static int32_t g_prefetchSoundIndex[sizeof(g_prefetchSoundNames) / sizeof(g_prefetchSoundNames[0])];
 
-/* mus_repeat_1, short music of Photoshop Flowey's fight (see FLOWEY_FIGHT_ITEM). */
-static int32_t g_floweyFightSound = -1;
+/* The short sounds Photoshop Flowey's fight plays up to its first weapon interlude, that one's two
+ * and the next attacks' snd_buzzing, about in order of first play (see g_floweyFightItems). */
+static const char *const g_floweyFightSoundNames[] = {
+    "mus_repeat_1", "mus_sfx_segapower", "mus_sfx_a_target", "snd_elecdoor_open", "snd_spearrise", "mus_sfx_yowl",
+    "snd_flameloop", "snd_hurt1_c", "snd_instanoise", "snd_shakerbreaker", "snd_elecdoor_close", "mus_sfx_rainbowbeam_1",
+    "mus_f_alarm", "mus_f_endnote", "snd_buzzing",
+};
+#define FLOWEY_FIGHT_SOUNDS (sizeof(g_floweyFightSoundNames) / sizeof(g_floweyFightSoundNames[0]))
+static int32_t g_floweyFightSounds[FLOWEY_FIGHT_SOUNDS]; /* SOND indices, or -1 */
 
 /* The SOND index of the sound of that name, or -1. */
 static int32_t soundNamed(const DataWin *dw, const char *wanted) {
@@ -526,7 +533,8 @@ static bool prefetchTableFits(const DataWin *dw) {
         /* The table names its sounds; one this file does not have is left out. */
         for (size_t i = 0; i < sizeof(g_prefetchSoundNames) / sizeof(g_prefetchSoundNames[0]); ++i)
             g_prefetchSoundIndex[i] = g_prefetchFits ? soundNamed(dw, g_prefetchSoundNames[i]) : -1;
-        g_floweyFightSound = g_prefetchFits ? soundNamed(dw, "mus_repeat_1") : -1;
+        for (size_t i = 0; i < FLOWEY_FIGHT_SOUNDS; ++i)
+            g_floweyFightSounds[i] = g_prefetchFits ? soundNamed(dw, g_floweyFightSoundNames[i]) : -1;
     }
     return g_prefetchFits;
 }
@@ -669,8 +677,28 @@ static const int32_t g_floweyOpeningHalves[] = {
  * 114 a sound, mus_repeat_1 (BsFlowey2, 2026-12-24): it is music, but at 80 KB short enough for a
  * first play to read whole. It plays there when the fight is taken up again at some checkpoints (as
  * the benchmark does); a first fight opens with streamed music and plays it about two minutes in.
- * Both are read with the opening's items, after them, in either mode. */
+ * Both are read ahead after the opening's items, in either mode. */
 #define FLOWEY_FIGHT_ITEM 5677
+/* The rest of what Speed draws up to the first weapon interlude and the opening does not: the TV's
+ * faces, which come in any order, his eyes, vines and mouth, the laugh of a first fight, and last the
+ * flamethrower's. Read at their first draws, each took the Pocket 25 to 70 ms, 14 times in the
+ * benchmark's vine part (BsFlowey2, 2026-12-24). Recorded on desktop with BS_ITEM_LOG over 104 runs
+ * (first fights and every checkpoint), 1.6 MB as Speed keeps them. They are read after the
+ * opening's items, with the fight's short sounds (g_floweyFightSoundNames) before the flames. What
+ * the opening's time does not suffice for is read at its first use, as before. Accuracy, whose
+ * opening takes four times the room, only gets the sounds. */
+static const int16_t g_floweyFightItems[] = {
+    5114, 5119, 5576, 5125, 5604, 5608, 5622, 5633, 5662, 5668, 5682, 5687, 5710, 5734, 5739, 5745,
+    5788, 5824, 5613, 5628, 5639, 5692, 5716, 5749, 5792, 5619, 5658, 5673, 5704, 5727, 5784, 5456,
+    5583, 5653, 5698, 5721, 5779, 5304, 5232, 5250, 5261, 6063, 6115, 5525, 5342, 5346, 5352, 6032,
+    5648, 5753, 5758, 5764, 5768, 5772, 5518, 5402, 5408, 5497, 5503, 5508, 5512, 5517, 5523, 5528,
+    5535, 5540, 5546, 5551, 5560, 5564, 5569, 5573,
+};
+static const int16_t g_floweyFlameItems[] = {
+    6011, 6014, 6017, 6020, 6023, 5312, 6026, 5317, 6029, 5320, 6031, 5326, 6034, 5331, 5337, 5343,
+    5348, 5353, 5356, 5363, 5369, 5373, 5379, 5385, 5391, 5396, 5399, 5403, 5409, 5413, 5419, 5424,
+    5431, 5435, 5440, 5442, 5448, 5453, 5458, 5462, 5466,
+};
 static const int16_t g_floweyOpeningCheck[][4] = {
     { 6055, 14, 354, 269 }, { 5324, 14, 360, 181 }, { 5835, 17, 80, 72 }, { FLOWEY_FIGHT_ITEM, 17, 90, 105 },
 };
@@ -692,7 +720,12 @@ static int floweyOpeningPrefetch(Runner *runner, int32_t *entries, int max, int 
     int count = 0;
     for (size_t i = 0; i < length && count < max; ++i) entries[count++] = list[i];
     if (count < max) entries[count++] = FLOWEY_FIGHT_ITEM;
-    if (count < max && g_floweyFightSound >= 0) entries[count++] = OF_PREFETCH_SOUND(g_floweyFightSound);
+    for (size_t i = 0; swrSmoothMinify && i < sizeof(g_floweyFightItems) / sizeof(g_floweyFightItems[0]) && count < max; ++i)
+        entries[count++] = g_floweyFightItems[i];
+    for (size_t i = 0; i < FLOWEY_FIGHT_SOUNDS && count < max; ++i)
+        if (g_floweyFightSounds[i] >= 0) entries[count++] = OF_PREFETCH_SOUND(g_floweyFightSounds[i]);
+    for (size_t i = 0; swrSmoothMinify && i < sizeof(g_floweyFlameItems) / sizeof(g_floweyFlameItems[0]) && count < max; ++i)
+        entries[count++] = g_floweyFlameItems[i];
     if (swrSmoothMinify)
         ofPlatformPrefetchFloweyAhead(g_floweyOpeningHalves, (int) (sizeof(g_floweyOpeningHalves) / sizeof(g_floweyOpeningHalves[0])));
     *battle = OF_PREFETCH_ROOM;
