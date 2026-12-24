@@ -500,7 +500,7 @@ static bool numeric(RValue value) {
 #include "game_undertale_prefetch.h"
 static int32_t g_prefetchSoundIndex[sizeof(g_prefetchSoundNames) / sizeof(g_prefetchSoundNames[0])];
 
-/* The music Photoshop Flowey's fight proper starts with (see FLOWEY_FIGHT_ITEM). */
+/* mus_repeat_1, short music of Photoshop Flowey's fight (see FLOWEY_FIGHT_ITEM). */
 static int32_t g_floweyFightSound = -1;
 
 /* The SOND index of the sound of that name, or -1. */
@@ -667,7 +667,9 @@ static const int32_t g_floweyOpeningHalves[] = {
 /* At the start of his fight proper (233 updates into his room, the TV's next picture), this TV
  * frame was read at its first draw: on the Pocket that update took 176 ms, 33 of them the frame and
  * 114 a sound, mus_repeat_1 (BsFlowey2, 2026-12-24): it is music, but at 80 KB short enough for a
- * first play to read whole. Both are read with the opening's items, after them, in either mode. */
+ * first play to read whole. It plays there when the fight is taken up again at some checkpoints (as
+ * the benchmark does); a first fight opens with streamed music and plays it about two minutes in.
+ * Both are read with the opening's items, after them, in either mode. */
 #define FLOWEY_FIGHT_ITEM 5677
 static const int16_t g_floweyOpeningCheck[][4] = {
     { 6055, 14, 354, 269 }, { 5324, 14, 360, 181 }, { 5835, 17, 80, 72 }, { FLOWEY_FIGHT_ITEM, 17, 90, 105 },
