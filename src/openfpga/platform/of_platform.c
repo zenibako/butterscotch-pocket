@@ -314,7 +314,7 @@ static int32_t visibleWidth(Runner *runner);
  * smoothness instead. Time lost oversleeping in the limiter is debt too. The
  * debt is capped, at one frame (a battle: a frame and a half), so a long stall
  * (a room load) is not chased with a burst of fast frames. No two frames in a
- * row are skipped, except where the game allows two (ofGame.speedSkipRun). */
+ * row are skipped. */
 #define OF_SPEED_FAINT_ALPHA 8
 #define OF_SKIP_DEBT_NANOS 16000000ull
 #define OF_SKIP_DEBT_CAP_NANOS 33000000ull
@@ -389,20 +389,10 @@ static void decideFrameSkip(void) {
     static int frame = 0;
     frame++;
     int32_t shown = visibleWidth(g_runner);
-    int run = 1;
-    bool battle = false;
-    if (g_smoothLowres && g_runner != NULL) {
-        if (ofGame.speedSkipRun != NULL) run = ofGame.speedSkipRun(g_runner);
-        battle = ofGame.battleUiActive != NULL && ofGame.battleUiActive(g_runner);
-    }
-    static int lastRun = 1;
-    if (run != lastRun) {
-        logInfo("Speed: up to %d updates in a row may go undrawn\n", run);
-        lastRun = run;
-    }
-    g_debtCap = battle || run > 1 ? OF_SKIP_DEBT_CAP_BATTLE_NANOS : OF_SKIP_DEBT_CAP_NANOS;
+    bool battle = g_smoothLowres && g_runner != NULL && ofGame.battleUiActive != NULL && ofGame.battleUiActive(g_runner);
+    g_debtCap = battle ? OF_SKIP_DEBT_CAP_BATTLE_NANOS : OF_SKIP_DEBT_CAP_NANOS;
     if (g_debtNanos > g_debtCap) g_debtNanos = g_debtCap;
-    bool skip = g_smoothLowres && !g_uncapped && skippedInRow < run && g_debtNanos >= OF_SKIP_DEBT_NANOS;
+    bool skip = g_smoothLowres && !g_uncapped && skippedInRow == 0 && g_debtNanos >= OF_SKIP_DEBT_NANOS;
     if (g_forceSkip > 0) skip = frame % g_forceSkip != 0;
     /* Not across a change of picture size (the display mode follows the frame
      * that is drawn), not while paused or about to be (that frame is the one

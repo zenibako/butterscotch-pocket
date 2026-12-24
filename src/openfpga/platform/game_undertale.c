@@ -123,7 +123,7 @@ static bool previewSkippedReady;
 static bool leftEyeSkippedReady;
 #endif
 
-/* Variable ids the Speed decisions below look up (speedHalfBattle, speedSkipRun). */
+/* Variable ids the Speed decisions below look up (speedHalfBattle). */
 static bool speedVarsResolved;
 /* The data file battlePrefetch last checked its table against, and whether it fit:
  * forgotten with each VM, since a new data file may be loaded at the same address. */
@@ -414,22 +414,19 @@ static const int16_t g_speedHalfBattles[] = {
 };
 
 /* The ids those decisions read, found again for each VM (forgetNativeVm) and data file. */
-static int32_t g_speedGroupVar, g_speedIntroVar, g_speedHpVar, g_speedMasterObject, g_encounterObject, g_battlerObject, g_prefetchCharaObject;
+static int32_t g_speedGroupVar, g_encounterObject, g_battlerObject, g_prefetchCharaObject;
 static const void *g_speedObjectsOf;
 
 static void resolveSpeedVars(Runner *runner) {
     if (!speedVarsResolved) {
         VMContext *ctx = runner->vmContext;
         g_speedGroupVar = VM_getOrAllocateVarID(ctx, "battlegroup");
-        g_speedIntroVar = VM_getOrAllocateVarID(ctx, "introcon");
-        g_speedHpVar = VM_getOrAllocateVarID(ctx, "hp");
         speedVarsResolved = true;
     }
     if (g_speedObjectsOf != runner->dataWin) {
-        g_speedMasterObject = g_encounterObject = g_battlerObject = g_prefetchCharaObject = -1;
+        g_encounterObject = g_battlerObject = g_prefetchCharaObject = -1;
         for (uint32_t i = 0; i < runner->dataWin->objt.count; i++) {
             const char *name = runner->dataWin->objt.objects[i].name;
-            if (name != NULL && strcmp(name, "obj_flowey_master") == 0) g_speedMasterObject = (int32_t) i;
             if (name != NULL && strcmp(name, "obj_battleblcon") == 0) g_encounterObject = (int32_t) i;
             if (name != NULL && strcmp(name, "obj_battler") == 0) g_battlerObject = (int32_t) i;
             if (name != NULL && strcmp(name, "obj_mainchara") == 0) g_prefetchCharaObject = (int32_t) i;
@@ -485,33 +482,8 @@ static bool tallBattle(Runner *runner) {
     return false;
 }
 
-/* Speed's skipping (speedSkipRun): in Flowey's fight (room_floweyx) once its
- * intro is over, two updates in a row may go undrawn. Its draws take 52-57 ms on
- * the Pocket, longer than one skipped update can make up. The intro's own
- * marker says when it is over: obj_flowey_master's introcon becomes -1 at the
- * end of its authored intro. That, and the player still having HP, is checked
- * every update; anything else, or anything missing, keeps the usual one. */
 static bool numeric(RValue value) {
     return value.type == RVALUE_REAL || value.type == RVALUE_INT32 || value.type == RVALUE_INT64;
-}
-
-static int speedSkipRun(Runner *runner) {
-    if (runner->currentRoom == NULL || runner->currentRoom->name == NULL ||
-        strcmp(runner->currentRoom->name, "room_floweyx") != 0 || runner->dataWin == NULL)
-        return 1;
-    VMContext *ctx = runner->vmContext;
-    if (ctx == NULL || ctx->globalScopeInstance == NULL) return 1;
-    resolveSpeedVars(runner);
-    if (g_speedMasterObject < 0) return 1;
-    RValue hp = Instance_getSelfVar(ctx->globalScopeInstance, g_speedHpVar);
-    if (!numeric(hp) || RValue_toReal(hp) <= 0) return 1;
-    for (ptrdiff_t i = 0; i < arrlen(runner->instances); ++i) {
-        Instance *instance = runner->instances[i];
-        if (instance == NULL || !instance->active || instance->destroyed || instance->objectIndex != g_speedMasterObject) continue;
-        RValue intro = Instance_getSelfVar(instance, g_speedIntroVar);
-        return numeric(intro) && RValue_toReal(intro) == -1 ? 2 : 1;
-    }
-    return 1;
 }
 
 /* battlePrefetch: an overworld encounter makes obj_battleblcon (the "!") with
@@ -856,7 +828,6 @@ const OfGame ofGame = {
     .speedHalfBattle = speedHalfBattle,
     .tallBattle = tallBattle,
     .tallBattleMaskBottom = false,
-    .speedSkipRun = speedSkipRun,
     .battlePrefetch = battlePrefetch,
     .strings = g_strings,
     .stringCount = sizeof(g_strings) / sizeof(g_strings[0]),
