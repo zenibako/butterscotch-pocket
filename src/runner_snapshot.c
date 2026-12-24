@@ -1374,6 +1374,7 @@ static void getValue(Reader *rd, RunnerSnapshot *s, RValue *out, SlotRef ref) {
     value.type = (uint8_t)type;
     value.gmlStackType = (uint8_t)(tag >> 8);
     value.assetRefType = (uint8_t)(tag >> 16);
+    if (type == RVALUE_INT32 && value.assetRefType == ASSET_TYPE_INSTANCE) RValue_instanceRefsMade = true;
     switch (type) {
         case RVALUE_UNDEFINED: break;
         case RVALUE_INT32: case RVALUE_BOOL: case RVALUE_ASSETREF:
