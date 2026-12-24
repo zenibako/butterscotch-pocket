@@ -2494,7 +2494,7 @@ static void swrLayerBatchSpans(SWLayerBatch* b)
 static void swrLayerBatchDraw(SWRenderer* swr, SWLayerBatch* b, const uint32_t* before, uintpixel_t under, uintpixel_t tintColor, int alpha,
                               int shift, int from, int to, int top, int bottom)
 {
-    bool half = alpha == 128 && swrFavorSpeed; // as swrDrawSpriteUnpinned's translucent rows choose
+    bool half = alpha == 128; // as swrDrawSpriteUnpinned's translucent rows choose
     swrLayerBatchBegin(b, under);
     for (int y = b->y0; y < b->y1; y++) {
         if (swrLayerBatchRow(b, y, under, tintColor, alpha, half)) swrLayerBatchSpans(b);
@@ -2536,7 +2536,7 @@ static void swrLayerBatchDraw(SWRenderer* swr, SWLayerBatch* b, const uint32_t* 
 static bool swrLayerBatchAgrees(const SWRenderer* swr, SWLayerBatch* b, const uint32_t* before, const uintpixel_t* was,
                                 uintpixel_t under, uintpixel_t tintColor, int alpha, int* atX, int* atY)
 {
-    bool half = alpha == 128 && swrFavorSpeed;
+    bool half = alpha == 128;
     int width = b->width, words = (width + 31) / 32;
     uint32_t covered[(SWR_DIRTY_MAX_W + 31) / 32]; // the columns the layers have on the row, a bit each
     memset(covered, 0, sizeof(covered));
@@ -2731,7 +2731,7 @@ static bool swrLayerBatchShift(SWRenderer* swr, SWLayerBatch* b, int count, int*
 static void swrLayerBatchEdgePixels(SWRenderer* swr, SWLayerBatch* b, int count, SWLayerRect r, uintpixel_t tintColor, int alpha)
 {
     if (r.right <= r.left || r.bottom <= r.top) return;
-    bool half = alpha == 128 && swrFavorSpeed;
+    bool half = alpha == 128;
     uint32_t dstalpha = (uint32_t) (256 - alpha);
     uint8_t over[SW_LAYER_MAX_CALLS], on[SW_LAYER_MAX_CALLS];
     int overCount = 0;
@@ -3748,7 +3748,7 @@ static void swrDrawSpriteUnpinned(
                 if (to > dw) to = dw;
                 xs2 += (fixedp_t) from * oxs2;
             }
-            if (alpha == 128 && swrFavorSpeed) {
+            if (alpha == 128) { // swrBlendHalf: the same pixels as swrBlendPremultiplied at 128, cheaper
                 for (int x = from; x < to; x++, xs2 += oxs2) {
                     uintpixel_t pixel = srcline[(int)(xs2 >> fp_prec)];
                     if (!swrIsOpaque(pixel)) continue;
