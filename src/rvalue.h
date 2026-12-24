@@ -115,9 +115,16 @@ static inline RValue RValue_makeInt32(int32_t val) {
     return rv;
 }
 
+// Set once any instance-tagged RVALUE_INT32 has been made (by
+// RValue_makeInstanceRef or a snapshot restoring one), and never cleared.
+// Until then no variable can hold one, so destroying an instance has no
+// references to clear (see Runner_destroyInstance).
+extern bool RValue_instanceRefsMade;
+
 static inline RValue RValue_makeInstanceRef(int32_t id) {
     RValue rv = RValue_makeInt32(id);
     rv.assetRefType = ASSET_TYPE_INSTANCE;
+    RValue_instanceRefsMade = true;
     return rv;
 }
 

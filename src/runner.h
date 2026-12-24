@@ -285,6 +285,7 @@ typedef struct {
     int32_t depth;
     uint32_t layerOrder;
     int32_t elementOrder;
+    int32_t instanceId; // of an instance, here as well so that putting the list in order doesn't have to look at them
     union {
         Instance* instance;
         struct { int32_t first, count; } tiles; // places in the room's draw order of tiles (tileOrder in runner.c)
@@ -853,8 +854,13 @@ struct Runner {
     //   structureDirty - the SET of entries changed (instance/layer create or destroy, room change). Full rebuild.
     //   sortDirty      - the entries are the same but .depth values may have shifted. Refresh depths and only re-sort if order broke. Cheap when small depth shifts don't cross neighbors (typical depth=-y games).
     Drawable* cachedDrawables; // stb_ds array
+    // In an older game's room, instances that are only created or destroyed are put into the list or taken out of it, and
+    // nothing else is looked at: an enemy's dust is over a thousand instances, some of them coming and going every frame.
+    //   instancesAdded - those from drawableListInstances on (in runner->instances) are not in the list yet.
     bool drawableListStructureDirty;
     bool drawableListSortDirty;
+    bool drawableListInstancesAdded;
+    int32_t drawableListInstances;
     // Struct instances created by @@NewGMLObject@@. Reuses Instance with objectIndex=STRUCT_OBJECT_INDEX.
     // Tracked separately so event/step/draw iteration over runner->instances stays clean.
     Instance** structInstances;

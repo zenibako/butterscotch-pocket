@@ -2852,6 +2852,13 @@ static RValue builtin_string_char_at(MAYBE_UNUSED VMContext* ctx, RValue* args, 
     // Match utf8AdvanceCodepoints, including malformed continuation groups,
     // without scanning the suffix to find the whole string's length first.
     int32_t byteStart = 0;
+    // Undertale reads an enemy's dust out of a string of thousands of characters, one after the other: plain ASCII is
+    // passed over four at a time. (The last one is left to the loop below, which knows what can belong to it.)
+    const signed char* bytes = (const signed char*) str;
+    while (pos > 4 && bytes[byteStart] > 0 && bytes[byteStart + 1] > 0 && bytes[byteStart + 2] > 0 && bytes[byteStart + 3] > 0 && bytes[byteStart + 4] > 0) {
+        byteStart += 4;
+        pos -= 4;
+    }
     while (str[byteStart] != '\0' && pos > 0) {
         do { byteStart++; }
         while (((uint8_t) str[byteStart] & 0xC0) == 0x80);

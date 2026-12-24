@@ -665,7 +665,7 @@ static DrawKey drawableKey(const Drawable* d) {
     DrawKey k = { d->depth, d->type, 0, d->layerOrder, d->elementOrder };
     switch (d->type) {
         case DRAWABLE_TILES: break; // the room's tiles have an order of their own (tileOrder)
-        case DRAWABLE_INSTANCE: k.order = (int32_t) d->instance->instanceId;  break;
+        case DRAWABLE_INSTANCE: k.order = d->instanceId; break;
         case DRAWABLE_LAYER: k.order = d->runtimeLayerId; break;
         case DRAWABLE_PARTICLE_SYSTEM: k.order = d->particleSystemId; break;
     }
@@ -1067,6 +1067,7 @@ static bool rebuildLegacyInstanceDrawables(Runner* runner) {
         ZERO_STRUCT(*d);
         d->type = DRAWABLE_INSTANCE;
         d->depth = inst->depth;
+        d->instanceId = (int32_t) inst->instanceId;
         d->instance = inst;
     }
 
@@ -1279,6 +1280,7 @@ static void rebuildLegacyDrawables(Runner* runner, bool structureChanged) {
         d->type = (DrawableType) sorted[i].type;
         d->depth = sorted[i].depth;
         if (sorted[i].instance != nullptr) {
+            d->instanceId = sorted[i].order;
             d->instance = sorted[i].instance;
             d->instance->drawRank = i;
             d->instance->drawRankStamp = drawRankStamp;
@@ -1287,6 +1289,106 @@ static void rebuildLegacyDrawables(Runner* runner, bool structureChanged) {
         }
     }
     arrsetlen(runner->cachedDrawables, length);
+}
+
+// Whether an entry of an older game's list comes before an instance of this depth and ID. `tilesBefore` is
+// countTilesDownTo(depth): no run of tiles goes on past an instance.
+static inline bool comesBeforeInstance(const Drawable* d, int32_t depth, int32_t instanceId, int32_t tilesBefore) {
+    if (d->type == DRAWABLE_TILES) return tilesBefore > d->tiles.first;
+    if (d->depth != depth) return d->depth > depth;
+    return d->type == DRAWABLE_INSTANCE && instanceId > d->instanceId;
+}
+
+// Where an instance is in the first `count` entries of the list, or would have to be
+static int32_t findPlaceOfInstance(const Drawable* drawables, int32_t count, int32_t depth, int32_t instanceId, int32_t tilesBefore) {
+    // Mostly behind the last one, or just before what a room has in front of everything
+    int32_t low = 0, high = count;
+    for (int32_t step = 1; high > low; step *= 2) {
+        int32_t probe = high - step > low ? high - step : low;
+        if (comesBeforeInstance(&drawables[probe], depth, instanceId, tilesBefore)) { low = probe + 1; break; }
+        high = probe;
+    }
+    while (high > low) {
+        int32_t middle = low + (high - low) / 2;
+        if (comesBeforeInstance(&drawables[middle], depth, instanceId, tilesBefore)) low = middle + 1;
+        else high = middle;
+    }
+    return low;
+}
+
+// Whether an older game's list can be kept up, not made again. It isn't when the room's tiles have changed: they are
+// looked at again whenever something was created or destroyed.
+static bool legacyDrawablesCanBeKept(const Runner* runner) {
+    const Room* room = runner->currentRoom;
+    return !runner->drawableListStructureDirty && room != nullptr && !DataWin_isVersionAtLeast(runner->dataWin, 2, 0, 0, 0) &&
+           tileOrder.room == room && tileOrder.tileCount == room->tileCount && tileOrder.generation == RoomTile_generation;
+}
+
+// Puts the instances created since into an older game's list, which comes out as rebuildLegacyDrawables would make it.
+// Returns false if it has to be made again after all.
+static bool addLegacyInstanceDrawables(Runner* runner) {
+    static DrawOrderEntry* entries = nullptr; // stb array
+    int32_t first = runner->drawableListInstances, count = (int32_t) arrlen(runner->instances) - first;
+    int32_t listed = (int32_t) arrlen(runner->cachedDrawables);
+    if (0 >= count || count > listed || !legacyDrawablesCanBeKept(runner)) return false;
+
+    arrsetlen(entries, (size_t) count * 2);
+    repeat(count, i) {
+        Instance* inst = runner->instances[first + i];
+        DrawOrderEntry entry = { inst->depth, DRAWABLE_INSTANCE, (int32_t) inst->instanceId, inst };
+        entries[i] = entry;
+    }
+    const DrawOrderEntry* sorted = sortDrawOrder(entries, count);
+    arrsetlen(runner->cachedDrawables, listed + count);
+    Drawable* drawables = runner->cachedDrawables;
+    // From the last one on, so that everything moves only once
+    int32_t end = listed;
+    for (int32_t n = count - 1; n >= 0; n--) {
+        int32_t depth = sorted[n].depth, tilesBefore = countTilesDownTo(depth);
+        int32_t place = findPlaceOfInstance(drawables, end, depth, sorted[n].order, tilesBefore);
+        if (place > 0 && drawables[place - 1].type == DRAWABLE_TILES && drawables[place - 1].tiles.first + drawables[place - 1].tiles.count > tilesBefore)
+            return false; // in the middle of a run of tiles
+        memmove(&drawables[place + n + 1], &drawables[place], (size_t) (end - place) * sizeof(Drawable));
+        Drawable* d = &drawables[place + n];
+        ZERO_STRUCT(*d);
+        d->type = DRAWABLE_INSTANCE;
+        d->depth = depth;
+        d->instanceId = sorted[n].order;
+        d->instance = sorted[n].instance;
+        end = place;
+    }
+    runner->drawableListInstances = first + count;
+    return true;
+}
+
+// Takes an instance that is about to be freed out of an older game's list: only its entry's instance for now, so that
+// the entries move once for all of them (dropLegacyDrawables). Returns false if the list can't be kept.
+static bool removeLegacyInstanceDrawable(Runner* runner, const Instance* inst) {
+    int32_t listed = (int32_t) arrlen(runner->cachedDrawables);
+    int32_t place = findPlaceOfInstance(runner->cachedDrawables, listed, inst->depth, (int32_t) inst->instanceId, countTilesDownTo(inst->depth));
+    if (place == listed) return false;
+    Drawable* d = &runner->cachedDrawables[place];
+    if (d->type != DRAWABLE_INSTANCE || d->instance != inst) return false;
+    d->instance = nullptr;
+    runner->drawableListInstances--;
+    return true;
+}
+
+static void dropLegacyDrawables(Runner* runner) {
+    Drawable* drawables = runner->cachedDrawables;
+    int32_t kept = 0;
+    repeat(arrlen(drawables), i) {
+        const Drawable* d = &drawables[i];
+        if (d->type == DRAWABLE_INSTANCE && d->instance == nullptr) continue;
+        // Runs of tiles that nothing comes between any more are one.
+        if (d->type == DRAWABLE_TILES && kept > 0 && drawables[kept - 1].type == DRAWABLE_TILES) {
+            drawables[kept - 1].tiles.count += d->tiles.count;
+            continue;
+        }
+        if (kept != (int32_t) i) drawables[kept] = *d;
+        kept++;
+    }
+    arrsetlen(runner->cachedDrawables, kept);
 }
 
 // The tiles and offsets of a run of tiles, gathered for drawTileRun, kept for
@@ -1546,8 +1648,13 @@ static void layerTileGatherNoteLayer(Runner* runner, LayerTileGather* g, int32_t
 }
 
 static void rebuildDrawableCacheIfDirty(Runner* runner) {
-    if (!runner->drawableListStructureDirty && !runner->drawableListSortDirty) return;
+    if (!runner->drawableListStructureDirty && !runner->drawableListSortDirty && !runner->drawableListInstancesAdded) return;
     bool legacy = !DataWin_isVersionAtLeast(runner->dataWin, 2, 0, 0, 0);
+    if (runner->drawableListInstancesAdded) {
+        runner->drawableListInstancesAdded = false;
+        if (!addLegacyInstanceDrawables(runner)) runner->drawableListStructureDirty = true;
+        else if (!runner->drawableListSortDirty) return;
+    }
     if (runner->drawableListStructureDirty) {
         arrsetlen(runner->cachedDrawables, 0);
         Room* room = runner->currentRoom;
@@ -1560,6 +1667,7 @@ static void rebuildDrawableCacheIfDirty(Runner* runner) {
         if (legacy) {
             refreshTileOrder(room);
             if (room->tileCount != 0 || !rebuildLegacyInstanceDrawables(runner)) rebuildLegacyDrawables(runner, true);
+            runner->drawableListInstances = (int32_t) arrlen(runner->instances);
             runner->drawableListStructureDirty = false;
             runner->drawableListSortDirty = false;
             return;
@@ -1574,6 +1682,7 @@ static void rebuildDrawableCacheIfDirty(Runner* runner) {
             ZERO_STRUCT(d);
             d.type = DRAWABLE_INSTANCE;
             d.depth = inst->depth;
+            d.instanceId = (int32_t) inst->instanceId;
             d.instance = inst;
             refreshDrawableLayerOrder(runner, &d);
             arrput(runner->cachedDrawables, d);
@@ -1634,6 +1743,7 @@ static bool findNextDrawable(Runner* runner, const DrawKey* last, int32_t* next,
     int32_t tilesBefore = countTilesDownTo(last->depth);
     repeat(arrlen(runner->cachedDrawables), i) {
         Drawable* drawable = &runner->cachedDrawables[i];
+        if (drawable->type != DRAWABLE_TILES && drawable->depth > last->depth) continue;
         if (drawable->type == DRAWABLE_TILES) {
             int32_t drawn = tilesBefore - drawable->tiles.first;
             if (drawn >= drawable->tiles.count) continue;
@@ -1681,7 +1791,7 @@ void Runner_draw(Runner* runner) {
     int32_t tilesDrawn = 0; // how many of the tiles at the cursor were drawn before the list changed
 
     while (true) {
-        if (runner->drawableListSortDirty || runner->drawableListStructureDirty) {
+        if (runner->drawableListSortDirty || runner->drawableListStructureDirty || runner->drawableListInstancesAdded) {
             rebuildDrawableCacheIfDirty(runner);
             drawableCount = (int32_t) arrlen(runner->cachedDrawables);
             tilesDrawn = 0;
@@ -2275,7 +2385,7 @@ static Instance* createAndInitInstance(Runner* runner, int32_t instanceId, int32
     instancesByIdPut(runner, instanceId, inst);
     arrput(runner->instances, inst);
     Runner_addInstanceToObjectLists(runner, inst);
-    runner->drawableListStructureDirty = true;
+    runner->drawableListInstancesAdded = true;
 
 #ifdef ENABLE_VM_TRACING
     if (shgeti(runner->vmContext->instanceLifecyclesToBeTraced, "*") != -1 || shgeti(runner->vmContext->instanceLifecyclesToBeTraced, objDef->name) != -1) {
@@ -3736,7 +3846,16 @@ const char* Runner_getProgramDirectory(Runner* runner) {
     return runner->programDirectory;
 }
 
+bool RValue_instanceRefsMade = false;
+
+// Rewrites instance-tagged ids of destroyed instances to noone. This visits
+// every slot of every instance, so a burst of destroys costs instances x
+// slots each: Undertale's enemy dust frees up to ~150 of ~1100 particles a
+// frame, a million slot checks. Only RValue_makeInstanceRef (GMS2's
+// @@This@@/@@Other@@, method_get_self) makes tagged values, so a game that
+// has never made one (Undertale's WAD 16 code never does) has none to clear.
 static void clearDestroyedInstanceReferences(Runner* runner, Instance* destroyedInst) {
+    if (!RValue_instanceRefsMade) return;
     repeat(arrlen(runner->instances), i) {
         Instance* inst = runner->instances[i];
         if (inst == nullptr || !inst->active || inst->destroyed) continue;
@@ -4037,6 +4156,7 @@ static void Runner_sweepDeadStructs(Runner* runner) {
 void Runner_cleanupDestroyedInstances(Runner* runner) {
     int32_t count = (int32_t) arrlen(runner->instances);
     int32_t writeIdx = 0;
+    bool listKept = !runner->drawableListSortDirty && legacyDrawablesCanBeKept(runner);
     repeat(count, i) {
         Instance* inst = runner->instances[i];
         if (!inst->destroyed) {
@@ -4046,11 +4166,13 @@ void Runner_cleanupDestroyedInstances(Runner* runner) {
             SpatialGrid_markInstanceAsDirty(runner->spatialGrid, inst);
             Runner_removeInstanceLayerElement(runner, inst->instanceId);
             instancesByIdDel(runner, inst->instanceId);
+            // Cached drawables hold raw Instance* that we are about to free; force a rebuild before the next draw unless it was taken out.
+            if (listKept) listKept = removeLegacyInstanceDrawable(runner, inst);
+            if (!listKept) runner->drawableListStructureDirty = true;
             Instance_free(inst);
-            // Cached drawables hold raw Instance* that we just freed; force a rebuild before the next draw.
-            runner->drawableListStructureDirty = true;
         }
     }
+    if (listKept && count > writeIdx) dropLegacyDrawables(runner);
     arrsetlen(runner->instances, writeIdx);
 }
 

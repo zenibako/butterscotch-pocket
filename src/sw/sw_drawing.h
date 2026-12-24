@@ -93,6 +93,7 @@ void swrTiledHeldSpan(SWRenderer* swr, int y, int x0, int x1);
 void swrTiledHeldSpanEnd(SWRenderer* swr);
 void swrGridFlush(SWRenderer* swr);
 bool swrGridHeld(void);
+bool swrTilePicturesHeld(void);
 void swrHeldUnderDiscard(SWRenderer* swr);
 bool swrFillCoversMain(SWRenderer* swr, float x1, float y1, float x2, float y2, float alpha);
 bool swrFillCoversWhole(SWRenderer* swr, float x1, float y1, float x2, float y2);
@@ -100,6 +101,9 @@ bool swrFillCoversWhole(SWRenderer* swr, float x1, float y1, float x2, float y2)
 bool swrDrawWavedPicture(SWRenderer* swr, const SWTexture* texture, int sx, int sy, int width, const SWWavedPicture* picture,
                          float fillY1, float fillY2);
 void swrOverlayFlushForState(SWRenderer* swr);
+// The longest side, in pixels, of what swrDrawSpeck draws
+#define SWR_SPECK_MAX_SIDE 16
+bool swrDrawSpeck(SWRenderer* swr, const SWTexture* texture, float x, float y, int dw, int dh, int sx, int sy, int sw, int sh, uint32_t tintColor);
 void swrDrawSprite(Renderer* renderer, float dx, float dy, float dw, float dh, SWTexture* texture, int sx, int sy, int sw, int sh, uint32_t tintColor, float alpha);
 enum { SWR_CONTRAST_NONE, SWR_CONTRAST_GLYPH, SWR_CONTRAST_BUTTON, SWR_CONTRAST_UI_GLYPH, SWR_CONTRAST_BUBBLE_GLYPH };
 void swrDrawContrastSprite(Renderer* renderer, float dx, float dy, float dw, float dh, SWTexture* texture,

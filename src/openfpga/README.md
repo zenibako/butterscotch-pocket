@@ -121,6 +121,7 @@ make mirrored-layers-fixture # checks stacks of mirrored layers (Deltarune's cre
 make turned-sprites-fixture  # checks turned sprites (spinning bullets) against the general loop, pixel by pixel
 make picture-runs-fixture    # checks pictures copied by their opaque runs, background pipes and kept rasters (stopped vines in warning tints too) against plain draws
 make flowey-stalks-fixture   # checks Flowey's held side-stalk poses drawn from kept copies against texel-by-texel draws
+make specks-fixture          # checks small sprites of one solid colour, drawn the short way, against the usual one
 make glowing-text-fixture    # checks Deltarune's glowing letters in one pass against the nine draws of each
 make bench-scene-fixture     # builds asset-free benchmark room/live-object checks
 make spatial-grid-fixture    # builds asset-free grid recovery/update checks
