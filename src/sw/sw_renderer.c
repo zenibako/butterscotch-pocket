@@ -424,7 +424,10 @@ static void SWRenderer_destroy(Renderer* renderer)
     swrFreeTexture(swr->floweyPipeBackdrop);
     swrFreeTexture(swr->floweyStalkEyePipes);
     for (unsigned pose = 0; pose < SWR_FLOWEY_STALK_POSES; ++pose)
+    {
         swrFreeTexture(swr->floweyStalkPoses[pose]);
+        swrFreeTexture(swr->floweyStalkCopies[pose]);
+    }
     free(swr->textures);
     swr->textureCount = 0;
     swr->totalTextureCount = 0;
@@ -635,6 +638,15 @@ static void SWRenderer_endGUI(Renderer* renderer)
     UNIMP2();
 }
 
+// BS_NO_FLOWEY_STALK_COPY=1 (desktop) draws the held stalk poses texel by
+// texel every time, instead of from kept copies drawn by their runs.
+static bool swrFloweyStalkCopiesOn(void)
+{
+    static int off = -1;
+    if (off < 0) off = getenv("BS_NO_FLOWEY_STALK_COPY") != NULL;
+    return !off;
+}
+
 static bool swrDrawFloweySideStalk(SWRenderer* swr, int32_t item, float x, float y,
                                   float originX, float originY, float xscale, uint32_t color)
 {
@@ -652,6 +664,8 @@ static bool swrDrawFloweySideStalk(SWRenderer* swr, int32_t item, float x, float
         if (!(swr->floweyStalkLoadTried & (1u << pose))) {
             swr->floweyStalkLoadTried |= (uint16_t) (1u << pose);
             swr->floweyStalkPoses[pose] = swrLoadPackedFloweyStalk(swr, pose, tpag->sourceWidth / 2, tpag->sourceHeight / 2);
+            // A baked pose is never changed after this: its draws may go by its runs.
+            if (swr->floweyStalkPoses[pose] != NULL) swr->floweyStalkPoses[pose]->immutable = swrFloweyStalkCopiesOn();
         }
         SWTexture* packed = swr->floweyStalkPoses[pose];
         if (packed != NULL && swrDrawPackedFloweyStalk(&swr->base, packed, dx, dy, xscale < 0.0f, color))
@@ -660,7 +674,8 @@ static bool swrDrawFloweySideStalk(SWRenderer* swr, int32_t item, float x, float
         if (texture == NULL) return false;
         return swrDrawFloweyStalkHalf(&swr->base, texture, dx, dy,
             tpag->sourceX - texture->originX, tpag->sourceY - texture->originY,
-            tpag->sourceWidth, tpag->sourceHeight, xscale < 0.0f, color, pose);
+            tpag->sourceWidth, tpag->sourceHeight, xscale < 0.0f, color, pose,
+            swrFloweyStalkCopiesOn() ? &swr->floweyStalkCopies[pose] : NULL);
     }
     return false;
 }

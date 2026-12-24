@@ -200,6 +200,7 @@ typedef struct
     SWTexture* floweyPipeBackdrop;
     SWTexture* floweyStalkEyePipes;
     SWTexture* floweyStalkPoses[SWR_FLOWEY_STALK_POSES];
+    SWTexture* floweyStalkCopies[SWR_FLOWEY_STALK_POSES]; // made from the half-size copies when no pose was baked
     uint16_t floweyStalkLoadTried;
     int32_t floweyTrimItems[5];
     int32_t floweyBackdropItems[4];

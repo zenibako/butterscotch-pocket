@@ -225,6 +225,10 @@ jobs:
             PC_OBJ_DIR="$PWD/out/.obj/sanitized-undertale" \
             PC_EXTRA_CFLAGS="-g -O1 -fno-omit-frame-pointer -fsanitize=address,undefined -fno-sanitize=alignment"
           ./bs_pc_clipping_picture_runs_fixture
+          make flowey-stalks-fixture WADS="16 17" PC_BIN=bs_pc_clipping \
+            PC_OBJ_DIR="$PWD/out/.obj/sanitized-undertale" \
+            PC_EXTRA_CFLAGS="-g -O1 -fno-omit-frame-pointer -fsanitize=address,undefined -fno-sanitize=alignment"
+          ./bs_pc_clipping_flowey_stalks_fixture
           make glowing-text-fixture WADS="16 17" PC_BIN=bs_pc_clipping \
             PC_OBJ_DIR="$PWD/out/.obj/sanitized-undertale" \
             PC_EXTRA_CFLAGS="-g -O1 -fno-omit-frame-pointer -fsanitize=address,undefined -fno-sanitize=alignment"

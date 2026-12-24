@@ -125,8 +125,8 @@ static void checkFloweyStalkHalf(void)
     swr.blendMode = bm_normal;
     const uint32_t shade = 0x999999;
     uintpixel_t tintColor = swrConvertPixel(shade);
-    if (!swrDrawFloweyStalkHalf(&swr.base, texture, 4, -2, 1, 1, 6, 4, true, 0xffffff, 0) ||
-        !swrDrawFloweyStalkHalf(&swr.base, texture, 4, 2, 1, 1, 6, 4, false, shade, 0) ||
+    if (!swrDrawFloweyStalkHalf(&swr.base, texture, 4, -2, 1, 1, 6, 4, true, 0xffffff, 0, NULL) ||
+        !swrDrawFloweyStalkHalf(&swr.base, texture, 4, 2, 1, 1, 6, 4, false, shade, 0, NULL) ||
         actual[0] != colors[1] || actual[1] != colors[0] || actual[2] || actual[3] ||
         actual[6] != tint(tintColor, colors[0]) || actual[7] != tint(tintColor, colors[1]) ||
         actual[10] != tint(tintColor, colors[0]) || actual[11] != tint(tintColor, colors[1])) {

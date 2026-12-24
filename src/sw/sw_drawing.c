@@ -7831,8 +7831,31 @@ bool swrDrawPackedFloweyStalk(Renderer* renderer, SWTexture* texture, float dx, 
 #endif
 }
 
+#ifdef SW_HAS_PREMUL_BLEND
+// The half-size texels of a held pose as a picture of its own that does not
+// change, so that its draws can go by its runs of opaque texels
+// (swrOpaqueRuns) like any other such picture. NULL if memory is short.
+static SWTexture* swrCopyFloweyStalk(const SWTexture* half, int sx, int sy, int w, int h)
+{
+    SWTexture* copy = calloc(1, sizeof(*copy));
+    uintpixel_t* buffer = copy != NULL ? malloc((size_t) w * h * sizeof(*buffer)) : NULL;
+    if (buffer == NULL) {
+        free(copy);
+        return NULL;
+    }
+    for (int y = 0; y < h; ++y)
+        memcpy(buffer + (size_t) y * w, half->buffer + (size_t) (sy + y) * half->width + sx, (size_t) w * sizeof(*buffer));
+    copy->buffer = buffer;
+    copy->width = (uint16_t) w;
+    copy->height = (uint16_t) h;
+    copy->immutable = true;
+    return copy;
+}
+#endif
+
 bool swrDrawFloweyStalkHalf(Renderer* renderer, SWTexture* texture, float dx, float dy,
-                           int sx, int sy, int sw, int sh, bool mirrored, uint32_t color, unsigned pose)
+                           int sx, int sy, int sw, int sh, bool mirrored, uint32_t color, unsigned pose,
+                           SWTexture** copy)
 {
 #ifdef SW_HAS_PREMUL_BLEND
     SWRenderer* swr = (SWRenderer*) renderer;
@@ -7857,6 +7880,11 @@ bool swrDrawFloweyStalkHalf(Renderer* renderer, SWTexture* texture, float dx, fl
 #else
     (void) pose;
 #endif
+    if (copy != NULL) {
+        if (*copy == NULL) *copy = swrCopyFloweyStalk(&half, sx, sy, sw / 2, sh / 2);
+        if (*copy != NULL)
+            return swrDrawFloweyStalkPixels(renderer, *copy, dx, dy, 0, 0, sw / 2, sh / 2, mirrored, color);
+    }
     // The view reads the source's halfBuffer: the source stays pinned (#103).
     SWTexturePin pin = { texture, swr->texturePins };
     swr->texturePins = &pin;
@@ -7865,7 +7893,7 @@ bool swrDrawFloweyStalkHalf(Renderer* renderer, SWTexture* texture, float dx, fl
     return drawn;
 #else
     (void) renderer; (void) texture; (void) dx; (void) dy;
-    (void) sx; (void) sy; (void) sw; (void) sh; (void) mirrored; (void) color; (void) pose;
+    (void) sx; (void) sy; (void) sw; (void) sh; (void) mirrored; (void) color; (void) pose; (void) copy;
     return false;
 #endif
 }

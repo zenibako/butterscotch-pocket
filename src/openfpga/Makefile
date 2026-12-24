@@ -381,6 +381,10 @@ picture-runs-fixture: $(PC_OBJS)
 	$(PC_CC) $(ALL_PC_CFLAGS) $(PC_SDL_CFLAGS) tests/picture-runs.c $(filter-out $(PC_OBJ_DIR)/main.o $(filter %/sw_drawing.o %/sw_renderer.o,$(PC_OBJS)),$(PC_OBJS)) $(PC_SDL_LIBS) $(PC_EXTRA_CFLAGS) -lm -o $(PC_BIN)_picture_runs_fixture
 
 # Asset-free check that Deltarune's glowing letters in one pass are the nine draws they stand in for.
+.PHONY: flowey-stalks-fixture
+flowey-stalks-fixture: $(PC_OBJS)
+	$(PC_CC) $(ALL_PC_CFLAGS) $(PC_SDL_CFLAGS) tests/flowey-stalks.c $(filter-out $(PC_OBJ_DIR)/main.o $(filter %/sw_drawing.o %/sw_renderer.o,$(PC_OBJS)),$(PC_OBJS)) $(PC_SDL_LIBS) $(PC_EXTRA_CFLAGS) -lm -o $(PC_BIN)_flowey_stalks_fixture
+
 .PHONY: glowing-text-fixture
 glowing-text-fixture: $(PC_OBJS)
 	$(PC_CC) $(ALL_PC_CFLAGS) $(PC_SDL_CFLAGS) tests/glowing-text.c $(filter-out $(PC_OBJ_DIR)/main.o $(filter %/sw_renderer.o,$(PC_OBJS)),$(PC_OBJS)) $(PC_SDL_LIBS) $(PC_EXTRA_CFLAGS) -lm -o $(PC_BIN)_glowing_text_fixture

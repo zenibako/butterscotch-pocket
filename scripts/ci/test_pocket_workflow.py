@@ -115,7 +115,7 @@ class PocketWorkflowTests(unittest.TestCase):
             ("bs_pc_clipping_sprite_clipping_fixture", []), ("bs_pc_clipping_solid_fill_fixture", []),
             ("bs_pc_clipping_waved_picture_fixture", []), ("bs_pc_clipping_mirrored_layers_fixture", []),
             ("bs_pc_clipping_turned_sprites_fixture", []), ("bs_pc_clipping_picture_runs_fixture", []),
-            ("bs_pc_clipping_glowing_text_fixture", []),
+            ("bs_pc_clipping_flowey_stalks_fixture", []), ("bs_pc_clipping_glowing_text_fixture", []),
             ("bs_pc_fonts_font_sampling_fixture", []),
             *[("bs_pc_fonts_menu_fixture", [str(height)]) for height in (0, 6, 16, 24)],
             ("bs_pc_battle_undertale_battle_contrast_fixture", []),
@@ -153,7 +153,7 @@ class PocketWorkflowTests(unittest.TestCase):
                 configurations.append(flags)
         sanitized = [f for f in configurations if "-fsanitize=address,undefined" in f.get("PC_EXTRA_CFLAGS", "")]
         undertale = [f for f in sanitized if f.get("GAME", "undertale") == "undertale"]
-        self.assertEqual(len(undertale), 15)  # font/menu link separately
+        self.assertEqual(len(undertale), 16)  # font/menu link separately
         self.assertEqual(len({f["PC_OBJ_DIR"] for f in undertale}), 1)
         self.assertEqual(len({(f["WADS"], f["PC_EXTRA_CFLAGS"]) for f in undertale}), 1)
         deltarune = [f for f in sanitized if f.get("GAME") == "deltarune"]
