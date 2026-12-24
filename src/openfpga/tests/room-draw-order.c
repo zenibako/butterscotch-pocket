@@ -280,10 +280,16 @@ static void checkKeptList(void) {
     /* One that isn't drawn by itself any more leaves the list only when that is made again. */
     for (int i = 0; i < arrlen(runner.particleSystemPool); i++)
         if (runner.particleSystemPool[i].used && !runner.particleSystemPool[i].automaticDraw) return;
-    bool added = runner.drawableListInstancesAdded, sorted = runner.drawableListSortDirty;
-    uint32_t stamp = drawRankStamp;
+    /* As rebuildDrawableCacheIfDirty does it, but this has to know whether the new ones could be put in. */
+    bool added = runner.drawableListInstancesAdded, keptUp = !runner.drawableListSortDirty;
+    if (added) {
+        runner.drawableListInstancesAdded = false;
+        if (!addLegacyInstanceDrawables(&runner)) {
+            runner.drawableListStructureDirty = true;
+            keptUp = false;
+        }
+    }
     rebuildDrawableCacheIfDirty(&runner);
-    bool keptUp = !sorted && drawRankStamp == stamp; /* one that is made again has another stamp */
     int32_t count = (int32_t) arrlen(runner.cachedDrawables);
     assert(count <= (int32_t) (sizeof kept / sizeof kept[0]));
     if (count > 0) memcpy(kept, runner.cachedDrawables, (size_t) count * sizeof(Drawable));
