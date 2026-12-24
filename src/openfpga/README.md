@@ -263,7 +263,7 @@ stage it into a separate SDK. The staging script refuses an OS checkout that doe
 that fsync-capable revision.
 
 There os20 runs its dual-issue CPU and RAM at 95 MHz with the save-state
-controller (seed 32 in pocket-runtime-7635e76). That build misses setup
+controller (seed 32 in pocket-runtime-e26e2ea). That build misses setup
 timing at the slow 85C corner (WNS -0.211 ns). Staging refuses
 a build with negative slack unless you pass `--allow-timing-miss`, and prints
 the worst slack either way:
