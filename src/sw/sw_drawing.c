@@ -101,7 +101,8 @@ static bool swrHalfStart(const SWTexture* texture, SWHalfWork* work)
     size_t texels = (size_t) halfW * halfH;
     // One allocation: the texels, each row's bounds, then room for the coverage should it be needed.
     uintpixel_t* half = (uintpixel_t*) malloc(texels * sizeof(uintpixel_t) + (size_t) halfH * 4 * sizeof(uint16_t) + texels);
-    *work = (SWHalfWork) { half, 0, false, false };
+    memset(work, 0, sizeof(*work));
+    work->half = half;
     return half != NULL;
 }
 
@@ -7541,7 +7542,8 @@ static bool swrFloweyArtStart(int sx, int sy, int sw, int sh, int kind, SWFlowey
     size_t pixels = (size_t) width * height;
     SWFloweyArtRows* art = malloc(sizeof(*art) + height * sizeof(SWBoxRow) +
                                   pixels * sizeof(uintpixel_t) * (kind == SWR_FLOWEY_ART_ARM ? 2 : 1));
-    *work = (SWFloweyArtWork) { art, 0 };
+    memset(work, 0, sizeof(*work));
+    work->art = art;
     if (art == NULL) return false;
     *art = (SWFloweyArtRows) { sx, sy, sw, sh, width, height, kind };
     return true;

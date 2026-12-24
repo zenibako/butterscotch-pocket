@@ -5242,7 +5242,7 @@ void SWRenderer_floweyAheadRun(Renderer* renderer, const int32_t* halves, int co
         if (swr->floweyAheadHalfOf != texture) {
             // The one before was drawn, or its texture given up, before its copy was whole.
             free(swr->floweyAheadHalf.half);
-            swr->floweyAheadHalf = (SWHalfWork) { 0 };
+            memset(&swr->floweyAheadHalf, 0, sizeof(swr->floweyAheadHalf));
             swr->floweyAheadHalfOf = texture;
         }
         SwrAheadResult result = swrMakeHalfTexture(texture, &swr->floweyAheadHalf,
@@ -5258,7 +5258,7 @@ void SWRenderer_floweyAheadRun(Renderer* renderer, const int32_t* halves, int co
         if (texture == NULL || texture->floweyArtRows != NULL) return;
         if (swr->floweyAheadArtOf != texture) {
             free(swr->floweyAheadArt.art);
-            swr->floweyAheadArt = (SWFloweyArtWork) { 0 };
+            memset(&swr->floweyAheadArt, 0, sizeof(swr->floweyAheadArt));
             swr->floweyAheadArtOf = texture;
         }
         const TexturePageItem* tpag = &renderer->dataWin->tpag.items[item];
@@ -5336,10 +5336,10 @@ void SWRenderer_floweyAheadEnd(Renderer* renderer, const int32_t* halves, int co
     swrFreeTexture(swr->floweyAheadEyes);
     swr->floweyAheadEyes = NULL;
     free(swr->floweyAheadHalf.half);
-    swr->floweyAheadHalf = (SWHalfWork) { 0 };
+    memset(&swr->floweyAheadHalf, 0, sizeof(swr->floweyAheadHalf));
     swr->floweyAheadHalfOf = NULL;
     free(swr->floweyAheadArt.art);
-    swr->floweyAheadArt = (SWFloweyArtWork) { 0 };
+    memset(&swr->floweyAheadArt, 0, sizeof(swr->floweyAheadArt));
     swr->floweyAheadArtOf = NULL;
     swr->floweyAheadStep = swr->floweyAheadRow = swr->floweyAheadEyeStep = swr->floweyAheadEyeRow = 0;
     swr->floweyAheadPiece = 0;
