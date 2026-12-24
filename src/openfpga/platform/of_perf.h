@@ -84,6 +84,7 @@ void ofPerfAddSleep(uint64_t nanos);
 #define OF_DRAW_KINDS 5
 void platformDrawProfile(int kind, uint64_t nanos);
 void platformDrawCount(int kind);
+void platformDrawCounts(int kind, int count);
 #define OF_DRAW_TICK_NANOS 5000000u
 void platformBusyTick(void);
 void ofAudioRoomChange(void);

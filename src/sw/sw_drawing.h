@@ -100,6 +100,13 @@ bool swrDrawWavedPicture(SWRenderer* swr, const SWTexture* texture, int sx, int 
 void swrOverlayFlushForState(SWRenderer* swr);
 // The longest side, in pixels, of what swrDrawSpeck draws
 #define SWR_SPECK_MAX_SIDE 16
+typedef struct {
+    float x, y;        // where the picture goes, as SWRenderer_drawSprite works it out
+    int16_t w, h;      // its size there
+    uintpixel_t color; // of all of it, tinted
+} SWSpeck;
+// Draws specks of one opaque colour each, in order, and returns how many: the next one has to take the usual way.
+int32_t swrDrawSpecks(SWRenderer* swr, const SWSpeck* specks, int32_t count);
 bool swrDrawSpeck(SWRenderer* swr, const SWTexture* texture, float x, float y, int dw, int dh, int sx, int sy, int sw, int sh, uint32_t tintColor);
 void swrDrawSprite(Renderer* renderer, float dx, float dy, float dw, float dh, SWTexture* texture, int sx, int sy, int sw, int sh, uint32_t tintColor, float alpha);
 enum { SWR_CONTRAST_NONE, SWR_CONTRAST_GLYPH, SWR_CONTRAST_BUTTON, SWR_CONTRAST_UI_GLYPH, SWR_CONTRAST_BUBBLE_GLYPH };
