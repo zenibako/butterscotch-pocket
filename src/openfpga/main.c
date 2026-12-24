@@ -23,7 +23,6 @@
 #ifdef OF_PC
 extern bool swrTileLayerFast;
 extern bool swrMirrorMerge;      /* butterscotch/src/sw/sw_drawing.c */
-extern int swrMirrorFaintAlpha;
 #endif
 
 #include <stdio.h>
@@ -242,11 +241,9 @@ int main(int argc, char **argv) {
     if (getenv("BS_UNCAPPED") != NULL && !ofBenchPaced()) ofPlatformSetUncapped(true);
     if (getenv("BS_SMOOTH") != NULL) ofPlatformSetSmoothLowres(true);
     if (getenv("BS_FULL_SCREEN") != NULL) ofPlatformSetFullScreen(strcmp(getenv("BS_FULL_SCREEN"), "0") != 0);
-    /* BS_NO_MIRROR=1 draws mirrored layers the ordinary way; BS_MIRROR_FAINT=<alpha of 256> sets how faint
-     * a mirrored layer has to be to be left out (4 leaves none out). For comparing frames. */
+    /* BS_NO_MIRROR=1 draws mirrored layers the ordinary way, for comparing frames. */
     if (getenv("BS_NO_MIRROR") != NULL) swrMirrorMerge = false;
     if (getenv("BS_NO_TILELAYER") != NULL) swrTileLayerFast = false;
-    if (getenv("BS_MIRROR_FAINT") != NULL) ofPlatformSetMirrorFaint(atoi(getenv("BS_MIRROR_FAINT")));
     /* BS_SKIP=<n> draws only every nth frame, to check that a skipped frame leaves the game where a drawn
      * one would. */
     if (getenv("BS_SKIP") != NULL) ofPlatformSetForcedSkip(atoi(getenv("BS_SKIP")));

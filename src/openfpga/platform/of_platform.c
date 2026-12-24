@@ -137,7 +137,6 @@ static void setSmoothLowres(bool on) {
 static uint64_t g_modeShownUntil = 0;
 extern bool swrSmoothMinify; /* butterscotch/src/sw/sw_drawing.c */
 extern bool swrSkipFrame;
-extern int swrMirrorFaintAlpha;
 extern bool swrFavorSpeed;
 static int g_modeW = 0; /* 0 until the first frame sets a mode */
 static int g_modeH = 0;
@@ -295,13 +294,10 @@ void ofPlatformSetHiresAllowed(bool allowed) {
 static int32_t visibleWidth(Runner *runner);
 
 /* The two performance settings. Accuracy draws everything as the game asks.
- * Speed gives up five things for time:
- *   - 640x480 rooms are drawn at 320x240 with 2x2 averaging;
- *   - mirrored blend layers too faint to move a 16-bit channel by more than
- *     one step are left out (swrMirrorFaintAlpha);
- *   - a stack of mirrored layers is worked out for every second pixel each
- *     way, and sprite draws at 8/256 opacity or less are left out
- *     (swrFavorSpeed);
+ * Speed gives up four things for time:
+ *   - 640x480 rooms are drawn at 320x240 with 2x2 averaging, but for the
+ *     battles a game keeps at full size (speedHalfBattle);
+ *   - sprite draws at 8/256 opacity or less are left out (swrFavorSpeed);
  *   - small filled circles (4 pixels across or less) are stamped from kept
  *     patterns, which can move an edge pixel (swrFillSmallDot, swrFavorSpeed);
  *   - frames are skipped when the game is running behind (below).
@@ -315,7 +311,6 @@ static int32_t visibleWidth(Runner *runner);
  * debt is capped, at one frame (a battle: a frame and a half), so a long stall
  * (a room load) is not chased with a burst of fast frames. No two frames in a
  * row are skipped. */
-#define OF_SPEED_FAINT_ALPHA 8
 #define OF_SKIP_DEBT_NANOS 16000000ull
 #define OF_SKIP_DEBT_CAP_NANOS 33000000ull
 #define OF_SKIP_DEBT_CAP_BATTLE_NANOS 50000000ull
@@ -325,19 +320,14 @@ static int32_t visibleWidth(Runner *runner);
 static uint64_t g_debtNanos = 0;
 static uint64_t g_debtCap = OF_SKIP_DEBT_CAP_NANOS;
 static bool g_skipThisFrame = false;
-static int g_faintOverride = -1;
 static int g_forceSkip = 0;
 #ifdef OF_PC
 static int g_dumpFrame = 0;
 static int g_dumpTarget = -2;
 #endif
 
-/* Desktop test aids: a fixed threshold regardless of Performance Mode, and
- * skipping all but every nth frame whatever the clock says. */
-void ofPlatformSetMirrorFaint(int alpha) {
-    g_faintOverride = alpha;
-}
-
+/* A desktop test aid: skipping all but every nth frame whatever the clock
+ * says. */
 void ofPlatformSetForcedSkip(int every) {
     g_forceSkip = every;
 }
@@ -511,7 +501,6 @@ bool platformGetWindowSize(int32_t *outW, int32_t *outH) {
     bool lowres = g_smoothLowres && !(ofGame.speedFullResBattles && battle && !g_battleHalf);
     bool hires = g_hiresAvailable && !lowres && shown > OF_SCREEN_W;
     swrSmoothMinify = lowres;
-    swrMirrorFaintAlpha = g_faintOverride >= 0 ? g_faintOverride : g_smoothLowres ? OF_SPEED_FAINT_ALPHA : 0;
     swrFavorSpeed = g_smoothLowres;
     bool floweyRoom = false;
 #ifdef GAME_UNDERTALE

@@ -19,7 +19,6 @@ extern bool swrSmoothMinify;
 extern bool swrSkipFrame;
 #define SWR_SKIPPED(swr) (swrSkipFrame && !(swr)->drawingToSurface)
 extern bool swrMirrorMerge;
-extern int swrMirrorFaintAlpha;
 extern bool swrFavorSpeed;
 // When false, GMS2 tile layers are drawn cell by cell through drawSpritePart (for comparing).
 extern bool swrTileLayerFast;

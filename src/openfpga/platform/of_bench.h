@@ -87,7 +87,6 @@ void ofPlatformSetDebugMode(bool enabled);
 /* Turns the script profiler on from the start, reporting every `frames` frames (0: the default). */
 void ofPlatformSetScriptProfile(int frames);
 void ofPlatformSetUncapped(bool uncapped);
-void ofPlatformSetMirrorFaint(int alpha);
 void ofPlatformSetForcedSkip(int every);
 int ofPlatformForcedSkip(void);
 /* What a 4 KB direct read costs, in tenths of a millisecond, by what came
