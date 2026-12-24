@@ -12,9 +12,9 @@
   },
   "runtime": {
     "repository": "zenibako/openfpgaCore",
-    "commit": "e9353ce8dc27cccf5680f9a58f77aa125a638807",
-    "release_tag": "pocket-runtime-e9353ce",
-    "release_commit": "e9353ce8dc27cccf5680f9a58f77aa125a638807",
+    "commit": "7635e769d9ebe296ca8c521de58136086948f82e",
+    "release_tag": "pocket-runtime-7635e76",
+    "release_commit": "7635e769d9ebe296ca8c521de58136086948f82e",
     "variant": "os20",
     "savestates": true,
     "clock_mhz": 95,
@@ -27,8 +27,8 @@
     "version": "13.2.0-11ubuntu1+12"
   },
   "sha256": {
-    "release/sdk.tar.gz": "b3f1dfb8cb2313e9c3109b55f2bbadb196fbbde339f46febc388316da094f545",
-    "release/runtime/SAVESTATES_RUNTIME.json": "ff848c7508365f9da02fdce21a004f86872590fa2ad8dbd76aece309d8ae28af",
+    "release/sdk.tar.gz": "b73e25aafe3001e9a3cec3d167f5263e296313d445a2b752d1d9ae1097334903",
+    "release/runtime/SAVESTATES_RUNTIME.json": "fe5b0034e2fc9c41c04a6ad8535d51fbed734f5b49f077941ab6a619752b3d32",
     "release/runtime/loader.bin": "fc1f8d37eb0fb322006b4428f0b59d2801c9b74978bd3f24103f5f9bbfca3c99",
     "release/runtime/os.bin": "6f3df3d8f77be7407324924107ef056ef6ff0d5c1a837008fd37398b472df7dc",
     "release/runtime/os20.rbf_r": "fcb53617f25298b3b22d185f674ce8bfd344abfd7970fee304bd7d251e8010d8"
