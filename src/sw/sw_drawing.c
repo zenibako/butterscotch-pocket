@@ -7233,6 +7233,7 @@ static bool swrVineReuseOn(void)
 enum { SWR_RASTER_SLOTS = 64, SWR_TURNED_SLOTS = 128, SWR_RASTER_CAPACITY = 128,
        SWR_RASTER_BYTES = 192 * 1024, SWR_RASTER_BUILDS = 8,
        SWR_VINE_SLOTS = 12, SWR_VINE_BYTES = 256 * 1024, SWR_VINE_REUSE_SLOTS = 24, SWR_VINE_BUILDS = 16,
+       SWR_VINE_MOVE = 8, // the furthest a kept vine is moved, in pixels each way
        SWR_SPEED_VINE_SLOTS = 16, SWR_SPEED_VINE_BUILDS = 2,
        SWR_EYE_SIZE = 40, SWR_EYE_BYTES = 128 * 1024, SWR_EYE_BUILDS = 2,
        SWR_TOTAL_RASTER_BYTES = SWR_RASTER_BYTES + SWR_VINE_BYTES + SWR_EYE_BYTES };
@@ -7412,6 +7413,31 @@ static SWRotatedRaster* swrBuildVineRaster(SWRenderer* swr, SWRotatedRasterCache
     return entry;
 }
 
+// A raster kept of a long vine holds only what was in the viewport when it was made. Moved a few pixels (Flowey's
+// room shakes as his vines stop), it lacks what comes in at the edges: those rows and columns are drawn here.
+static void swrDrawMovedVineEdges(SWRenderer* swr, SWTexture* texture, int x, int y, const SWRasterKey* key,
+                                  int movedX, int movedY, uintpixel_t color)
+{
+    int portX = swr->portX, portY = swr->portY, portW = swr->portW, portH = swr->portH, maxX = swr->maxX, maxY = swr->maxY;
+    int rows = swrMin(swrAbs(movedY), portH), cols = swrMin(swrAbs(movedX), portW);
+    for (int side = 0; side < 2; ++side) {
+        if ((side == 0 ? rows : cols) == 0 || (side == 1 && rows == portH)) continue;
+        if (side == 0) {
+            swr->portX = portX; swr->portW = portW;
+            swr->portY = movedY > 0 ? portY : portY + portH - rows; swr->portH = rows;
+        } else {
+            swr->portX = movedX > 0 ? portX : portX + portW - cols; swr->portW = cols;
+            swr->portY = movedY > 0 ? portY + rows : portY; swr->portH = portH - rows;
+        }
+        swr->maxX = swr->portX + swr->portW;
+        swr->maxY = swr->portY + swr->portH;
+        swrDrawSpriteRotatedInternal(&swr->base, x, y, key->dw, key->dh, texture, key->sx, key->sy, key->sw, key->sh,
+                                     color, 256, key->angle, key->px, key->py, NULL, false);
+    }
+    swr->portX = portX; swr->portY = portY; swr->portW = portW; swr->portH = portH;
+    swr->maxX = maxX; swr->maxY = maxY;
+}
+
 static SWRasterPath swrDrawRotatedRaster(SWRenderer* swr, SWTexture* texture, int x, int y,
                                          const SWRasterKey* key, bool stationary, bool speedVine, bool turned,
                                          uintpixel_t replayTint)
@@ -7437,13 +7463,28 @@ static SWRasterPath swrDrawRotatedRaster(SWRenderer* swr, SWTexture* texture, in
         swrRotatedRasterBytes += sizeof(*cache);
     }
     const SWRotatedRaster* entry = NULL;
+    // Whole pixels from a half-grid pivot, as above: a stopped vine's raster serves it a few pixels away too.
+    bool movable = stationary && !speedVine && swrVineReuseOn() &&
+                   key->px * 2 == (int) (key->px * 2) && key->py * 2 == (int) (key->py * 2);
+    int movedX = 0, movedY = 0;
     for (int i = 0; i < cache->count; ++i) {
         const SWRotatedRaster* have = cache->entries[(cache->first + i) % SWR_RASTER_CAPACITY];
-        if (memcmp(&have->key.angle, &key->angle, sizeof(key->angle)) == 0 &&
-            memcmp(&have->key, key, sizeof(*key)) == 0) {
+        if (memcmp(&have->key.angle, &key->angle, sizeof(key->angle)) != 0) continue;
+        if (memcmp(&have->key, key, sizeof(*key)) == 0) {
             entry = have;
+            movedX = movedY = 0;
             break;
         }
+        if (!movable || entry != NULL) continue;
+        SWRasterKey placed = *key;
+        placed.screenX = have->key.screenX;
+        placed.screenY = have->key.screenY;
+        if (memcmp(&have->key, &placed, sizeof(placed)) != 0) continue;
+        int awayX = x - placed.screenX, awayY = y - placed.screenY;
+        if (swrAbs(awayX) > SWR_VINE_MOVE || swrAbs(awayY) > SWR_VINE_MOVE) continue;
+        entry = have; // unless there is one of this very place
+        movedX = awayX;
+        movedY = awayY;
     }
     SWRasterPath path = SWR_RASTER_WARM;
     if (entry == NULL) {
@@ -7491,6 +7532,7 @@ static SWRasterPath swrDrawRotatedRaster(SWRenderer* swr, SWTexture* texture, in
             swrCopyPixels(dst, src, count);
         }
     }
+    if (movedX != 0 || movedY != 0) swrDrawMovedVineEdges(swr, texture, x, y, key, movedX, movedY, replayTint);
     return path;
 }
 
