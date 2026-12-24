@@ -401,17 +401,14 @@ static bool battleUiActive(Runner *runner) {
     return enabled;
 }
 
-/* The battles Speed mode keeps at half size (speedHalfBattle): those estimated
- * from the battle-tour measurements of 2026-11-13 to need more than a frame's
- * 33 ms on the Pocket at full size, even drawing every other frame. On the os20
- * 100 MHz release core (device, 2026-11-21) 13 of them held 27.5-29.3 updates/s
- * at full size and moved off the list: 25, 31, 48, 49, 50, 52, 55, 59, 60, 64,
- * 81, 120, 132. They are global.battlegroup values. Battles in the other battle
- * rooms follow g_speedFullBattleRooms below. */
-static const int16_t g_speedHalfBattles[] = {
-    2, 5, 6, 36, 41, 51, 56, 57, 58, 65, 67, 68, 76, 77, 78, 79, 80, 83, 85, 87, 88, 89, 90, 92, 93,
-    94, 101, 121, 123, 124, 128, 129, 133, 134, 135, 256,
-};
+/* The battles Speed mode keeps at half size (speedHalfBattle), as
+ * global.battlegroup values: 85, which held 27 updates/s at full size on the
+ * Pocket (os20 at 95 MHz, 2026-12-24, drawing skipped as Speed does), and
+ * Asgore (101) and Asriel (256), whose attacks take 70 ms a frame and more.
+ * The 33 others measured that day held 28.9 or more, leaving out stalls, over
+ * their first turns, and moved off the list. Battles in the other battle rooms
+ * follow g_speedFullBattleRooms below. */
+static const int16_t g_speedHalfBattles[] = { 85, 101, 256 };
 
 /* The ids those decisions read, found again for each VM (forgetNativeVm) and data file. */
 static int32_t g_speedGroupVar, g_speedIntroVar, g_speedHpVar, g_speedMasterObject, g_encounterObject, g_battlerObject, g_prefetchCharaObject;
