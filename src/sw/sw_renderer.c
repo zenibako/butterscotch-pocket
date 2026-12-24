@@ -839,6 +839,9 @@ static void SWRenderer_drawSprite(Renderer* renderer, int32_t tpagIndex, float x
     dx += x;
     dy += y;
 
+    if (sw <= SWR_SPECK_MAX_SIDE && sh <= SWR_SPECK_MAX_SIDE && alpha == 1.0f && angleDeg == 0.0f && !floweySpeed &&
+        swrDrawSpeck(swr, texture, dx, dy, dw, dh, sx, sy, sw, sh, color)) return;
+
     // Reuse the original rims and mouth trim upright through small rotations.
     if (floweySpeed && color == (color & 0xff) * 0x010101 && alpha == 1.0f &&
         ((tpagIndex == swr->floweyTrimItems[FLOWEY_EYE_OVERLAY] && fabsf(angleDeg) <= 4.0f) ||
@@ -3814,6 +3817,11 @@ static void swrTileRunsDrawPending(SWRenderer* swr)
 // Draws the pictures being held, if any. Everything that draws comes through
 // swrOverlayFlush first, which calls this, so nothing is drawn under them
 // that should have been drawn over.
+bool swrTilePicturesHeld(void)
+{
+    return swrPendingCount != 0;
+}
+
 void swrTileRunsFlush(SWRenderer* swr)
 {
     if (swrPendingCount == 0) return;

@@ -120,6 +120,7 @@ make waved-picture-fixture   # checks Hotland's one-pass lava against the draws 
 make mirrored-layers-fixture # checks stacks of mirrored layers (Deltarune's creation screens) against single draws
 make turned-sprites-fixture  # checks turned sprites (spinning bullets) against the general loop, pixel by pixel
 make picture-runs-fixture    # checks pictures copied by their opaque runs, background pipes and kept rasters against plain draws
+make specks-fixture          # checks small sprites of one solid colour, drawn the short way, against the usual one
 make glowing-text-fixture    # checks Deltarune's glowing letters in one pass against the nine draws of each
 make bench-scene-fixture     # builds asset-free benchmark room/live-object checks
 make spatial-grid-fixture    # builds asset-free grid recovery/update checks
