@@ -42,11 +42,14 @@ static RValue call(const char* function, double a, double b, double c) {
 static int32_t depths[8];
 static int32_t randomDepth(void) { return depths[pick(8)]; }
 
-static void createInstance(void) {
-    if (createdCount == MAX_INSTANCES) return;
+static Instance* createInstanceAtItsDepth(void) {
+    if (createdCount == MAX_INSTANCES) return NULL;
     objects[0].depth = oneIn(2) ? 0 : randomDepth();
-    Instance* inst = Runner_createInstance(&runner, createdCount++, 0, 0);
-    if (oneIn(2)) return;
+    return Runner_createInstance(&runner, createdCount++, 0, 0);
+}
+static void createInstance(void) {
+    Instance* inst = createInstanceAtItsDepth();
+    if (inst == NULL || oneIn(2)) return;
     VMBuiltins_setVariable(vm, inst, BUILTIN_VAR_DEPTH, "depth", RValue_makeReal((GMLReal) randomDepth()), -1);
 }
 static Instance* randomInstance(void) {
@@ -239,14 +242,17 @@ static void createEngine(void) {
 }
 
 /* A list that instances were only put into or taken out of has to be the one that is made from all of them. */
-static unsigned listsKeptUp;
+static unsigned listsKeptUp, listsAddedTo;
 static void checkKeptList(void) {
     static Drawable kept[MAX_INSTANCES * 2 + 1200];
     if (runner.drawableListStructureDirty || tilesUnsettled || !oneIn(3)) return;
     /* One that isn't drawn by itself any more leaves the list only when that is made again. */
     for (int i = 0; i < arrlen(runner.particleSystemPool); i++)
         if (runner.particleSystemPool[i].used && !runner.particleSystemPool[i].automaticDraw) return;
+    bool added = runner.drawableListInstancesAdded, sorted = runner.drawableListSortDirty;
+    uint32_t stamp = drawRankStamp;
     rebuildDrawableCacheIfDirty(&runner);
+    bool keptUp = !sorted && drawRankStamp == stamp; /* one that is made again has another stamp */
     int32_t count = (int32_t) arrlen(runner.cachedDrawables);
     assert(count <= (int32_t) (sizeof kept / sizeof kept[0]));
     if (count > 0) memcpy(kept, runner.cachedDrawables, (size_t) count * sizeof(Drawable));
@@ -256,7 +262,8 @@ static void checkKeptList(void) {
         printf("FAIL: the list that was kept up is another one\n");
         exit(1);
     }
-    listsKeptUp++;
+    if (keptUp) listsKeptUp++;
+    if (keptUp && added) listsAddedTo++;
 }
 
 static void enterRoom(int which) {
@@ -291,7 +298,8 @@ static void playGame(uint32_t game) {
         uint32_t orderBefore = tileOrder.stamp;
         bool sameTiles = frame > 0 && !tilesUnsettled;
         tileChanges = 0;
-        for (int n = (int) pick(oneIn(4) ? 30 : 4); n > 0; n--) change();
+        if (oneIn(3)) { for (int n = (int) pick(12); n > 0; n--) createInstanceAtItsDepth(); } /* nothing else to put in order */
+        else for (int n = (int) pick(oneIn(4) ? 30 : 4); n > 0; n--) change();
         if (oneIn(12)) { enterRoom((int) pick(2)); sameTiles = false; }
         tilesUnsettled = oneIn(10);
         if (tilesUnsettled) { call("tile_layer_depth", randomDepth(), randomDepth(), 0); tileChanges++; }
@@ -321,7 +329,7 @@ int main(int argc, char** argv) {
     uint32_t games = argc > 1 ? (uint32_t) strtoul(argv[1], NULL, 0) : 3000, first = argc > 2 ? (uint32_t) strtoul(argv[2], NULL, 0) : 0;
     createEngine();
     for (uint32_t game = first; game < first + games; game++) playGame(game);
-    assert(runsKept > 0 && midFrameChanges > 0 && listsKeptUp > games);
-    printf("PASS: %u games, %u things drawn in order, %u runs of tiles, %u of them kept, %u changes in the middle of a frame, %u lists kept up\n", games, drawnCount, runCount, runsKept, midFrameChanges, listsKeptUp);
+    assert(runsKept > 0 && midFrameChanges > 0 && listsKeptUp > games / 2 && listsAddedTo > games / 2);
+    printf("PASS: %u games, %u things drawn in order, %u runs of tiles, %u of them kept, %u changes in the middle of a frame, %u lists kept up, %u of them with new instances\n", games, drawnCount, runCount, runsKept, midFrameChanges, listsKeptUp, listsAddedTo);
     return 0;
 }
