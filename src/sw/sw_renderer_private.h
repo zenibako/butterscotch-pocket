@@ -109,6 +109,10 @@ typedef struct
 }
 SWTexture;
 
+// A texture's half-size copy, or Flowey's kept rows of it, while it is being made: the rows done so far.
+typedef struct { uintpixel_t* half; int row; bool partial, hole; } SWHalfWork;
+typedef struct { struct SWFloweyArtRows* art; int row; } SWFloweyArtWork;
+
 const SWButtonCache* swrButtonCache(SWTexture* texture, int sx, int sy, int sw, int sh);
 void swrFreeButtonCache(SWTexture* texture);
 void swrFreeBoxRows(SWTexture* texture);
@@ -205,6 +209,20 @@ typedef struct
     int32_t floweyTrimItems[5];
     int32_t floweyBackdropItems[4];
     unsigned floweyBackdropCount;
+    // Made ahead of Flowey's room, in his fake opening's spare time (SWRenderer_floweyAheadNext), a piece at a time.
+    SWTexture* floweyAheadBackdrop; // the pipe backdrop while it is being made
+    SWTexture* floweyAheadEyes;     // and the stalks' eye pipes
+    uint16_t floweyAheadStep, floweyAheadRow;      // the backdrop's next piece: its layer, and where in it
+    uint16_t floweyAheadEyeStep, floweyAheadEyeRow; // and the eye pipes'
+    SWHalfWork floweyAheadHalf;     // a half-size copy while it is being made, of
+    SWTexture* floweyAheadHalfOf;   // this texture
+    SWFloweyArtWork floweyAheadArt; // the arm's or TV case's rows, likewise
+    SWTexture* floweyAheadArtOf;
+    uint16_t floweyAheadPiece;      // the piece SWRenderer_floweyAheadNext chose
+    uint8_t floweyAheadKept;        // what of the kept art was made ahead (SWR_AHEAD_* bits)
+    uint64_t floweyAheadHalves;     // the half-size copies made ahead, by their place in the list
+    uint16_t floweyAheadStalks, floweyAheadStalksTried; // the stalk poses' copies made ahead, and tried in vain, by pose
+    uint64_t floweyAheadTried;      // the pieces tried that could not be made (bits as floweyAheadHalves; 61-63 the rest)
     uintpixel_t* mainFb;
     uint16_t mainWidth;
     uint16_t mainHeight;

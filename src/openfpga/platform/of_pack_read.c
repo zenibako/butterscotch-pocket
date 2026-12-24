@@ -415,10 +415,10 @@ static FILE *bgFile(const char *path) {
     return NULL;
 }
 
-/* How long a read takes to finish: nothing here. */
+/* How long a read takes to finish: nothing here, unless BS_POCKET_COSTS says (of_platform.c). */
 static uint64_t bgLatency(uint32_t size) {
     (void) size;
-    return 0;
+    return ofPocketCost(1) * 1000000ull;
 }
 
 bool ofBgReadStart(const char *path, uint32_t offset, uint32_t size, void *dest) {

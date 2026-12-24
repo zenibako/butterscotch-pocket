@@ -1317,6 +1317,77 @@ void ofPlatformSetPrefetch(bool on) {
     g_prefetchOn = on;
 }
 
+static int g_floweyPreloadOn = -1; /* -1: not decided yet */
+
+void ofPlatformSetFloweyPreload(bool on) {
+    g_floweyPreloadOn = on;
+}
+
+bool ofPlatformFloweyPreload(void) {
+    if (g_floweyPreloadOn < 0) {
+        const char *env = getenv("BS_FLOWEY_PRELOAD");
+        g_floweyPreloadOn = env == NULL || strcmp(env, "0") != 0;
+    }
+    return g_floweyPreloadOn != 0;
+}
+
+/* Flowey's art made ahead (ofPlatformPrefetchFloweyAhead), a piece at a time, each as soon as the
+ * items it is made from are in, in the spare time the burst's own loading leaves: a piece is begun
+ * if it is expected to end in the update's spare time, going by what a texel of its sort of work
+ * has cost lately (in ns per 1024 texels), or a guess before any. Such a wait must end: a piece is
+ * never expected to take over OF_AHEAD_MOST_NANOS (the renderer cuts them to 4 or 5 ms), however
+ * long one took, an interrupted one say, and after OF_AHEAD_PATIENCE updates without a piece one is
+ * made whether it fits or not. (Going by the most a texel had ever cost, for whole copies of up to
+ * 34 ms, the largest never fitted and all the rest waited behind them; BsFlowey3, 2026-12-24.)
+ * The costs are kept for later bursts: one opening teaches the next. */
+#define OF_AHEAD_GUESS_PER_KTEXEL 1536000ull /* 1.5 us a texel: about 140 cycles at 95 MHz */
+#define OF_AHEAD_LEAST_TEXELS 1024u /* what a small piece counts as: it has costs whatever its size */
+#define OF_AHEAD_MOST_NANOS 8000000ull
+#define OF_AHEAD_PATIENCE 8
+static const int32_t *g_aheadHalves;
+static int g_aheadHalfCount;
+static bool g_aheadAsked, g_ahead, g_aheadDone;
+static uint64_t g_aheadPerKtexel[SWR_FLOWEY_AHEAD_SORTS];
+static struct {
+    unsigned pieces[SWR_FLOWEY_AHEAD_SORTS];
+    uint64_t nanos[SWR_FLOWEY_AHEAD_SORTS], most;
+    /* Updates of the burst, from 1: when the items were all in, the first and last piece, and the last look for one. */
+    unsigned itemsIn, first, last, waited, forced;
+    uint64_t spareNanos, spareLeast; /* what the updates left before any of this work */
+} g_aheadRun;
+
+void ofPlatformPrefetchFloweyAhead(const int32_t *halves, int count) {
+    g_aheadHalves = halves;
+    g_aheadHalfCount = count;
+    g_aheadAsked = true;
+}
+
+#ifdef OF_PC
+/* BS_POCKET_COSTS="<ns a texel>,<ms a read>,<us an item's piece>,<ms an update>" (desktop, tests): during
+ * Flowey's fake opening the work made ahead takes as long as on the Pocket, which the desktop does in
+ * a hundredth of the time. Measured there (BsFlowey3, 2026-12-24): 1390 ns a texel over 23 half-size
+ * copies, 19.8 ms a background read, 292 ms of loading for its 39 items. What the update itself takes
+ * comes out of its spare time. */
+static unsigned g_pocketCosts[4];
+
+unsigned ofPocketCost(int which) {
+    static bool read;
+    if (!read) {
+        read = true;
+        const char *env = getenv("BS_POCKET_COSTS");
+        if (env != NULL) sscanf(env, "%u,%u,%u,%u", &g_pocketCosts[0], &g_pocketCosts[1], &g_pocketCosts[2], &g_pocketCosts[3]);
+    }
+    return g_pocketCosts[which];
+}
+
+static void pocketTakes(uint64_t start, uint64_t nanos) {
+    if (g_ahead) while (nowNanos() - start < nanos) { }
+}
+#else
+#define ofPocketCost(which) 0u
+#define pocketTakes(start, nanos) ((void) (start))
+#endif
+
 /* Loaded strictly in an update's spare time, and not at all without a frame limit:
  * what is loaded ahead of nothing in particular (see OF_PREFETCH_WARMUP). */
 static bool prefetchSpareOnly(int battle) {
@@ -1484,6 +1555,7 @@ static void prefetchLoad(void) {
             SwrTexturePackReadTotals before, after;
             swrTexturePackGetReadTotals(&before);
             int result = SWRenderer_prefetchItemStep(g_runner->renderer, entry, &g_prefetchItemWork);
+            pocketTakes(start, ofPocketCost(2) * 1000ull);
             if (result == 4) {
                 prefetchCount(0, nowNanos() - start);
                 return;
@@ -1532,6 +1604,81 @@ static void prefetchLoadReady(uint64_t until) {
     }
 }
 
+/* Flowey's art ahead, while each piece is expected to end before `until`. */
+static void prefetchAhead(uint64_t until) {
+    if (!g_ahead || g_aheadDone) return;
+    uint64_t spareEnd = until > OF_PREFETCH_MARGIN_NANOS ? until - OF_PREFETCH_MARGIN_NANOS : 0;
+    if (g_prefetchNext >= g_prefetchCount && g_aheadRun.itemsIn == 0) g_aheadRun.itemsIn = g_burst.updates;
+    /* An item that can be loaded goes first: what is not in at the room's start is read at a draw. */
+    while (g_prefetchNext >= g_prefetchCount || g_slots[g_prefetchNext].state != PF_READY) {
+        unsigned sort = 0;
+        unsigned texels = SWRenderer_floweyAheadNext(g_runner->renderer, g_aheadHalves, g_aheadHalfCount, &sort);
+        if (texels == 0 || sort >= SWR_FLOWEY_AHEAD_SORTS) {
+            /* None now: more once other items are in, if any are to come. */
+            g_aheadDone = g_prefetchNext >= g_prefetchCount;
+            g_aheadRun.waited = g_burst.updates;
+            return;
+        }
+        uint64_t perKtexel = g_aheadPerKtexel[sort] != 0 ? g_aheadPerKtexel[sort] : OF_AHEAD_GUESS_PER_KTEXEL;
+        uint64_t counted = texels > OF_AHEAD_LEAST_TEXELS ? texels : OF_AHEAD_LEAST_TEXELS;
+        uint64_t expected = counted * perKtexel / 1024u;
+        if (expected > OF_AHEAD_MOST_NANOS) expected = OF_AHEAD_MOST_NANOS;
+        uint64_t now = nowNanos();
+        bool fits = now + expected <= spareEnd;
+        if (!fits && g_burst.updates - g_aheadRun.waited < OF_AHEAD_PATIENCE) return;
+        g_aheadRun.forced += !fits;
+        g_aheadRun.waited = g_burst.updates;
+        SWRenderer_floweyAheadRun(g_runner->renderer, g_aheadHalves, g_aheadHalfCount);
+        pocketTakes(now, (uint64_t) texels * ofPocketCost(0));
+        uint64_t took = nowNanos() - now;
+        /* Up at once, down slowly: the longer ones are what an update has to have room for. */
+        uint64_t seen = took * 1024u / counted;
+        g_aheadPerKtexel[sort] = seen > perKtexel || g_aheadPerKtexel[sort] == 0 ? seen : (perKtexel * 7u + seen) / 8u;
+        ++g_aheadRun.pieces[sort];
+        g_aheadRun.nanos[sort] += took;
+        if (took > g_aheadRun.most) g_aheadRun.most = took;
+        if (g_aheadRun.first == 0) g_aheadRun.first = g_burst.updates;
+        g_aheadRun.last = g_burst.updates;
+        prefetchPumpReads(); /* keep the card busy */
+        if (!fits) return;
+    }
+}
+
+/* Ends Flowey's art ahead with its burst: kept if his room has started, else dropped. */
+static void prefetchAheadEnd(void) {
+    if (!g_ahead) return;
+    bool keep = false;
+#ifdef GAME_UNDERTALE
+    const Room *room = g_runner != NULL ? g_runner->currentRoom : NULL;
+    keep = room != NULL && room->name != NULL && strcmp(room->name, "room_floweyx") == 0;
+#endif
+    char left[256] = "";
+    if (g_runner != NULL && g_runner->renderer != NULL) {
+        SWRenderer_floweyAheadLeft(g_runner->renderer, g_aheadHalves, g_aheadHalfCount, left, sizeof(left));
+        SWRenderer_floweyAheadEnd(g_runner->renderer, g_aheadHalves, g_aheadHalfCount, keep);
+    }
+    unsigned pieces = 0;
+    uint64_t nanos = 0;
+    for (int i = 0; i < SWR_FLOWEY_AHEAD_SORTS; ++i) {
+        pieces += g_aheadRun.pieces[i];
+        nanos += g_aheadRun.nanos[i];
+    }
+    logInfo("Prefetch: Flowey's art made ahead: %u pieces (%s), %u ms, most %u ms; %s\n", pieces, g_aheadDone ? "all" : "not all",
+            (unsigned) (nanos / 1000000u), (unsigned) (g_aheadRun.most / 1000000u),
+            keep ? "kept for his room" : "dropped, his room not entered");
+    if (ofBenchLivePacing()) { /* enough to tell what went wrong from one run */
+        unsigned updates = g_burst.updates != 0 ? g_burst.updates : 1;
+        logInfo("  ahead: items in at update %u, pieces from %u to %u of %u, %u without room; spare %u ms mean, %u least\n",
+                g_aheadRun.itemsIn, g_aheadRun.first, g_aheadRun.last, g_burst.updates, g_aheadRun.forced,
+                (unsigned) (g_aheadRun.spareNanos / updates / 1000000u), (unsigned) (g_aheadRun.spareLeast / 1000000u));
+        static const char *const names[SWR_FLOWEY_AHEAD_SORTS] = { "backdrop", "copies", "rows", "eye pipes", "stalks" };
+        for (int i = 0; i < SWR_FLOWEY_AHEAD_SORTS; ++i)
+            logInfo("  ahead: %s %u pieces %u ms\n", names[i], g_aheadRun.pieces[i], (unsigned) (g_aheadRun.nanos[i] / 1000000u));
+        logInfo("  ahead: not made: %s\n", left);
+    }
+    g_ahead = g_aheadDone = false;
+}
+
 /* Frees what the burst still holds; entries not loaded are left to their first use. */
 static void prefetchDrop(void) {
     SWRenderer_prefetchCancel(&g_prefetchItemWork);
@@ -1549,6 +1696,7 @@ static void prefetchDrop(void) {
 }
 
 static void prefetchEnd(void) {
+    prefetchAheadEnd();
     if (g_prefetchCount == 0) return;
     /* The encounter's deadline is real: never drain ready textures here.
      * Unfinished data is dropped; first use retains the ordinary loading path. */
@@ -1583,6 +1731,7 @@ static void prefetchEnd(void) {
 
 /* After a state is restored: the encounter it was loading for may be gone. */
 static void prefetchAbort(void) {
+    prefetchAheadEnd();
     if (g_prefetchCount != 0) prefetchDrop();
     ofBgReadReset();
     g_prefetchCount = g_prefetchNext = g_prefetchItemCount = g_prefetchSoundCount = 0;
@@ -1632,17 +1781,26 @@ static void noteItemLoads(void) {
  * busy, and counts how far loading ran past the update's time. */
 static uint64_t prefetchWait(uint64_t until) {
     if (g_prefetchCount == 0 || g_runner == NULL || g_runner->renderer == NULL) return 0;
+    uint64_t entered = nowNanos();
+    pocketTakes(entered, ofPocketCost(3) * 1000000ull); /* the update's own work, before its wait */
     uint64_t start = nowNanos(), workStart = start;
     uint64_t active = 0;
     ++g_burst.updates;
+    if (g_ahead) {
+        uint64_t now = nowNanos(), spare = until > now ? until - now : 0;
+        g_aheadRun.spareNanos += spare;
+        if (spare < g_aheadRun.spareLeast) g_aheadRun.spareLeast = spare;
+    }
     prefetchPumpReads();
     prefetchLoadReady(until);
+    prefetchAhead(until);
     active += nowNanos() - workStart;
     uint64_t waitEnd = until > OF_PREFETCH_MARGIN_NANOS ? until - OF_PREFETCH_MARGIN_NANOS : 0;
-    while (g_prefetchNext < g_prefetchCount && nowNanos() + 1000000u < waitEnd) {
+    while ((g_prefetchNext < g_prefetchCount || (g_ahead && !g_aheadDone)) && nowNanos() + 1000000u < waitEnd) {
         workStart = nowNanos();
         prefetchPumpReads();
         prefetchLoadReady(until);
+        prefetchAhead(until);
         active += nowNanos() - workStart;
         usleep(250);
     }
@@ -1664,8 +1822,11 @@ static void prefetchCheck(void) {
     int battleId = 0, left = -1;
     int32_t entries[OF_PREFETCH_MAX];
     g_lateUsed = 0;
+    g_aheadAsked = false;
     // Until the old burst is settled its read state still refers to its list.
     int count = ofGame.battlePrefetch(g_runner, entries, OF_PREFETCH_MAX, &battleId, &left);
+    /* Not asked for any more (his opening left, the burst going on as a warm-up): ended here. */
+    if (g_ahead && !g_aheadAsked) prefetchAheadEnd();
     if (g_uncapped && prefetchSpareOnly(battleId)) count = 0;
     if (count == 0) {
         prefetchEnd();
@@ -1698,6 +1859,10 @@ static void prefetchCheck(void) {
     g_reading = false;
     g_aheadBytes = 0;
     g_prefetchBattle = battleId;
+    g_ahead = g_aheadAsked && battleId == OF_PREFETCH_ROOM;
+    g_aheadDone = false;
+    memset(&g_aheadRun, 0, sizeof(g_aheadRun));
+    g_aheadRun.spareLeast = UINT64_MAX;
     g_prefetchItemCount = g_prefetchSoundCount = 0;
     for (int i = 0; i < count; ++i) {
         if (g_prefetchEntries[i] >= 0) ++g_prefetchItemCount;

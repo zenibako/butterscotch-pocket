@@ -1,3 +1,4 @@
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <limits.h>
@@ -423,6 +424,10 @@ static void SWRenderer_destroy(Renderer* renderer)
     swrFreeItemTextures(swr);
     swrFreeTexture(swr->floweyPipeBackdrop);
     swrFreeTexture(swr->floweyStalkEyePipes);
+    swrFreeTexture(swr->floweyAheadBackdrop);
+    swrFreeTexture(swr->floweyAheadEyes);
+    free(swr->floweyAheadHalf.half);
+    free(swr->floweyAheadArt.art);
     for (unsigned pose = 0; pose < SWR_FLOWEY_STALK_POSES; ++pose)
     {
         swrFreeTexture(swr->floweyStalkPoses[pose]);
@@ -680,6 +685,26 @@ static bool swrDrawFloweySideStalk(SWRenderer* swr, int32_t item, float x, float
     return false;
 }
 
+#if defined(OF_PC) && PIXEL_SIZE == 16 && !defined IS_BIG_ENDIAN
+// BS_FLOWEY_BACKDROP_OUT (desktop): the finished backdrop, for flowey_texture_pack.py.
+static void swrCaptureFloweyBackdrop(const SWTexture* art)
+{
+    const char* path = getenv("BS_FLOWEY_BACKDROP_OUT");
+    if (path == NULL) return;
+    FILE* out = fopen(path, "wbx");
+    if (out != NULL) {
+        size_t count = (size_t) art->width * art->height;
+        size_t written = fwrite(art->buffer, sizeof(*art->buffer), count, out);
+        if (fclose(out) != 0 || written != count) {
+            remove(path);
+            logError("SWR: Could not write Flowey backdrop to %s\n", path);
+        }
+    } else {
+        logError("SWR: Could not create Flowey backdrop at %s\n", path);
+    }
+}
+#endif
+
 static SWTexture* swrBuildFloweyPipeBackdrop(SWRenderer* swr, int32_t item, const TexturePageItem* tpag)
 {
     SWTexture* source = swrTextureForItem(swr, item);
@@ -711,23 +736,10 @@ static SWTexture* swrBuildFloweyPipeBackdrop(SWRenderer* swr, int32_t item, cons
         if (segment != NULL) {
             int sx = segmentPage->sourceX - segment->originX;
             int sy = segmentPage->sourceY - segment->originY;
-            swrAddFloweyBackdropPipeSegments(art, segment, sx, sy);
-            swrAddFloweyEyePipes(art, segment, sx, sy);
+            swrAddFloweyBackdropPipeSegments(art, segment, sx, sy, 0, SWR_FLOWEY_SEGMENT_STAMPS);
+            swrAddFloweyEyePipes(art, segment, sx, sy, 0, SWR_FLOWEY_EYE_STAMPS);
 #if defined(OF_PC) && PIXEL_SIZE == 16 && !defined IS_BIG_ENDIAN
-            const char* path = getenv("BS_FLOWEY_BACKDROP_OUT");
-            if (path != NULL && layers == SWR_FLOWEY_BACKDROP_VINE_LAYERS) {
-                FILE* out = fopen(path, "wbx");
-                if (out != NULL) {
-                    size_t count = (size_t) art->width * art->height;
-                    size_t written = fwrite(art->buffer, sizeof(*art->buffer), count, out);
-                    if (fclose(out) != 0 || written != count) {
-                        remove(path);
-                        logError("SWR: Could not write Flowey backdrop to %s\n", path);
-                    }
-                } else {
-                    logError("SWR: Could not create Flowey backdrop at %s\n", path);
-                }
-            }
+            if (layers == SWR_FLOWEY_BACKDROP_VINE_LAYERS) swrCaptureFloweyBackdrop(art);
 #endif
         } else {
             swrFreeTexture(art);
@@ -745,9 +757,11 @@ static bool swrDrawFloweyPipeBackdrop(SWRenderer* swr, int32_t item, const Textu
     uint32_t shade = color & 0xff;
     if (shade > normalShade || color != shade * 0x010101) return false;
     if (swr->floweyPipeBackdrop == NULL) {
+        SwrMadeMark made = swrMadeBegin();
         swr->floweyPipeBackdrop = swrLoadPackedFloweyBackdrop(swr);
         if (swr->floweyPipeBackdrop == NULL)
             swr->floweyPipeBackdrop = swrBuildFloweyPipeBackdrop(swr, item, tpag);
+        swrMadeEnd(made, SWR_MADE_BACKDROP);
         if (swr->floweyPipeBackdrop == NULL) return false;
     }
     SWTexture* art = swr->floweyPipeBackdrop;
@@ -4903,6 +4917,28 @@ void SWRenderer_setFloweySpeedRoom(Renderer* renderer, bool active)
     ((SWRenderer*) renderer)->floweySpeedRoom = active;
 }
 
+static SWTexture* swrBuildFloweyStalkEyePipes(SWRenderer* swr)
+{
+    int32_t item = swr->floweyPipeSegmentItem;
+    const TexturePageItem* page = &swr->base.dataWin->tpag.items[item];
+    SWTexture* pipe = swrTextureForItem(swr, item);
+    if (pipe == NULL) return NULL;
+    int sx = page->sourceX - pipe->originX, sy = page->sourceY - pipe->originY;
+    SWTexture* art = swrNewFloweyStalkEyePipes(pipe, sx, sy);
+    if (art == NULL) return NULL;
+    swrAddFloweyStalkEyePipes(art, pipe, sx, sy, 0, SWR_FLOWEY_STALK_EYE_STAMPS);
+    int32_t backingItem = swr->floweyBackdropItems[SWR_FLOWEY_BACKDROP_SHADOW];
+    if (backingItem >= 0) {
+        SWTexture* backing = swrTextureForItem(swr, backingItem);
+        if (backing == NULL) {
+            swrFreeTexture(art);
+            return NULL;
+        }
+        swrAddFloweyStalkEyeBacking(art, backing, &swr->base.dataWin->tpag.items[backingItem], 0, SWR_FLOWEY_STALK_EYES_HEIGHT);
+    }
+    return art;
+}
+
 void SWRenderer_drawFloweyStalkEyePipes(Renderer* renderer)
 {
     if (renderer == NULL || renderer->vtable != &swrVtable) return;
@@ -4911,28 +4947,432 @@ void SWRenderer_drawFloweyStalkEyePipes(Renderer* renderer)
         swr->drawingToSurface || swr->fb != swr->mainFb || swr->blendMode != bm_normal ||
         swr->scaleX != 0.5f || swr->scaleY != 0.5f || swr->floweyPipeSegmentItem < 0) return;
     if (swr->floweyStalkEyePipes == NULL) {
-        int32_t item = swr->floweyPipeSegmentItem;
-        const TexturePageItem* page = &renderer->dataWin->tpag.items[item];
-        SWTexture* pipe = swrTextureForItem(swr, item);
-        if (pipe == NULL) return;
-        SWTexture* art = swrMakeFloweyStalkEyePipes(pipe, page->sourceX - pipe->originX, page->sourceY - pipe->originY);
-        if (art == NULL) return;
-        int32_t backingItem = swr->floweyBackdropItems[SWR_FLOWEY_BACKDROP_SHADOW];
-        if (backingItem >= 0) {
-            SWTexture* backing = swrTextureForItem(swr, backingItem);
-            if (backing == NULL) {
-                swrFreeTexture(art);
-                return;
-            }
-            swrAddFloweyStalkEyeBacking(art, backing, &renderer->dataWin->tpag.items[backingItem]);
-        }
-        swr->floweyStalkEyePipes = art;
+        SwrMadeMark made = swrMadeBegin();
+        swr->floweyStalkEyePipes = swrBuildFloweyStalkEyePipes(swr);
+        swrMadeEnd(made, SWR_MADE_EYES);
     }
+    if (swr->floweyStalkEyePipes == NULL) return;
     // Draw at the native eye-pipe event's depth, over the green stalks and
     // under the eyes. Like the rear pipes, hold the pose through camera shake.
     SWTexture* art = swr->floweyStalkEyePipes;
     swrDrawSprite(renderer, swr->viewX + art->originX * 2, swr->viewY + art->originY * 2,
                   art->width * 2, art->height * 2, art, 0, 0, art->width, art->height, 0xffffff, 1.0f);
+}
+
+/* Flowey's first Speed frames make the kept art and the half-size copies they draw by: the
+ * backdrop of rear pipes and vines (swrDrawFloweyPipeBackdrop), the stalks' eye pipes and held
+ * poses' copies (swrDrawFloweySideStalk), the arm's and TV case's rows (swrDrawFloweyArt), and a half-size copy of each item drawn at half
+ * size. On the Pocket the first fade's update drew for 190 ms against 51 the second time
+ * (BsFlowey2, 2026-12-24), with nothing read. These make them ahead, in his fake opening's
+ * spare time (see floweyOpeningPrefetch), one piece a call, from items already loaded:
+ * never one that is not, and never what a draw has made already. Each is what the first draw
+ * would have made, so nothing drawn changes.
+ *
+ * A piece is some rows or turned stamps, of about SWR_AHEAD_PIECE_TEXELS texels at most: 4 to 5 ms on
+ * the Pocket, where a half-size copy costs 1.4 us a texel. (Whole copies were pieces first, the largest
+ * of them 23 and 34 ms: no update had that much to spare, so they waited for ever and all after them
+ * with them, the backdrop included. BsFlowey3, 2026-12-24: 23 of 52 made, the first fade still 187 ms.) */
+enum {
+    SWR_AHEAD_BACKDROP = 1, SWR_AHEAD_EYE_PIPES = 2, SWR_AHEAD_ARM = 4, SWR_AHEAD_CASE = 8,
+    SWR_AHEAD_HALF = 0x100, SWR_AHEAD_ART = 0x200, SWR_AHEAD_EYE_STEP = 0x300, SWR_AHEAD_BACKDROP_STEP = 0x400,
+    SWR_AHEAD_STALK = 0x500, // the stalk poses' copies (floweyStalkCopies)
+    SWR_AHEAD_PIECE_TEXELS = 3072,
+    // A turned stamp counts as this many texels, and this many are a piece.
+    SWR_AHEAD_STAMP_TEXELS = 736, SWR_AHEAD_STAMPS = 4,
+    // The backdrop's steps: its pipe layers, each side of its vine layers, the pipe segments, the eye pipes.
+    SWR_AHEAD_BACKDROP_VINES = SWR_FLOWEY_BACKDROP_PIPE_LAYERS,
+    SWR_AHEAD_BACKDROP_SEGMENTS = SWR_AHEAD_BACKDROP_VINES + 2 * SWR_FLOWEY_BACKDROP_VINE_LAYERS,
+    SWR_AHEAD_BACKDROP_EYES,
+    SWR_AHEAD_BACKDROP_STEPS
+};
+// floweyAheadTried's bits for the stalks' eye pipes (0) and the arm and case art (their kinds).
+#define SWR_AHEAD_TRIED(n) ((uint64_t) 1 << (61 + (n)))
+
+// An item's texture if it is in, without loading it.
+static SWTexture* swrAheadTexture(SWRenderer* swr, int32_t item)
+{
+    if (item < 0 || (uint32_t) item >= swr->base.dataWin->tpag.count || !swrTextureForItemIsIn(swr, item)) return NULL;
+    return swrTextureForItem(swr, item);
+}
+
+// An item loaded on its own (not as part of a whole page).
+static SWTexture* swrAheadItem(SWRenderer* swr, int32_t item)
+{
+    if (item < 0 || swr->itemTextures == NULL || (size_t) item >= swr->itemCount) return NULL;
+    return swr->itemTextures[item];
+}
+
+// The arm (ARM) or TV case (CASE) item, as swrDrawFloweyArt's draw would take it, or -1.
+static int32_t swrAheadArtItem(const SWRenderer* swr, int kind)
+{
+    int32_t item = kind == SWR_FLOWEY_ART_ARM ? swr->floweyArmItem : swr->floweyTvCaseItem;
+    if (item < 0) return -1;
+    const TexturePageItem* tpag = &swr->base.dataWin->tpag.items[item];
+    int w = kind == SWR_FLOWEY_ART_ARM ? 171 : 155, h = kind == SWR_FLOWEY_ART_ARM ? 275 : 167;
+    return tpag->sourceWidth == w && tpag->sourceHeight == h && tpag->targetWidth == w && tpag->targetHeight == h ? item : -1;
+}
+
+// The item a stalk pose is held as (swrDrawFloweySideStalk), or -1.
+static int32_t swrAheadStalkItem(const SWRenderer* swr, unsigned pose)
+{
+    if (swr->floweyStalkSprite < 0) return -1;
+    const Sprite* sprite = &swr->base.dataWin->sprt.sprites[swr->floweyStalkSprite];
+    unsigned frame = pose * SWR_FLOWEY_STALK_HOLD;
+    return frame < sprite->textureCount ? sprite->tpagIndices[frame] : -1;
+}
+
+// Whether the copy of a stalk pose is one its draw would make and keep: copies on, no baked pose.
+static bool swrAheadStalkWanted(SWRenderer* swr, unsigned pose, const TexturePageItem* tpag)
+{
+    return swrFloweyStalkCopiesOn() && swr->floweyStalkCopies[pose] == NULL && swr->floweyStalkPoses[pose] == NULL &&
+           !(swr->floweyAheadStalksTried >> pose & 1) &&
+           !swrTexturePackHasFloweyStalk(pose, tpag->sourceWidth / 2, tpag->sourceHeight / 2);
+}
+
+// Whether every item the backdrop is made from is in.
+static bool swrAheadBackdropSources(SWRenderer* swr)
+{
+    if (swrAheadTexture(swr, swr->floweyPipeItem) == NULL || swrAheadTexture(swr, swr->floweyPipeSegmentItem) == NULL)
+        return false;
+    for (unsigned layer = 0; layer < SWR_FLOWEY_BACKDROP_VINE_LAYERS; ++layer)
+        if (swr->floweyBackdropItems[layer] >= 0 && swrAheadTexture(swr, swr->floweyBackdropItems[layer]) == NULL)
+            return false;
+    return true;
+}
+
+// How much there is of one of the backdrop's steps (rows or stamps), how much of it is a piece, and the texels in each.
+static void swrAheadBackdropStep(unsigned step, unsigned* length, unsigned* piece, unsigned* texels)
+{
+    if (step >= SWR_AHEAD_BACKDROP_SEGMENTS) {
+        *length = step == SWR_AHEAD_BACKDROP_SEGMENTS ? SWR_FLOWEY_SEGMENT_STAMPS : SWR_FLOWEY_EYE_STAMPS;
+        *piece = SWR_AHEAD_STAMPS;
+        *texels = SWR_AHEAD_STAMP_TEXELS;
+    } else {
+        *length = step < SWR_AHEAD_BACKDROP_VINES ? SWR_FLOWEY_PIPE_ROWS : 75; // the vines' at most
+        *texels = step < SWR_AHEAD_BACKDROP_VINES ? 95 : 149;
+        *piece = SWR_AHEAD_PIECE_TEXELS / *texels;
+    }
+}
+
+static bool swrAheadBackdropWanted(const SWRenderer* swr)
+{
+    // A baked backdrop is read by the room as before: only one made here.
+    return swr->floweyPipeBackdrop == NULL && swr->floweyPipeItem >= 0 && swr->floweyAheadStep < SWR_AHEAD_BACKDROP_STEPS &&
+           !swrTexturePackHasFloweyBackdrop((uint32_t) swr->textureCount);
+}
+
+static bool swrAheadEyesWanted(const SWRenderer* swr)
+{
+    return swr->floweyStalkEyePipes == NULL && swr->floweyPipeSegmentItem >= 0 && !(swr->floweyAheadTried & SWR_AHEAD_TRIED(0));
+}
+
+// Picks the next piece, the art most of the first fade waits for first: the backdrop, the half-size copies in order of
+// first use, the arm's and TV case's rows, the stalks' eye pipes, their poses' copies; each as soon as what it is made from is in. Its size
+// in texels (a guide to its cost), and in *sort, which sort of work it is (SWR_FLOWEY_AHEAD_SORTS of them, as just listed). 0 when there is
+// nothing left that can be done now.
+unsigned SWRenderer_floweyAheadNext(Renderer* renderer, const int32_t* halves, int count, unsigned* sort)
+{
+    if (renderer == NULL || renderer->vtable != &swrVtable || !swrSmoothMinify || !swrFavorSpeed) return 0;
+    SWRenderer* swr = (SWRenderer*) renderer;
+    if (swrAheadBackdropWanted(swr) && swrAheadBackdropSources(swr)) {
+        unsigned length, piece, texels;
+        swrAheadBackdropStep(swr->floweyAheadStep, &length, &piece, &texels);
+        swr->floweyAheadPiece = SWR_AHEAD_BACKDROP_STEP;
+        *sort = 0;
+        return swrMin(piece, length - swr->floweyAheadRow) * texels;
+    }
+    int chosen = -1;
+    for (int i = 0; i < count && i < 61; ++i) {
+        SWTexture* texture = swrAheadItem(swr, halves[i]);
+        if (texture == NULL || !texture->immutable || texture->halfBuffer != NULL || (swr->floweyAheadTried >> i & 1)) continue;
+        if (chosen < 0 || texture == swr->floweyAheadHalfOf) chosen = i; // one begun is finished first
+    }
+    if (chosen >= 0) {
+        SWTexture* texture = swrAheadItem(swr, halves[chosen]);
+        unsigned width = ((unsigned) texture->width + 1) / 2, height = ((unsigned) texture->height + 1) / 2;
+        unsigned done = swr->floweyAheadHalfOf == texture ? (unsigned) swr->floweyAheadHalf.row : 0;
+        swr->floweyAheadPiece = (uint16_t) (SWR_AHEAD_HALF + chosen);
+        *sort = 1;
+        return width * swrMax(1, swrMin(swrMax(1, SWR_AHEAD_PIECE_TEXELS / width), height - swrMin(done, height)));
+    }
+    chosen = -1;
+    for (int art = SWR_FLOWEY_ART_ARM; art <= SWR_FLOWEY_ART_CASE; ++art) {
+        SWTexture* texture = swrAheadTexture(swr, swrAheadArtItem(swr, art));
+        if (texture == NULL || texture->floweyArtRows != NULL || (swr->floweyAheadTried & SWR_AHEAD_TRIED(art))) continue;
+        if (chosen < 0 || texture == swr->floweyAheadArtOf) chosen = art;
+    }
+    if (chosen >= 0) {
+        swr->floweyAheadPiece = (uint16_t) (SWR_AHEAD_ART + chosen);
+        *sort = 2;
+        return SWR_AHEAD_PIECE_TEXELS;
+    }
+    if (swrAheadEyesWanted(swr) && swrAheadTexture(swr, swr->floweyPipeSegmentItem) != NULL &&
+        (swr->floweyBackdropItems[SWR_FLOWEY_BACKDROP_SHADOW] < 0 ||
+         swrAheadTexture(swr, swr->floweyBackdropItems[SWR_FLOWEY_BACKDROP_SHADOW]) != NULL)) {
+        swr->floweyAheadPiece = SWR_AHEAD_EYE_STEP;
+        *sort = 3;
+        return swr->floweyAheadEyeStep == 0 ? SWR_AHEAD_STAMPS * SWR_AHEAD_STAMP_TEXELS : SWR_AHEAD_PIECE_TEXELS;
+    }
+    for (unsigned pose = 0; pose < SWR_FLOWEY_STALK_POSES; ++pose) {
+        int32_t item = swrAheadStalkItem(swr, pose);
+        if (item < 0) continue;
+        const TexturePageItem* tpag = &renderer->dataWin->tpag.items[item];
+        SWTexture* texture = swrAheadTexture(swr, item);
+        if (!swrAheadStalkWanted(swr, pose, tpag) || texture == NULL || texture->halfBuffer == NULL) continue;
+        swr->floweyAheadPiece = (uint16_t) (SWR_AHEAD_STALK + pose);
+        *sort = 4;
+        // Whole: rows copied as they are, for an eighth or less of what working a texel out costs.
+        return ((unsigned) tpag->sourceWidth / 2) * ((unsigned) tpag->sourceHeight / 2) / 8;
+    }
+    return 0;
+}
+
+// A piece of the backdrop, as swrBuildFloweyPipeBackdrop makes it.
+static void swrAheadRunBackdrop(SWRenderer* swr)
+{
+    if (!swrAheadBackdropWanted(swr) || !swrAheadBackdropSources(swr)) return;
+    const TexturePageItem* items = swr->base.dataWin->tpag.items;
+    unsigned step = swr->floweyAheadStep, length, piece, texels;
+    swrAheadBackdropStep(step, &length, &piece, &texels);
+    const TexturePageItem* pipePage = &items[swr->floweyPipeItem];
+    SWTexture* pipe = swrTextureForItem(swr, swr->floweyPipeItem);
+    int pipeX = pipePage->sourceX - pipe->originX, pipeY = pipePage->sourceY - pipe->originY;
+    if (swr->floweyAheadBackdrop == NULL) swr->floweyAheadBackdrop = swrNewFloweyPipeBackdrop(pipe, pipeX, pipeY);
+    SWTexture* art = swr->floweyAheadBackdrop;
+    if (art == NULL) {
+        swr->floweyAheadStep = SWR_AHEAD_BACKDROP_STEPS; // the pipe is not the one it is made for, or no memory
+        return;
+    }
+    int from = swr->floweyAheadRow, to = swrMin(from + (int) piece, (int) length);
+    if (step < SWR_AHEAD_BACKDROP_VINES) {
+        swrAddFloweyPipeBackdropLayer(art, pipe, pipeX, pipeY, (int) step, from, to);
+    } else if (step < SWR_AHEAD_BACKDROP_SEGMENTS) {
+        unsigned layer = (step - SWR_AHEAD_BACKDROP_VINES) / 2;
+        int32_t vineItem = swr->floweyBackdropItems[layer];
+        if (vineItem >= 0) {
+            const TexturePageItem* vinePage = &items[vineItem];
+            SWTexture* vine = swrTextureForItem(swr, vineItem);
+            swrAddFloweyBackdropVineSide(art, vine, vinePage->sourceX - vine->originX, vinePage->sourceY - vine->originY,
+                                         vinePage, layer, (int) ((step - SWR_AHEAD_BACKDROP_VINES) % 2), from, to);
+        }
+    } else {
+        const TexturePageItem* segmentPage = &items[swr->floweyPipeSegmentItem];
+        SWTexture* segment = swrTextureForItem(swr, swr->floweyPipeSegmentItem);
+        int sx = segmentPage->sourceX - segment->originX, sy = segmentPage->sourceY - segment->originY;
+        if (step == SWR_AHEAD_BACKDROP_SEGMENTS) swrAddFloweyBackdropPipeSegments(art, segment, sx, sy, from, to);
+        else swrAddFloweyEyePipes(art, segment, sx, sy, from, to);
+    }
+    swr->floweyAheadRow = (uint16_t) to;
+    if (to < (int) length) return;
+    swr->floweyAheadRow = 0;
+    if (++swr->floweyAheadStep < SWR_AHEAD_BACKDROP_STEPS) return;
+#if defined(OF_PC) && PIXEL_SIZE == 16 && !defined IS_BIG_ENDIAN
+    bool allVines = true;
+    for (unsigned layer = 0; layer < SWR_FLOWEY_BACKDROP_VINE_LAYERS; ++layer)
+        allVines &= swr->floweyBackdropItems[layer] >= 0;
+    if (allVines) swrCaptureFloweyBackdrop(art);
+#endif
+    swr->floweyPipeBackdrop = art;
+    swr->floweyAheadBackdrop = NULL;
+    swr->floweyAheadKept |= SWR_AHEAD_BACKDROP;
+}
+
+// A piece of the stalks' eye pipes, as swrBuildFloweyStalkEyePipes makes them.
+static void swrAheadRunEyes(SWRenderer* swr)
+{
+    const TexturePageItem* items = swr->base.dataWin->tpag.items;
+    SWTexture* pipe = swrAheadTexture(swr, swr->floweyPipeSegmentItem);
+    int32_t backingItem = swr->floweyBackdropItems[SWR_FLOWEY_BACKDROP_SHADOW];
+    SWTexture* backing = swrAheadTexture(swr, backingItem);
+    if (!swrAheadEyesWanted(swr) || pipe == NULL || (backingItem >= 0 && backing == NULL)) return;
+    const TexturePageItem* page = &items[swr->floweyPipeSegmentItem];
+    int sx = page->sourceX - pipe->originX, sy = page->sourceY - pipe->originY;
+    if (swr->floweyAheadEyes == NULL) swr->floweyAheadEyes = swrNewFloweyStalkEyePipes(pipe, sx, sy);
+    if (swr->floweyAheadEyes == NULL) {
+        swr->floweyAheadTried |= SWR_AHEAD_TRIED(0);
+        return;
+    }
+    int from = swr->floweyAheadEyeRow, length, to;
+    if (swr->floweyAheadEyeStep == 0) {
+        length = SWR_FLOWEY_STALK_EYE_STAMPS;
+        to = swrMin(from + SWR_AHEAD_STAMPS, length);
+        swrAddFloweyStalkEyePipes(swr->floweyAheadEyes, pipe, sx, sy, from, to);
+    } else {
+        length = SWR_FLOWEY_STALK_EYES_HEIGHT;
+        to = swrMin(from + SWR_AHEAD_PIECE_TEXELS / swr->floweyAheadEyes->width, length);
+        swrAddFloweyStalkEyeBacking(swr->floweyAheadEyes, backing, &items[backingItem], from, to);
+    }
+    swr->floweyAheadEyeRow = (uint16_t) to;
+    if (to < length) return;
+    swr->floweyAheadEyeRow = 0;
+    if (++swr->floweyAheadEyeStep == 1 && backingItem >= 0) return;
+    swr->floweyStalkEyePipes = swr->floweyAheadEyes;
+    swr->floweyAheadEyes = NULL;
+    swr->floweyAheadKept |= SWR_AHEAD_EYE_PIPES;
+}
+
+// Makes the piece SWRenderer_floweyAheadNext chose.
+void SWRenderer_floweyAheadRun(Renderer* renderer, const int32_t* halves, int count)
+{
+    if (renderer == NULL || renderer->vtable != &swrVtable) return;
+    SWRenderer* swr = (SWRenderer*) renderer;
+    unsigned piece = swr->floweyAheadPiece;
+    swr->floweyAheadPiece = 0;
+    if (piece == SWR_AHEAD_BACKDROP_STEP) {
+        swrAheadRunBackdrop(swr);
+    } else if (piece == SWR_AHEAD_EYE_STEP) {
+        swrAheadRunEyes(swr);
+    } else if (piece >= SWR_AHEAD_STALK && piece < SWR_AHEAD_STALK + SWR_FLOWEY_STALK_POSES) {
+        // As swrDrawFloweySideStalk and swrDrawFloweyStalkHalf, at the pose's first draw.
+        unsigned pose = piece - SWR_AHEAD_STALK;
+        int32_t item = swrAheadStalkItem(swr, pose);
+        SWTexture* texture = swrAheadTexture(swr, item);
+        if (texture == NULL) return;
+        const TexturePageItem* tpag = &renderer->dataWin->tpag.items[item];
+        if (!swrAheadStalkWanted(swr, pose, tpag)) return;
+        swr->floweyStalkCopies[pose] = swrMakeFloweyStalkCopy(texture, tpag->sourceX - texture->originX,
+                                                               tpag->sourceY - texture->originY,
+                                                               tpag->sourceWidth, tpag->sourceHeight);
+        if (swr->floweyStalkCopies[pose] != NULL) swr->floweyAheadStalks |= (uint16_t) (1u << pose);
+        else swr->floweyAheadStalksTried |= (uint16_t) (1u << pose);
+    } else if (piece >= SWR_AHEAD_HALF && piece < SWR_AHEAD_HALF + 61) {
+        int at = (int) (piece - SWR_AHEAD_HALF);
+        SWTexture* texture = at < count ? swrAheadItem(swr, halves[at]) : NULL;
+        if (texture == NULL || texture->halfBuffer != NULL) return;
+        if (swr->floweyAheadHalfOf != texture) {
+            // The one before was drawn, or its texture given up, before its copy was whole.
+            free(swr->floweyAheadHalf.half);
+            swr->floweyAheadHalf = (SWHalfWork) { 0 };
+            swr->floweyAheadHalfOf = texture;
+        }
+        SwrAheadResult result = swrMakeHalfTexture(texture, &swr->floweyAheadHalf,
+                                                   swrMax(1, SWR_AHEAD_PIECE_TEXELS / ((texture->width + 1) / 2)));
+        if (result == SWR_AHEAD_MORE) return;
+        if (result == SWR_AHEAD_MADE) swr->floweyAheadHalves |= (uint64_t) 1 << at;
+        else swr->floweyAheadTried |= (uint64_t) 1 << at;
+        swr->floweyAheadHalfOf = NULL;
+    } else if (piece == SWR_AHEAD_ART + SWR_FLOWEY_ART_ARM || piece == SWR_AHEAD_ART + SWR_FLOWEY_ART_CASE) {
+        int art = (int) (piece - SWR_AHEAD_ART);
+        int32_t item = swrAheadArtItem(swr, art);
+        SWTexture* texture = swrAheadTexture(swr, item);
+        if (texture == NULL || texture->floweyArtRows != NULL) return;
+        if (swr->floweyAheadArtOf != texture) {
+            free(swr->floweyAheadArt.art);
+            swr->floweyAheadArt = (SWFloweyArtWork) { 0 };
+            swr->floweyAheadArtOf = texture;
+        }
+        const TexturePageItem* tpag = &renderer->dataWin->tpag.items[item];
+        SwrAheadResult result = swrMakeFloweyArtRows(texture, tpag->sourceX - texture->originX, tpag->sourceY - texture->originY,
+                                                     tpag->sourceWidth, tpag->sourceHeight, art, &swr->floweyAheadArt,
+                                                     (SWR_AHEAD_PIECE_TEXELS / ((tpag->sourceWidth + 1) / 2)) & ~1);
+        if (result == SWR_AHEAD_MORE) return;
+        if (result == SWR_AHEAD_MADE) swr->floweyAheadKept |= art == SWR_FLOWEY_ART_ARM ? SWR_AHEAD_ARM : SWR_AHEAD_CASE;
+        else swr->floweyAheadTried |= SWR_AHEAD_TRIED(art);
+        swr->floweyAheadArtOf = NULL;
+    }
+}
+
+// Adds to the text of `*at` characters in out, cut off at its end.
+static void swrAppend(char* out, size_t size, size_t* at, const char* format, ...)
+{
+    va_list args;
+    va_start(args, format);
+    int wrote = vsnprintf(out + *at, size - *at, format, args);
+    va_end(args);
+    if (wrote > 0) *at = swrMin(*at + (size_t) wrote, size - 1);
+}
+
+// Names what the room's first frames would still make of it all: "nothing", or for example
+// "backdrop, 2 of 25 copies (6055 5324), arm, eye pipes".
+void SWRenderer_floweyAheadLeft(Renderer* renderer, const int32_t* halves, int count, char* out, size_t size)
+{
+    if (size == 0) return;
+    out[0] = '\0';
+    if (renderer == NULL || renderer->vtable != &swrVtable) return;
+    SWRenderer* swr = (SWRenderer*) renderer;
+    size_t at = 0;
+    if (swr->floweyPipeBackdrop == NULL && swr->floweyPipeItem >= 0 &&
+        !swrTexturePackHasFloweyBackdrop((uint32_t) swr->textureCount))
+        swrAppend(out, size, &at, "backdrop (step %u), ", (unsigned) swr->floweyAheadStep);
+    int left = 0;
+    for (int i = 0; i < count; ++i) {
+        SWTexture* texture = swrAheadItem(swr, halves[i]);
+        left += texture == NULL || texture->halfBuffer == NULL;
+    }
+    if (left != 0) {
+        swrAppend(out, size, &at, "%d of %d copies (", left, count);
+        for (int i = 0; i < count; ++i) {
+            SWTexture* texture = swrAheadItem(swr, halves[i]);
+            if (texture == NULL || texture->halfBuffer == NULL) swrAppend(out, size, &at, "%d ", (int) halves[i]);
+        }
+        if (at > 0 && out[at - 1] == ' ') --at;
+        swrAppend(out, size, &at, "), ");
+    }
+    for (int art = SWR_FLOWEY_ART_ARM; art <= SWR_FLOWEY_ART_CASE; ++art) {
+        int32_t item = swrAheadArtItem(swr, art);
+        SWTexture* texture = swrAheadTexture(swr, item);
+        if (item >= 0 && (texture == NULL || texture->floweyArtRows == NULL)) swrAppend(out, size, &at, "%s, ", art == SWR_FLOWEY_ART_ARM ? "arm" : "TV case");
+    }
+    if (swr->floweyStalkEyePipes == NULL && swr->floweyPipeSegmentItem >= 0) swrAppend(out, size, &at, "eye pipes, ");
+    left = 0;
+    for (unsigned pose = 0; pose < SWR_FLOWEY_STALK_POSES; ++pose) {
+        int32_t item = swrAheadStalkItem(swr, pose);
+        left += item >= 0 && ((swr->floweyAheadStalksTried >> pose & 1) ||
+                              swrAheadStalkWanted(swr, pose, &renderer->dataWin->tpag.items[item]));
+    }
+    if (left != 0) swrAppend(out, size, &at, "%d stalk poses, ", left);
+    if (at >= 2 && out[at - 2] == ',') out[at - 2] = '\0';
+    if (at == 0) snprintf(out, size, "nothing");
+}
+
+// Ends the work: drops what is still being made, and with `keep` false (the room was not
+// entered after all) what was made ahead and is still unused, as nothing has drawn by it.
+void SWRenderer_floweyAheadEnd(Renderer* renderer, const int32_t* halves, int count, bool keep)
+{
+    if (renderer == NULL || renderer->vtable != &swrVtable) return;
+    SWRenderer* swr = (SWRenderer*) renderer;
+    swrFreeTexture(swr->floweyAheadBackdrop);
+    swr->floweyAheadBackdrop = NULL;
+    swrFreeTexture(swr->floweyAheadEyes);
+    swr->floweyAheadEyes = NULL;
+    free(swr->floweyAheadHalf.half);
+    swr->floweyAheadHalf = (SWHalfWork) { 0 };
+    swr->floweyAheadHalfOf = NULL;
+    free(swr->floweyAheadArt.art);
+    swr->floweyAheadArt = (SWFloweyArtWork) { 0 };
+    swr->floweyAheadArtOf = NULL;
+    swr->floweyAheadStep = swr->floweyAheadRow = swr->floweyAheadEyeStep = swr->floweyAheadEyeRow = 0;
+    swr->floweyAheadPiece = 0;
+    if (!keep) {
+        if (swr->floweyAheadKept & SWR_AHEAD_BACKDROP) {
+            swrFreeTexture(swr->floweyPipeBackdrop);
+            swr->floweyPipeBackdrop = NULL;
+        }
+        if (swr->floweyAheadKept & SWR_AHEAD_EYE_PIPES) {
+            swrFreeTexture(swr->floweyStalkEyePipes);
+            swr->floweyStalkEyePipes = NULL;
+        }
+        for (unsigned pose = 0; pose < SWR_FLOWEY_STALK_POSES; ++pose) {
+            if (!(swr->floweyAheadStalks >> pose & 1)) continue;
+            swrFreeTexture(swr->floweyStalkCopies[pose]);
+            swr->floweyStalkCopies[pose] = NULL;
+        }
+        for (int art = SWR_FLOWEY_ART_ARM; art <= SWR_FLOWEY_ART_CASE; ++art) {
+            if (!(swr->floweyAheadKept & (art == SWR_FLOWEY_ART_ARM ? SWR_AHEAD_ARM : SWR_AHEAD_CASE))) continue;
+            int32_t item = swrAheadArtItem(swr, art);
+            SWTexture* texture = item >= 0 && swrTextureForItemIsIn(swr, item) ? swrTextureForItem(swr, item) : NULL;
+            if (texture != NULL) swrForgetFloweyArtRows(texture);
+        }
+        for (int i = 0; i < count && i < 61; ++i) {
+            if (!(swr->floweyAheadHalves & ((uint64_t) 1 << i))) continue;
+            SWTexture* texture = swrAheadItem(swr, halves[i]);
+            if (texture != NULL) swrForgetHalfTexture(texture);
+        }
+    }
+    swr->floweyAheadKept = 0;
+    swr->floweyAheadHalves = 0;
+    swr->floweyAheadTried = 0;
+    swr->floweyAheadStalks = swr->floweyAheadStalksTried = 0;
 }
 
 bool SWRenderer_isSkippingScreen(const Renderer* renderer)

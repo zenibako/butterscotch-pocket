@@ -617,6 +617,82 @@ static int roomAheadPrefetch(Runner *runner, int32_t *entries, int max, int *bat
     return count;
 }
 
+/* floweyOpeningPrefetch: Photoshop Flowey's room (room_floweyx) draws its
+ * opening on its first frames: the composite fades in two updates after the
+ * room starts, so it reads every one of its textures from the card then. On
+ * the Pocket, in Speed, the fade's 11 updates took 1,181 ms, one of them
+ * 1,169 ms, for 50 reads (new-5ba66e54, 2026-12-23). In the
+ * game his room is entered only from his fake opening (room_f_start,
+ * room_f_intro's 370 updates of pictures and text, room_f_menu, room_f_room's
+ * walk to the save point), which draws little. So while it is up, the
+ * opening's textures are read in the background and loaded in spare time,
+ * as the room before Snowdin Town reads the town's: the items drawn from the
+ * room's start to the end of the TV's laugh (213 updates), in order of first
+ * use, recorded on desktop with BS_ITEM_LOG from --bench-flowey-smooth and
+ * --bench-flowey. Speed draws 38 of them (2.0 MB). Accuracy draws 90 (8.0 MB),
+ * nearly all its other ones spr_sidestalk's frames, which Speed holds instead.
+ * Into free room only, as every prefetch: nothing cached is given up for them.
+ * A data file whose three checked items are other items gets none. Nothing
+ * drawn changes, only when the reads happen; without a frame limit (desktop
+ * runs, the smooth benchmarks) nothing is loaded ahead. --no-flowey-preload
+ * (desktop: BS_FLOWEY_PRELOAD=0) turns it off. */
+static const int16_t g_floweyOpeningSpeed[] = {
+    6112, 6055, 5555, 5566, 5253, 5488, 5284, 5612, 5455, 5142, 5324, 5242, 5570, 5237, 5249, 5450,
+    5254, 5468, 5238, 5108, 5223, 5463, 5594, 5102, 5243, 5374, 5427, 5479, 5520, 5568, 5625, 5308,
+    5313, 5680, 5732, 5782, 5270, 5835,
+};
+static const int16_t g_floweyOpeningAccuracy[] = {
+    6112, 6055, 5555, 5566, 5253, 5142, 5488, 5284, 5612, 5324, 5455, 5242, 5570, 5237, 5249, 5450,
+    5254, 5468, 5238, 5108, 5589, 5223, 5463, 5594, 5102, 5243, 5350, 5374, 5404, 5412, 5420, 5427,
+    5436, 5446, 5454, 5460, 5469, 5479, 5487, 5493, 5498, 5504, 5514, 5520, 5527, 5536, 5543, 5550,
+    5559, 5568, 5575, 5587, 5596, 5606, 5615, 5625, 5638, 5308, 5643, 5654, 5313, 5663, 5670, 5680,
+    5688, 5695, 5703, 5714, 5723, 5732, 5741, 5751, 5759, 5766, 5775, 5782, 5790, 5270, 5279, 5287,
+    5295, 5303, 5314, 5332, 5341, 5358, 5366, 5384, 5394, 5835,
+};
+/* Of the Speed items, those drawn at half size from copies made at their first draw (see
+ * SWRenderer_floweyAheadNext), recorded on desktop from --bench-flowey-smooth: these copies, the
+ * rear pipes' backdrop, the stalks' eye pipes and the arm's and TV case's rows are made ahead too,
+ * once the items are in. On the Pocket the first fade's update drew for 190 ms against 51 the
+ * second time, nothing read (BsFlowey2, 2026-12-24); on desktop those first-use copies are all
+ * that update makes that the second time does not. */
+static const int32_t g_floweyOpeningHalves[] = {
+    6112, 6055, 5324, 5242, 5570, 5237, 5249, 5450, 5254, 5468, 5238, 5108, 5223, 5102, 5243, 5374,
+    5427, 5479, 5520, 5568, 5625, 5680, 5732, 5782, 5270,
+};
+/* At the start of his fight proper (233 updates into his room, the TV's next picture), this TV
+ * frame was read at its first draw: on the Pocket that update took 176 ms, 33 of them the frame and
+ * 114 a sound, mus_repeat_1 (BsFlowey2, 2026-12-24). The frame is read with the opening's items,
+ * after them, in either mode. The sound is not: it is music (not embedded in data.win), which a
+ * prefetch does not read (preloadTrack), though at 80 KB a first play reads it whole. */
+#define FLOWEY_FIGHT_ITEM 5677
+static const int16_t g_floweyOpeningCheck[][4] = {
+    { 6055, 14, 354, 269 }, { 5324, 14, 360, 181 }, { 5835, 17, 80, 72 }, { FLOWEY_FIGHT_ITEM, 17, 90, 105 },
+};
+
+static int floweyOpeningPrefetch(Runner *runner, int32_t *entries, int max, int *battle, int *left) {
+    const char *room = runner->currentRoom != NULL ? runner->currentRoom->name : NULL;
+    if (room == NULL || (strcmp(room, "room_f_intro") != 0 && strcmp(room, "room_f_menu") != 0 &&
+                         strcmp(room, "room_f_room") != 0) || !ofPlatformFloweyPreload()) return 0;
+    const DataWin *dw = runner->dataWin;
+    for (size_t i = 0; i < sizeof(g_floweyOpeningCheck) / sizeof(g_floweyOpeningCheck[0]); ++i) {
+        const int16_t *c = g_floweyOpeningCheck[i];
+        const TexturePageItem *item = (uint32_t) c[0] < dw->tpag.count ? &dw->tpag.items[c[0]] : NULL;
+        if (item == NULL || item->texturePageId != c[1] || item->sourceWidth != c[2] || item->sourceHeight != c[3]) return 0;
+    }
+    /* Speed's choice as the room will make it (Flowey's room is not a battle room). */
+    const int16_t *list = swrSmoothMinify ? g_floweyOpeningSpeed : g_floweyOpeningAccuracy;
+    size_t length = swrSmoothMinify ? sizeof(g_floweyOpeningSpeed) / sizeof(g_floweyOpeningSpeed[0])
+                                    : sizeof(g_floweyOpeningAccuracy) / sizeof(g_floweyOpeningAccuracy[0]);
+    int count = 0;
+    for (size_t i = 0; i < length && count < max; ++i) entries[count++] = list[i];
+    if (count < max) entries[count++] = FLOWEY_FIGHT_ITEM;
+    if (swrSmoothMinify)
+        ofPlatformPrefetchFloweyAhead(g_floweyOpeningHalves, (int) (sizeof(g_floweyOpeningHalves) / sizeof(g_floweyOpeningHalves[0])));
+    *battle = OF_PREFETCH_ROOM;
+    *left = -1;
+    return count;
+}
+
 /* The common battle items and sounds warmed in the overworld's spare time,
  * appended to entries after count. */
 static int commonWarmup(int32_t *entries, int count, int max) {
@@ -638,6 +714,8 @@ static int battlePrefetch(Runner *runner, int32_t *entries, int max, int *battle
         // while the player is in the overworld, strictly in spare frame time.
         // Short story encounters then have their whole window for their own assets.
         if (battleUiActive(runner)) return 0;
+        int flowey = floweyOpeningPrefetch(runner, entries, max, battle, left);
+        if (flowey > 0) return flowey;
         resolveSpeedVars(runner);
         if (!instanceOf(runner, g_prefetchCharaObject)) return 0;
         /* On the bridge before Snowdin Town, the town's first textures, then

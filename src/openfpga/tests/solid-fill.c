@@ -27,6 +27,103 @@ static void checkFloweyPipeBackdrop(void)
     swrFreeTexture(pipe);
 }
 
+static void checkSame(const void* a, const void* b, size_t bytes, const char* what)
+{
+    ++checks;
+    if (memcmp(a, b, bytes) == 0) return;
+    fprintf(stderr, "FAIL: %s made in pieces is not the one made whole\n", what);
+    exit(1);
+}
+
+// What is made ahead a few rows or stamps at a time (SWRenderer_floweyAheadRun) is what a draw makes whole.
+static void checkPieces(void)
+{
+    uint32_t random = 12345;
+    for (int test = 0; test < 240; ++test) {
+        // Sprites of odd and even sizes at either phase: solid, with holes a block wide, and with ragged ones.
+        int w = 1 + test * 7 % 45, h = 1 + test * 13 % 39, holes = test % 3, rows = 1 + test % 5;
+        SWTexture* whole = swrCreateTextureEx(NULL, w, h, false);
+        SWTexture* pieces = swrCreateTextureEx(NULL, w, h, false);
+        whole->immutable = pieces->immutable = true;
+        whole->halfPhaseX = pieces->halfPhaseX = test & 1;
+        whole->halfPhaseY = pieces->halfPhaseY = test >> 1 & 1;
+        for (int y = 0; y < h; ++y)
+            for (int x = 0; x < w; ++x) {
+                random = random * 1664525u + 1013904223u;
+                bool hole = holes == 1 ? ((x + whole->halfPhaseX) / 2 + (y + whole->halfPhaseY) / 2) % 3 == 0 : holes == 2 && random >> 29 == 0;
+                whole->buffer[y * w + x] = pieces->buffer[y * w + x] = hole ? 0 : (uintpixel_t) (0x8000 | (random >> 12 & 0x7fff));
+            }
+        swrHalfTexture(whole, 0, 0);
+        SWHalfWork work = {0};
+        int calls = 1;
+        while (swrMakeHalfTexture(pieces, &work, rows) == SWR_AHEAD_MORE) ++calls;
+        int halfW, halfH;
+        swrHalfSize(whole, &halfW, &halfH);
+        if (calls != (halfH + rows - 1) / rows || pieces->halfBuffer == NULL || pieces->halfSolid != whole->halfSolid ||
+            (pieces->halfCoverage == NULL) != (whole->halfCoverage == NULL)) {
+            fprintf(stderr, "FAIL: a half-size copy in pieces: %d calls, solid %d for %d\n", calls, pieces->halfSolid, whole->halfSolid);
+            exit(1);
+        }
+        checkSame(pieces->halfBuffer, whole->halfBuffer, (size_t) halfW * halfH * sizeof(uintpixel_t), "a half-size copy");
+        checkSame(pieces->halfRowBounds, whole->halfRowBounds, (size_t) halfH * 4 * sizeof(uint16_t), "a half-size copy's bounds");
+        if (whole->halfCoverage != NULL) checkSame(pieces->halfCoverage, whole->halfCoverage, (size_t) halfW * halfH, "a half-size copy's coverage");
+
+        for (int kind = SWR_FLOWEY_ART_ARM; kind <= SWR_FLOWEY_ART_CASE; ++kind) {
+            const SWFloweyArtRows* art = swrFloweyArtRows(whole, 0, 0, w, h, kind);
+            SWFloweyArtWork artWork = {0};
+            while (swrMakeFloweyArtRows(pieces, 0, 0, w, h, kind, &artWork, 2 * rows) == SWR_AHEAD_MORE) { }
+            size_t bytes = sizeof(*art) + art->height * sizeof(SWBoxRow) +
+                           (size_t) art->width * art->height * sizeof(uintpixel_t) * (kind == SWR_FLOWEY_ART_ARM ? 2 : 1);
+            checkSame(pieces->floweyArtRows, art, bytes, "a sprite's kept rows");
+            swrForgetFloweyArtRows(whole);
+            swrForgetFloweyArtRows(pieces);
+        }
+        swrFreeTexture(whole);
+        swrFreeTexture(pieces);
+    }
+
+    SWTexture* pipe = swrCreateTextureEx(NULL, 192, 183, false);
+    pipe->immutable = true;
+    for (int i = 0; i < pipe->width * pipe->height; ++i) {
+        random = random * 1664525u + 1013904223u;
+        pipe->buffer[i] = random >> 30 == 0 ? 0 : (uintpixel_t) (0x8000 | (random >> 12 & 0x7fff));
+    }
+    SWTexture* whole = swrMakeFloweyPipeBackdrop(pipe, 1, 1);
+    SWTexture* pieces = swrNewFloweyPipeBackdrop(pipe, 1, 1);
+    for (int layer = 0; layer < SWR_FLOWEY_BACKDROP_PIPE_LAYERS; ++layer)
+        for (int y = 0; y < SWR_FLOWEY_PIPE_ROWS; y += 32) swrAddFloweyPipeBackdropLayer(pieces, pipe, 1, 1, layer, y, y + 32);
+    TexturePageItem vine = { .sourceWidth = 298, .sourceHeight = 131, .targetWidth = 298, .targetHeight = 131, .targetX = 2, .targetY = 14 };
+    SWTexture* leaves = swrCreateTextureEx(NULL, 298, 131, false);
+    for (int i = 0; i < leaves->width * leaves->height; ++i) leaves->buffer[i] = pipe->buffer[i % (pipe->width * pipe->height)];
+    swrAddFloweyBackdropVines(whole, leaves, 0, 0, &vine, 0);
+    for (int side = 0; side < 2; ++side)
+        for (int y = 0; y < 75; y += 20) swrAddFloweyBackdropVineSide(pieces, leaves, 0, 0, &vine, 0, side, y, y + 20);
+    swrAddFloweyBackdropPipeSegments(whole, pipe, 1, 1, 0, SWR_FLOWEY_SEGMENT_STAMPS);
+    swrAddFloweyEyePipes(whole, pipe, 1, 1, 0, SWR_FLOWEY_EYE_STAMPS);
+    for (int at = 0; at < SWR_FLOWEY_SEGMENT_STAMPS; at += 4) swrAddFloweyBackdropPipeSegments(pieces, pipe, 1, 1, at, at + 4);
+    for (int at = 0; at < SWR_FLOWEY_EYE_STAMPS; at += 4) swrAddFloweyEyePipes(pieces, pipe, 1, 1, at, at + 4);
+    checkSame(pieces->buffer, whole->buffer, (size_t) whole->width * whole->height * sizeof(uintpixel_t), "the pipe backdrop");
+    swrFreeTexture(whole);
+    swrFreeTexture(pieces);
+
+    TexturePageItem behind = { .sourceWidth = 354, .sourceHeight = 269, .targetWidth = 354, .targetHeight = 269, .targetY = 2 };
+    SWTexture* backing = swrCreateTextureEx(NULL, 354, 269, false);
+    for (int i = 0; i < backing->width * backing->height; ++i) backing->buffer[i] = i % 7 == 0 ? 0 : 0x8000;
+    whole = swrNewFloweyStalkEyePipes(pipe, 1, 1);
+    pieces = swrNewFloweyStalkEyePipes(pipe, 1, 1);
+    swrAddFloweyStalkEyePipes(whole, pipe, 1, 1, 0, SWR_FLOWEY_STALK_EYE_STAMPS);
+    swrAddFloweyStalkEyeBacking(whole, backing, &behind, 0, SWR_FLOWEY_STALK_EYES_HEIGHT);
+    for (int at = 0; at < SWR_FLOWEY_STALK_EYE_STAMPS; at += 4)
+        swrAddFloweyStalkEyePipes(pieces, pipe, 1, 1, at, swrMin(at + 4, SWR_FLOWEY_STALK_EYE_STAMPS));
+    for (int y = 0; y < SWR_FLOWEY_STALK_EYES_HEIGHT; y += 15) swrAddFloweyStalkEyeBacking(pieces, backing, &behind, y, y + 15);
+    checkSame(pieces->buffer, whole->buffer, (size_t) whole->width * whole->height * sizeof(uintpixel_t), "the stalks' eye pipes");
+    swrFreeTexture(whole);
+    swrFreeTexture(pieces);
+    swrFreeTexture(backing);
+    swrFreeTexture(leaves);
+    swrFreeTexture(pipe);
+}
+
 static void checkFloweyArt(void)
 {
     enum { WIDTH = 6, HEIGHT = 4 };
@@ -939,6 +1036,7 @@ int main(int argc, char** argv)
 {
     (void) argv;
     checkFloweyPipeBackdrop();
+    checkPieces();
     checkFloweyArt();
     checkFloweyTvPalette();
     checkFloweyStalkHalf();

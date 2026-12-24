@@ -596,6 +596,19 @@ unchanged. Unfinished assets load normally when first needed.
 The `Prefetch: common` and `Prefetch: battle` log lines report assets loaded,
 already present, or not reached, along with background-read and loading work.
 `--no-prefetch` (desktop: `BS_PREFETCH=0`) disables it for comparisons. The
+textures of Photoshop Flowey's opening are read the same way during the fake
+opening before his room (`room_f_intro` to `room_f_room`): 38 items in Speed,
+90 in Accuracy, and the TV frame his fight proper starts with. Its log line is `Prefetch: next room`. In Speed,
+what his room's first frames would make from them (the rear pipes'
+backdrop, the stalks' eye pipes, the arm's and TV case's rows, 25
+half-size copies and the stalk poses' own) is made ahead too, each as soon as its items are in, in
+pieces of 4 to 5 ms in spare time: `Prefetch: Flowey's art made ahead`.
+`--no-flowey-preload` (desktop: `BS_FLOWEY_PRELOAD=0`) disables all of that
+alone. In `--bench-flowey-live` the log also has when the pieces were made,
+the updates' spare time, anything not made, and `made` lines: what each slow
+update in his room made for the first time (count/ms). On desktop,
+`BS_POCKET_COSTS="1450,20,675,7"` gives that work the time it takes on the
+Pocket (ns a texel, ms a read, us an item's piece, ms the update's own). The
 benchmark also counts assets still loaded during battle. Scheduling and table
 format are described in `platform/of_platform.c` and
 `platform/game_undertale_prefetch.h`.
@@ -821,7 +834,8 @@ checks that the attack controller is still live and the player has HP at
 that boundary, then halts. This run skips the standalone post-run probes.
 
 The Photoshop Flowey tour uses Undertale v1.08's `room_floweyx` checkpoints
-at `fplot=3` and `fplot=7`. It reports 160 frames of phase 2 vine pressure
+at `fplot=3` and `fplot=7`. As in the game, the first is entered from Flowey's
+fake opening, after 300 updates of `room_f_intro`. It reports 160 frames of phase 2 vine pressure
 (`vines`) and 160 frames of phase 6 eye shots (`eyes`), with room entry and
 attack setup reported separately. Each window ends with the expected battle
 phase, positive HP and its live attack object (`obj_gigavine` or

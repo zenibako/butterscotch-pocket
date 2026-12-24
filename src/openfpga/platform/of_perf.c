@@ -115,6 +115,13 @@ void ofPerfSetSlowFrameMs(unsigned ms) {
     if (ms > 0) g_slowFrameMs = ms;
 }
 
+static uint64_t g_lastLoad[OF_LOAD_KINDS], g_lastPhase[OF_PHASES];
+
+void ofPerfLastFrame(unsigned phase[OF_PHASES], unsigned load[OF_LOAD_KINDS]) {
+    for (int i = 0; i < OF_PHASES; i++) phase[i] = (unsigned) (g_lastPhase[i] / 1000000u);
+    for (int i = 0; i < OF_LOAD_KINDS; i++) load[i] = (unsigned) (g_lastLoad[i] / 1000000u);
+}
+
 static void reportSlowFrame(unsigned workMs) {
     if (workMs >= g_slowFrameMs) {
         unsigned load[OF_LOAD_KINDS], phase[OF_PHASES];
@@ -130,6 +137,8 @@ static void reportSlowFrame(unsigned workMs) {
         logInfo("  draw: s%u/%u p%u/%u t%u/%u b%u/%u r%u/%u%s\n", g_drawCalls[0], draw[0], g_drawCalls[1], draw[1],
                 g_drawCalls[2], draw[2], g_drawCalls[3], draw[3], g_drawCalls[4], draw[4], ofPerfDetail ? "" : " (not timed)");
     }
+    memcpy(g_lastLoad, g_loadNanos, sizeof(g_lastLoad));
+    memcpy(g_lastPhase, g_phaseNanos, sizeof(g_lastPhase));
     g_totals.frames++;
     if (ofPerfDetail) g_totals.detailFrames++;
     for (int i = 0; i < OF_LOAD_KINDS; i++) {
