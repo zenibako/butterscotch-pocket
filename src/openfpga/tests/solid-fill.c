@@ -623,6 +623,19 @@ static void checkHalfBlend(void)
             ++checks;
         }
     }
+    // Accuracy takes swrBlendHalf for translucent rows at 128 too, so it must give what swrBlendPremultiplied gives
+    // there, for every destination and a spread of opaque sources.
+    for (unsigned i = 0; i < 65536; i++) {
+        for (unsigned s = 0x8000u; s < 0x10000u; s += 0x95u) {
+            uintpixel_t src = (uintpixel_t) s;
+            uintpixel_t expected = swrBlendPremultiplied((uintpixel_t) i, swrSpreadRedBlue(src) * 128u, swrGreen(src) * 128u, 128u);
+            if (swrBlendHalf((uintpixel_t) i, src) != expected) {
+                fprintf(stderr, "FAIL: half blend against premultiplied dst=%x src=%x\n", i, (unsigned) src);
+                exit(1);
+            }
+            ++checks;
+        }
+    }
 }
 
 static void checkRow(int offset, int width, int alpha, uintpixel_t color, unsigned first)
