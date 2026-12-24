@@ -134,12 +134,15 @@ static bool g_prefetchFits;
  * "!", and how many updates obj_battler has had so far. */
 static bool g_encounterOn, g_encounterSeen;
 static int g_heartUpdates;
+/* Updates attackPrefetch still asks for its pictures (0: no attack lately). */
+static int g_attackUpdates;
 
 static void forgetNativeVm(void) {
     speedVarsResolved = false;
     g_prefetchChecked = NULL;
     g_encounterOn = g_encounterSeen = false;
     g_heartUpdates = 0;
+    g_attackUpdates = 0;
     particleVarsResolved = false;
     floweyStepVarsResolved = false;
     pipeVarsResolved = false;
@@ -418,7 +421,8 @@ static bool battleUiActive(Runner *runner) {
 static const int16_t g_speedHalfBattles[] = { 85, 101, 256 };
 
 /* The ids those decisions read, found again for each VM (forgetNativeVm) and data file. */
-static int32_t g_speedGroupVar, g_encounterObject, g_battlerObject, g_prefetchCharaObject;
+static int32_t g_speedGroupVar, g_encounterObject, g_battlerObject, g_prefetchCharaObject, g_attackObject;
+static int32_t g_attackSprites[2]; /* the damage digits and the dust's particle (attackPrefetch) */
 static const void *g_speedObjectsOf;
 
 static void resolveSpeedVars(Runner *runner) {
@@ -428,12 +432,19 @@ static void resolveSpeedVars(Runner *runner) {
         speedVarsResolved = true;
     }
     if (g_speedObjectsOf != runner->dataWin) {
-        g_encounterObject = g_battlerObject = g_prefetchCharaObject = -1;
+        g_encounterObject = g_battlerObject = g_prefetchCharaObject = g_attackObject = -1;
         for (uint32_t i = 0; i < runner->dataWin->objt.count; i++) {
             const char *name = runner->dataWin->objt.objects[i].name;
             if (name != NULL && strcmp(name, "obj_battleblcon") == 0) g_encounterObject = (int32_t) i;
             if (name != NULL && strcmp(name, "obj_battler") == 0) g_battlerObject = (int32_t) i;
             if (name != NULL && strcmp(name, "obj_mainchara") == 0) g_prefetchCharaObject = (int32_t) i;
+            if (name != NULL && strcmp(name, "obj_target") == 0) g_attackObject = (int32_t) i;
+        }
+        g_attackSprites[0] = g_attackSprites[1] = -1;
+        for (uint32_t i = 0; i < runner->dataWin->sprt.count; i++) {
+            const char *name = runner->dataWin->sprt.sprites[i].name;
+            if (name != NULL && strcmp(name, "spr_dmgnum_o") == 0) g_attackSprites[0] = (int32_t) i;
+            if (name != NULL && strcmp(name, "spr_pixwht") == 0) g_attackSprites[1] = (int32_t) i;
         }
         g_speedObjectsOf = runner->dataWin;
     }
@@ -712,7 +723,38 @@ static int commonWarmup(int32_t *entries, int count, int max) {
     return count;
 }
 
+/* attackPrefetch: an attack ends in the damage's digits and, if it kills, in
+ * the enemy's dust, whose particles draw every frame of a 2x2 sprite. Each of
+ * those pictures was read from the card at its first draw, 20 to 37 ms on the
+ * Pocket (BsDust, 2026-12-24), as the encounter's table ends long before. The
+ * attack's target (obj_target) comes up a second or more before either, so
+ * they are loaded in the background from then on. Found by name, so for any
+ * data file. A picture that is there already costs nothing. */
+#define UT_ATTACK_UPDATES 90
+static int attackPrefetch(Runner *runner, int32_t *entries, int max, int *battle, int *left) {
+    resolveSpeedVars(runner);
+    if (instanceOf(runner, g_attackObject)) g_attackUpdates = UT_ATTACK_UPDATES;
+    if (g_attackUpdates == 0) return 0;
+    --g_attackUpdates;
+    *battle = OF_PREFETCH_ATTACK;
+    *left = -1;
+    const DataWin *dw = runner->dataWin;
+    int count = 0;
+    for (size_t n = 0; n < sizeof(g_attackSprites) / sizeof(g_attackSprites[0]); ++n) {
+        if (g_attackSprites[n] < 0) continue;
+        const Sprite *sprite = &dw->sprt.sprites[g_attackSprites[n]];
+        for (uint32_t f = 0; f < sprite->textureCount && count < max; ++f)
+            if (sprite->tpagIndices[f] >= 0) entries[count++] = sprite->tpagIndices[f];
+    }
+    return count;
+}
+
 static int battlePrefetch(Runner *runner, int32_t *entries, int max, int *battle, int *left) {
+    if (runner->dataWin != NULL && runner->vmContext != NULL && battleUiActive(runner)) {
+        g_encounterOn = false;
+        return attackPrefetch(runner, entries, max, battle, left);
+    }
+    g_attackUpdates = 0;
     bool encounter = encounterGoingOn(runner, left);
     if (!runner->dataWin || !runner->vmContext || !runner->vmContext->globalScopeInstance ||
         !prefetchTableFits(runner->dataWin)) return 0;
@@ -720,7 +762,6 @@ static int battlePrefetch(Runner *runner, int32_t *entries, int max, int *battle
         // The common UI and sounds need no battlegroup prediction. Warm them
         // while the player is in the overworld, strictly in spare frame time.
         // Short story encounters then have their whole window for their own assets.
-        if (battleUiActive(runner)) return 0;
         int flowey = floweyOpeningPrefetch(runner, entries, max, battle, left);
         if (flowey > 0) return flowey;
         resolveSpeedVars(runner);
