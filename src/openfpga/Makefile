@@ -499,6 +499,11 @@ orange-particle-fixture: $(PC_OBJS)
 bullet-natives-fixture: $(PC_OBJS)
 	$(PC_CC) $(ALL_PC_CFLAGS) $(PC_SDL_CFLAGS) tests/bullet-natives.c $(filter-out $(PC_OBJ_DIR)/main.o,$(PC_OBJS)) $(PC_SDL_LIBS) $(PC_EXTRA_CFLAGS) -lm -o $(PC_BIN)_bullet_natives_fixture
 
+# Real-asset oracle for Undertale's enemy dust natives. Pass data.win to the fixture.
+.PHONY: enemy-dust-fixture
+enemy-dust-fixture: $(PC_OBJS)
+	$(PC_CC) $(ALL_PC_CFLAGS) $(PC_SDL_CFLAGS) tests/enemy-dust.c $(filter-out $(PC_OBJ_DIR)/main.o,$(PC_OBJS)) $(PC_SDL_LIBS) $(PC_EXTRA_CFLAGS) -lm -o $(PC_BIN)_enemy_dust_fixture
+
 # Real-asset oracle for the Undertale snow patch Draw native (room 57). Pass data.win to the fixture.
 .PHONY: snowfloor-fixture
 snowfloor-fixture: $(PC_OBJS)
