@@ -165,6 +165,13 @@ void Instance_copyFields(Instance* source, Instance* destination) {
     }
 }
 
+// False only for what is well away from a whole number, which spares most the calls to round it
+static inline bool mayBeNearWhole(float x) {
+    if (!(x >= 0.0f && x < 65536.0f)) return true;
+    float rest = x - (float) (int32_t) x;
+    return !(rest > 0.01f && rest < 0.99f);
+}
+
 // Compute speed and direction from hspeed/vspeed (HTML5: Compute_Speed1)
 void Instance_computeSpeedFromComponents(Instance* inst) {
     // Direction
@@ -187,14 +194,14 @@ void Instance_computeSpeedFromComponents(Instance* inst) {
     // Round direction if very close to integer. The thresholds here are typed as reals so that a
     // single-precision FPU compares in hardware: the floats < 0.0001 as a double are exactly the
     // floats <= (float) 0.0001, so nothing rounds differently.
-    if (GMLReal_fabs(inst->direction - GMLReal_round(inst->direction)) <= (GMLReal) 0.0001) {
+    if (mayBeNearWhole(inst->direction) && GMLReal_fabs(inst->direction - GMLReal_round(inst->direction)) <= (GMLReal) 0.0001) {
         inst->direction = (float) GMLReal_round(inst->direction);
     }
-    inst->direction = (float) GMLReal_fmod((GMLReal) inst->direction, 360.0);
+    if (!(inst->direction >= 0.0f && inst->direction < 360.0f)) inst->direction = (float) GMLReal_fmod((GMLReal) inst->direction, 360.0);
 
     // Speed
     inst->speed = (float) GMLReal_sqrt(inst->hspeed * inst->hspeed + inst->vspeed * inst->vspeed);
-    if (GMLReal_fabs(inst->speed - GMLReal_round(inst->speed)) <= (GMLReal) 0.0001) {
+    if (mayBeNearWhole(inst->speed) && GMLReal_fabs(inst->speed - GMLReal_round(inst->speed)) <= (GMLReal) 0.0001) {
         inst->speed = (float) GMLReal_round(inst->speed);
     }
 }

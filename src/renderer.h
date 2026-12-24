@@ -200,6 +200,9 @@ typedef struct {
     // Optional: draw a GMS2 tile layer, tilesX * tilesY tilemap cells (tile index plus mirror/flip/rotate bits) of one tileset, shifted by the layer's offset.
     // A renderer can leave out the cells that are not in view and copy plain ones directly. Returning false means "not drawn": the caller draws the cells one by one.
     bool (*drawTileLayer)(Renderer* renderer, Background* tileset, const uint32_t* cells, uint32_t tilesX, uint32_t tilesY, float offsetX, float offsetY);
+    // Optional: draw instances that nothing else is drawn between, in order, each exactly as Renderer_drawSelf would. For hundreds of tiny
+    // sprites that are instances of their own. Returns how many of them it drew, from the first one on: the next one needs Renderer_drawSelf.
+    int32_t (*drawInstances)(Renderer* renderer, Instance* const* instances, int32_t count);
     void (*drawSpriteTiled)(Renderer* renderer, int32_t tpagIndex, float originX, float originY, float x, float y, float xscale, float yscale, bool tileX, bool tileY, float roomW, float roomH, uint32_t color, float alpha);
     // Surface Functions
     int32_t (*createSurface)(Renderer* renderer, int32_t width, int32_t height);

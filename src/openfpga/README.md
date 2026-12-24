@@ -140,6 +140,7 @@ make snowfloor-fixture        # builds ./undertale_pc_snowfloor_fixture: the sno
 make bullet-natives-fixture  # builds ./undertale_pc_bullet_natives_fixture: the helix-fireball Step and
                               # ultima-trail Draw natives against Undertale's bytecode. Run it from here with
                               # ./undertale_pc_bullet_natives_fixture games/undertale/data.win
+make enemy-dust-fixture      # checks the native enemy dust against the game's own scripts (pass data.win to the binary)
 make asan       # desktop binary with ASan + UBSan: ./undertale_pc_asan
                 # (GAME=deltarune: ./deltarune_pc, ./deltarune_pc_asan)
 make copy       # copy the core to a mounted Pocket SD card

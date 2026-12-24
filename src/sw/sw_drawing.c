@@ -6244,22 +6244,82 @@ static bool swrHoldPipeLayer(SWRenderer* swr, const SWSpriteCall* call)
 // buffer ends up with are the same as there; two at the same place, folded into
 // one there, are written one after the other, which being opaque is the same. Returns false, with nothing done, if the draw
 // has to take the usual way.
+#if PIXEL_SIZE == 16 && defined SW_HAS_PREMUL_BLEND && !defined SW_DITHERED_BLENDING
+static bool swrSpecksCanBeDrawn(const SWRenderer* swr)
+{
+    return !(swr->fb != swr->mainFb || swr->drawingToSurface || swr->blendMode != bm_normal || swr->scaleX != 1.0f || swr->scaleY != 1.0f ||
+             swr->clearHeld || swr->mirrorLayers != 0 || swr->mirrorStage != 0 || swr->pipeCount != 0 || swr->pipePlan != NULL ||
+             swr->layerBatchPending || swr->baseMode != 0 || swrTrailMissed.known || swrTilePicturesHeld() || swrGridHeld());
+}
+
+// Where a speck goes. Returns false if it isn't wholly in view.
+static inline bool swrPlaceSpeck(SWRenderer* swr, float x, float y, int dw, int dh, int* left, int* top)
+{
+    swrTransformPosIfNeeded(swr, &x, &y);
+    if (!(x > -10000.0f && x < 10000.0f && y > -10000.0f && y < 10000.0f)) return false;
+    int dx = swrFloor(x), dy = swrFloor(y);
+    *left = dx; *top = dy;
+    return !(dx < swr->portX || dy < swr->portY || dx + dw > swr->portX + swr->portW || dy + dh > swr->portY + swr->portH ||
+             dx + dw > swr->maxX || dy + dh > swr->maxY);
+}
+
+static inline void swrWriteSpeck(SWRenderer* swr, uintpixel_t* fb, int pitch, int x, int y, int w, int h, uintpixel_t color)
+{
+    swrDirtyRectIn(swr, fb, x, y, x + w, y + h);
+    uintpixel_t* line = &fb[y * pitch + x];
+    for (int row = 0; row < h; row++, line += pitch)
+        for (int col = 0; col < w; col++) line[col] = color;
+}
+
+// Lets go of the overlay that is held, if any
+static inline void swrLetGoBeforeSpeck(SWRenderer* swr)
+{
+    if (swr->overlayCount == 0) return;
+    // (One in the colour the buffer was cleared to can leave its tiles unmarked: see swrOverlayKnownTiles.)
+    if (swr->overlayCount == 1 && swr->overlayFirstAlpha > 253 && swr->overlayFb == swr->mainFb && swr->overlayPitch == swr->fbPitch &&
+        swr->overlayW <= SWR_SPECK_MAX_SIDE && swr->overlayH <= SWR_SPECK_MAX_SIDE &&
+        (swr->dirtyMark == NULL || swr->dirtyMark->color != swr->overlayFirstColor))
+        swrWriteSpeck(swr, swr->overlayFb, swr->overlayPitch, swr->overlayX, swr->overlayY, swr->overlayW, swr->overlayH, swr->overlayFirstColor);
+    else
+        swrOverlayFlush(swr);
+}
+#endif
+
+// As that many calls of swrDrawSpeck: each lets out the one before, and the last one is held.
+int32_t swrDrawSpecks(SWRenderer* swr, const SWSpeck* specks, int32_t count)
+{
+#if PIXEL_SIZE == 16 && defined SW_HAS_PREMUL_BLEND && !defined SW_DITHERED_BLENDING
+    int x, y, nextX, nextY;
+    if (count <= 0 || !swrSpecksCanBeDrawn(swr) || !swrPlaceSpeck(swr, specks[0].x, specks[0].y, specks[0].w, specks[0].h, &x, &y)) return 0;
+    swrLetGoBeforeSpeck(swr);
+    int32_t n = 0;
+    for (; n + 1 < count; n++, x = nextX, y = nextY) {
+        const SWSpeck* speck = &specks[n];
+        if ((swr->dirtyMark != NULL && swr->dirtyMark->color == speck->color) ||
+            !swrPlaceSpeck(swr, speck[1].x, speck[1].y, speck[1].w, speck[1].h, &nextX, &nextY)) break;
+        swrWriteSpeck(swr, swr->fb, swr->fbPitch, x, y, speck->w, speck->h, speck->color);
+    }
+    swrTrailLast.known = false;
+    swr->uniformValid = false;
+    swrOverlayHoldFirst(swr, x, y, specks[n].w, specks[n].h, specks[n].color, 256);
+    return n + 1;
+#else
+    (void) swr; (void) specks; (void) count;
+    return 0;
+#endif
+}
+
 bool swrDrawSpeck(SWRenderer* swr, const SWTexture* texture, float x, float y, int dw, int dh,
                   int sx, int sy, int sw, int sh, uint32_t tintColor)
 {
 #if PIXEL_SIZE == 16 && defined SW_HAS_PREMUL_BLEND && !defined SW_DITHERED_BLENDING
-    if (swr->fb != swr->mainFb || swr->drawingToSurface || swr->blendMode != bm_normal || swr->scaleX != 1.0f || swr->scaleY != 1.0f ||
-        swr->clearHeld || swr->mirrorLayers != 0 || swr->mirrorStage != 0 || swr->pipeCount != 0 || swr->pipePlan != NULL ||
-        swr->layerBatchPending || swr->baseMode != 0 || swrTrailMissed.known || swrTilePicturesHeld() || swrGridHeld()) return false;
+    if (!swrSpecksCanBeDrawn(swr)) return false;
     // (A single texel is a case of its own to the half-size copies.)
     if (sw < 2 || sh < 2 || dw < sw || dh < sh || dw > SWR_SPECK_MAX_SIDE || dh > SWR_SPECK_MAX_SIDE ||
         sx < 0 || sy < 0 || sx + sw > texture->width || sy + sh > texture->height) return false;
 
-    swrTransformPosIfNeeded(swr, &x, &y);
-    if (!(x > -10000.0f && x < 10000.0f && y > -10000.0f && y < 10000.0f)) return false;
-    int dx = swrFloor(x), dy = swrFloor(y);
-    if (dx < swr->portX || dy < swr->portY || dx + dw > swr->portX + swr->portW || dy + dh > swr->portY + swr->portH ||
-        dx + dw > swr->maxX || dy + dh > swr->maxY) return false;
+    int dx, dy;
+    if (!swrPlaceSpeck(swr, x, y, dw, dh, &dx, &dy)) return false;
 
     const uintpixel_t* source = &texture->buffer[sy * texture->width + sx];
     uintpixel_t texel = source[0];
@@ -6268,20 +6328,7 @@ bool swrDrawSpeck(SWRenderer* swr, const SWTexture* texture, float x, float y, i
         for (int col = 0; col < sw; col++)
             if (source[col] != texel) return false;
 
-    if (swr->overlayCount != 0) {
-        int heldX = swr->overlayX, heldY = swr->overlayY, heldW = swr->overlayW, heldH = swr->overlayH;
-        uintpixel_t held = swr->overlayFirstColor;
-        // (One in the colour the buffer was cleared to can leave its tiles unmarked: see swrOverlayKnownTiles.)
-        if (swr->overlayCount == 1 && swr->overlayFirstAlpha > 253 && swr->overlayFb == swr->mainFb && swr->overlayPitch == swr->fbPitch &&
-            heldW <= SWR_SPECK_MAX_SIDE && heldH <= SWR_SPECK_MAX_SIDE && (swr->dirtyMark == NULL || swr->dirtyMark->color != held)) {
-            swrDirtyRectIn(swr, swr->overlayFb, heldX, heldY, heldX + heldW, heldY + heldH);
-            uintpixel_t* line = &swr->overlayFb[heldY * swr->overlayPitch + heldX];
-            for (int row = 0; row < heldH; row++, line += swr->overlayPitch)
-                for (int col = 0; col < heldW; col++) line[col] = held;
-        } else {
-            swrOverlayFlush(swr);
-        }
-    }
+    swrLetGoBeforeSpeck(swr);
     swrTrailLast.known = false;
     swr->uniformValid = false;
     swrOverlayHoldFirst(swr, dx, dy, dw, dh, tint(swrConvertPixel(tintColor), texel), 256);

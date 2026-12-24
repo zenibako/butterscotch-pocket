@@ -2617,6 +2617,7 @@ static void SWRenderer_drawVertexBuffer(Renderer* renderer, VertexBuffer* buffer
 #include "gettime.h"
 void platformDrawProfile(int kind, uint64_t nanos);
 void platformDrawCount(int kind);
+void platformDrawCounts(int kind, int count);
 enum { SWR_PROF_SPRITE, SWR_PROF_PART, SWR_PROF_TEXT, SWR_PROF_TILED, SWR_PROF_RECT };
 static uint64_t swrProfInner = 0;
 static uint64_t swrProfLast = 0; // what the SWR_PROFILED that ended last was charged
@@ -4647,6 +4648,69 @@ void swrSpriteCostProbe(Renderer* renderer, int calls, int32_t* width, int32_t* 
 #endif
 }
 
+// Instances that are specks (swrDrawSpeck) follow one another by the hundred, mostly with the same picture. That is looked at once
+// for all of them; where it goes and in what colour is worked out as Renderer_drawSelf and SWRenderer_drawSprite do.
+#define SWR_SPECKS_AT_ONCE 64
+static int32_t SWRenderer_drawInstances(Renderer* renderer, Instance* const* instances, int32_t count)
+{
+    SWRenderer* swr = (SWRenderer*) renderer;
+    if (SWR_SKIPPED(swr)) return count;
+    if (swr->floweySpeedRoom) return 0;
+    DataWin* dwin = renderer->dataWin;
+    SWSpeck specks[SWR_SPECKS_AT_ONCE];
+    const Sprite* sprite = NULL;
+    int32_t subimg = 0, spriteIndex = -1;
+    int sw = 0, sh = 0, offsetX = 0, offsetY = 0;
+    uint32_t blend = 0;
+    uintpixel_t texel = 0, color = 0;
+    if (count > SWR_SPECKS_AT_ONCE) count = SWR_SPECKS_AT_ONCE;
+    int32_t n = 0;
+    for (; n < count; n++) {
+        const Instance* inst = instances[n];
+        if (inst->imageAlpha != 1.0f || inst->imageAngle != 0) break;
+        // Whole numbers, so that nothing here is ever rounded, however the compiler puts the sums together
+        if (!(inst->imageXscale >= 1.0f && inst->imageXscale <= SWR_SPECK_MAX_SIDE && inst->imageYscale >= 1.0f && inst->imageYscale <= SWR_SPECK_MAX_SIDE)) break;
+        int scaleX = (int) inst->imageXscale, scaleY = (int) inst->imageYscale;
+        if ((float) scaleX != inst->imageXscale || (float) scaleY != inst->imageYscale) break;
+        if (sprite == NULL || inst->spriteIndex != spriteIndex || (int32_t) inst->imageIndex != subimg) {
+            spriteIndex = inst->spriteIndex;
+            subimg = (int32_t) inst->imageIndex;
+            int32_t tpagIndex = Renderer_resolveTPAGIndex(dwin, spriteIndex, subimg);
+            if (tpagIndex < 0 || (uint32_t) tpagIndex >= dwin->tpag.count) break;
+            const TexturePageItem* tpag = &dwin->tpag.items[tpagIndex];
+            sw = tpag->sourceWidth; sh = tpag->sourceHeight;
+            if (sw < 2 || sh < 2 || sw > SWR_SPECK_MAX_SIDE || sh > SWR_SPECK_MAX_SIDE || tpag->targetWidth != sw || tpag->targetHeight != sh) break;
+            sprite = &dwin->sprt.sprites[spriteIndex];
+            if (sprite->nineSliceEnabled) break;
+            const SWTexture* texture = swrTextureForItem(swr, tpagIndex);
+            if (texture == NULL) break;
+            int sx = tpag->sourceX - texture->originX, sy = tpag->sourceY - texture->originY;
+            if (sx < 0 || sy < 0 || sx + sw > texture->width || sy + sh > texture->height) break;
+            texel = texture->buffer[sy * texture->width + sx];
+            bool plain = swrIsOpaque(texel);
+            for (int row = 0; plain && row < sh; row++)
+                for (int col = 0; col < sw; col++) plain = plain && texture->buffer[(sy + row) * texture->width + sx + col] == texel;
+            if (!plain) break;
+            offsetX = tpag->targetX - sprite->originX;
+            offsetY = tpag->targetY - sprite->originY;
+            if (abs(offsetX) > 4096 || abs(offsetY) > 4096) break;
+            blend = inst->imageBlend;
+            color = tint(swrConvertPixel(blend), texel);
+        } else if (inst->imageBlend != blend) {
+            blend = inst->imageBlend;
+            color = tint(swrConvertPixel(blend), texel);
+        }
+        if (scaleX * sw > SWR_SPECK_MAX_SIDE || scaleY * sh > SWR_SPECK_MAX_SIDE) break;
+        SWSpeck* speck = &specks[n];
+        speck->x = (float) (offsetX * scaleX) + inst->x;
+        speck->y = (float) (offsetY * scaleY) + inst->y;
+        speck->w = (int16_t) (scaleX * sw);
+        speck->h = (int16_t) (scaleY * sh);
+        speck->color = color;
+    }
+    return swrDrawSpecks(swr, specks, n);
+}
+
 #ifdef SW_DRAW_PROFILE
 // Times each kind of draw call and hands the totals to the platform, which
 // can then say what a slow frame was spent drawing.
@@ -4671,6 +4735,15 @@ static void SWRenderer_profDrawSprite(Renderer* renderer, int32_t tpagIndex, flo
                           .flags = (uint8_t) ((angleDeg != 0.0f ? SWR_NOTE_TURNED : 0) | ((color & 0xFFFFFF) != 0xFFFFFF ? SWR_NOTE_TINTED : 0)) };
         swrNoteKeyed(swrProfLast, &key);
     }
+}
+
+static int32_t SWRenderer_profDrawInstances(Renderer* renderer, Instance* const* instances, int32_t count)
+{
+    // Each is a draw of its own to the counts. While draws are being timed they are timed (and noted) one by one.
+    if (swrDrawTimed) return 0;
+    int32_t drawn = SWRenderer_drawInstances(renderer, instances, count);
+    if (!swrProbing && drawn > 0) platformDrawCounts(SWR_PROF_SPRITE, drawn);
+    return drawn;
 }
 
 static void SWRenderer_profDrawSpritePart(Renderer* renderer, int32_t tpagIndex, float srcOffX, float srcOffY, float srcW, float srcH, float x, float y, float xscale, float yscale, float angleDeg, float pivotX, float pivotY, uint32_t color, float alpha)
@@ -5565,10 +5638,12 @@ Renderer* SWRenderer_create(void)
     swrVtable.primitiveBeginTexture    = SWRenderer_primitiveBeginTexture;
     swrVtable.primitiveEnd             = SWRenderer_primitiveEnd;
     swrVtable.drawVertex               = SWRenderer_drawVertex;
+    swrVtable.drawInstances            = SWRenderer_drawInstances;
     swrVtable.drawVertexBuffer         = SWRenderer_drawVertexBuffer;
     swrVtable.drawTextUI               = SWRenderer_drawTextUI;
 #ifdef SW_DRAW_PROFILE
     swrVtable.drawSprite               = SWRenderer_profDrawSprite;
+    swrVtable.drawInstances            = SWRenderer_profDrawInstances;
     swrVtable.drawSpritePart           = SWRenderer_profDrawSpritePart;
     swrVtable.drawText                 = SWRenderer_profDrawText;
     swrVtable.drawTextColor            = SWRenderer_profDrawTextColor;

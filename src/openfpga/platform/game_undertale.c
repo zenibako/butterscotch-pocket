@@ -115,6 +115,7 @@ static int floweyxStepResolved; /* game_undertale_floweyx.h: 0 not yet, 1 usable
 static int pipeExactResolved; /* game_undertale_pipes.h: 0 not yet, 1 usable, -1 missing */
 static int barrierResolved; /* game_undertale_barrier.h: 0 not yet, 1 usable, -1 missing */
 static int hotlandVarsResolved; /* game_undertale_hotland.h: 0 not yet, 1 usable, -1 missing built-ins */
+static int dustResolved; /* game_undertale_dust.h: 0 not yet, 1 usable, -1 the particle differs */
 static int writerVarsResolved; /* game_undertale_writer.h: 0 not yet, 1 usable, -1 the callees differ */
 #ifndef ENABLE_VM_TRACING
 static bool flipeyeSkippedReady;
@@ -147,6 +148,7 @@ static void forgetNativeVm(void) {
     gradientVarsResolved = false;
     bulletVarsResolved = false;
     writerVarsResolved = 0;
+    dustResolved = 0;
     barrierResolved = 0;
     hotlandVarsResolved = 0;
     pipeExactResolved = 0;
@@ -247,6 +249,7 @@ static bool readNativeNumber(Instance *instance, int32_t id, GMLReal *out) {
 #include "game_undertale_pipes.h"
 #include "game_undertale_floweyx.h"
 #include "game_undertale_barrier.h"
+#include "game_undertale_dust.h"
 
 #ifndef ENABLE_VM_TRACING
 static const OfNativeScript g_nativeScripts[] = {
@@ -339,6 +342,10 @@ static const OfNativeCode g_natives[] = {
     { "gml_Object_obj_bounceright_Step_0", 1300, 0x5c4848169a0625edull, bounceRightStep },
     { "gml_Object_obj_steamplume2_Step_0", 208, 0xb89ba253346d9257ull, steamPlumeStep },
     { "gml_Object_obj_finalbarrier_Draw_0", 156, 0x327f20f73ff47280ull, finalBarrierDraw },
+    { "gml_Object_obj_vaporized_new_Draw_0", 1304, 0x9fe2320b71996952ull, dustDraw },
+    { "gml_Object_obj_whtpxlgrav_Create_0", DUST_PARTICLE_CREATE_LENGTH, DUST_PARTICLE_CREATE_HASH, dustParticleCreate },
+    { "gml_Object_obj_whtpxlgrav_Other_7", 12, 0x8d98c0c4905718a9ull, dustParticleEnd },
+    { "gml_Object_obj_whtpxlgrav_Other_0", 12, 0x8d98c0c4905718a9ull, dustParticleEnd },
 };
 
 /* Save states (of_state_requests.c) are taken anywhere the runner can store

@@ -20,6 +20,20 @@ static bool countSpeck(SWRenderer* swr, const SWTexture* texture, float x, float
 
 enum { MAX_W = 640, MAX_H = 480, ITEMS = 12, SPECKS = 8, USUAL_WAY = 0, AS_SPECKS = 1, MOST = 300 };
 
+/* As the runner draws instances without a Draw event: those the renderer doesn't take one by one. */
+static unsigned drawnTogether;
+static void drawAsInstances(Renderer* renderer, Instance* instances, int count)
+{
+    Instance* list[MOST];
+    for (int i = 0; i < count; i++) list[i] = &instances[i];
+    for (int i = 0; i < count; ) {
+        int32_t drawn = renderer->vtable->drawInstances(renderer, &list[i], count - i);
+        if (drawn > 1) drawnTogether += (unsigned) drawn;
+        if (drawn == 0) { Renderer_drawSelf(renderer, list[i]); drawn = 1; }
+        i += drawn;
+    }
+}
+
 static uint32_t seed = 170;
 static int below(int limit)
 {
@@ -137,9 +151,19 @@ int main(int argc, char** argv)
 {
     int frames = argc > 1 ? atoi(argv[1]) : 3000;
     setenv("BS_CHECK_CLEAR", "1", 1);
+    swrDrawTimed = false; /* timed ones are drawn one by one */
     for (int i = 0; i < 3; i++) {
         data[i].tpag.items = (TexturePageItem*) safeCalloc(ITEMS, sizeof(TexturePageItem));
-        data[i].tpag.count = data[i].txtr.count = ITEMS;
+        data[i].tpag.count = data[i].txtr.count = data[i].sprt.count = ITEMS;
+        data[i].sprt.sprites = (Sprite*) safeCalloc(ITEMS, sizeof(Sprite));
+        for (int item = 0; item < ITEMS; item++) {
+            /* Each has the one after it as its second picture. */
+            Sprite* sprite = &data[i].sprt.sprites[item];
+            sprite->originX = sprite->originY = 1;
+            sprite->textureCount = 2;
+            sprite->tpagIndices = safeCalloc(2, sizeof(*sprite->tpagIndices));
+            sprite->tpagIndices[0] = item; sprite->tpagIndices[1] = (item + 1) % ITEMS;
+        }
         Renderer* renderer = SWRenderer_create();
         renderer->vtable->init(renderer, &data[i]);
         sides[i].swr = (SWRenderer*) renderer;
@@ -194,6 +218,9 @@ int main(int argc, char** argv)
         }
         bool clears = below(10) != 0;
         uint32_t clearColor = below(3) ? 0 : below(2) ? dust : (uint32_t) below(0x1000000);
+        bool asInstances = below(2) != 0;
+        static Instance instances[MOST];
+        int waiting = 0;
         for (int side = 0; side < 2; side++) {
             SWRenderer* swr = sides[side].swr;
             Renderer* renderer = &swr->base;
@@ -202,6 +229,19 @@ int main(int argc, char** argv)
             renderer->vtable->beginView(renderer, viewX, viewY, (width - 2 * margin) * zoom, (height - 2 * margin) * zoom, margin, margin, width - 2 * margin, height - 2 * margin, 0);
             for (int i = 0; i < count; i++) {
                 const Draw* d = &list[i];
+                if (side == AS_SPECKS && asInstances) {
+                    if (d->kind == SPRITE) {
+                        Instance* inst = &instances[waiting++];
+                        memset(inst, 0, sizeof(*inst));
+                        bool second = i % 7 == 0;
+                        inst->spriteIndex = second ? (d->item + ITEMS - 1) % ITEMS : d->item;
+                        inst->imageIndex = second ? 1.5f : 0.75f;
+                        inst->x = d->x; inst->y = d->y; inst->imageXscale = d->scaleX; inst->imageYscale = d->scaleY;
+                        inst->imageBlend = d->color; inst->imageAlpha = d->alpha;
+                    }
+                    if (d->kind != SPRITE || i == count - 1) { drawAsInstances(renderer, instances, waiting); waiting = 0; }
+                    if (d->kind == SPRITE) continue;
+                }
                 if (d->kind == FILL && d->item == 0) renderer->vtable->drawRectangle(renderer, d->x, d->y, d->x + d->scaleX, d->y + d->scaleY, d->color, d->alpha, false);
                 else if (d->kind == FILL) renderer->vtable->drawRectangle(renderer, -100, -100, 2000, 2000, d->color, d->alpha, false);
                 else if (d->kind == CLEAR) renderer->vtable->clearScreen(renderer, d->color, 1.0f);
@@ -225,6 +265,7 @@ int main(int argc, char** argv)
         }
     }
     if (specksDrawn < (unsigned) frames * 10) { fprintf(stderr, "FAIL: only %u specks in %d frames\n", specksDrawn, frames); return 1; }
-    printf("PASS: %d frames alike, %u specks\n", frames, specksDrawn);
+    if (drawnTogether < (unsigned) frames * 2) { fprintf(stderr, "FAIL: only %u specks were drawn together\n", drawnTogether); return 1; }
+    printf("PASS: %d frames alike, %u specks and %u together\n", frames, specksDrawn, drawnTogether);
     return 0;
 }

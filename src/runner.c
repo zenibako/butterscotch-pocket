@@ -172,6 +172,34 @@ static bool removeInstanceFromList(Instance*** listPtr, Instance* inst) {
     return false;
 }
 
+// removeInstanceFromList for each of several instances, moving what stays only once. The list mostly has them in the same order;
+// any that it doesn't are taken out by themselves.
+static void removeInstancesFromList(Instance*** listPtr, Instance** gone, int32_t goneCount) {
+    Instance** list = *listPtr;
+    int32_t n = (int32_t) arrlen(list), kept = 0, found = 0, i = 0;
+    while (n > i && list[i] != gone[0]) i++;
+    for (kept = i; n > i; i++) {
+        if (goneCount > found && list[i] == gone[found]) found++;
+        else list[kept++] = list[i];
+    }
+    arrsetlen(*listPtr, kept);
+    for (; goneCount > found; found++) removeInstanceFromList(listPtr, gone[found]);
+}
+
+// Runner_removeInstanceFromObjectLists for each of several instances of one object
+static void removeInstancesFromObjectLists(Runner* runner, Instance** gone, int32_t goneCount) {
+    DataWin* dataWin = runner->dataWin;
+    int32_t objectIndex = gone[0]->objectIndex, currentObj = objectIndex;
+    int32_t depth = 0;
+    while (currentObj >= 0 && dataWin->objt.count > (uint32_t) currentObj && 32 > depth) {
+        removeInstancesFromList(&runner->instancesByObject[currentObj], gone, goneCount);
+        currentObj = dataWin->objt.objects[currentObj].parentId;
+        depth++;
+    }
+    if (objectIndex >= 0 && dataWin->objt.count > (uint32_t) objectIndex)
+        removeInstancesFromList(&runner->instancesByExactObject[objectIndex], gone, goneCount);
+}
+
 void Runner_removeInstanceFromObjectLists(Runner* runner, Instance* inst) {
     DataWin* dataWin = runner->dataWin;
     int32_t currentObj = inst->objectIndex;
@@ -721,10 +749,29 @@ static void Runner_popLayerShader(Runner* runner, int32_t previousShader) {
     renderer->vtable->gpuSetShader(renderer, previousShader);
 }
 
+#define MAX_DRAW_LISTENERS 8
+// The instances of objects that have the event of this slot. Returns how many, or -1 if they are too many to be worth it.
+static int32_t findDrawListeners(Runner* runner, int32_t slot, Instance** listeners) {
+    uint32_t entryCount;
+    const SlotResponderEntry* entries = ResolvedEventTable_slotEntries(&runner->eventTable, slot, &entryCount);
+    int32_t count = 0;
+    repeat(entryCount, i) {
+        Instance** bucket = runner->instancesByExactObject[entries[i].concreteObjectId];
+        int32_t bucketCount = (int32_t) arrlen(bucket);
+        if (bucketCount > MAX_DRAW_LISTENERS - count) return -1;
+        repeat(bucketCount, j) listeners[count++] = bucket[j];
+    }
+    return count;
+}
+
 static void fireDrawSubtype(Runner* runner, Drawable* drawables, int32_t drawableCount, int32_t subtype) {
     if (!runner->drawEnabled) return;
     int32_t slot = EventSlotMap_lookup(&runner->eventSlotMap, EVENT_DRAW, subtype);
     if (slot == -1) return;
+
+    // Few instances are of an object that has the event. With those known the others needn't be looked at, only their places in the list.
+    Instance* listeners[MAX_DRAW_LISTENERS];
+    int32_t listenerCount = findDrawListeners(runner, slot, listeners);
 
     repeat(drawableCount, i) {
         Drawable* d = &drawables[i];
@@ -732,6 +779,11 @@ static void fireDrawSubtype(Runner* runner, Drawable* drawables, int32_t drawabl
             continue;
 
         Instance* inst = d->instance;
+        if (listenerCount >= 0) {
+            int32_t n = 0;
+            while (listenerCount > n && listeners[n] != inst) n++;
+            if (n == listenerCount) continue;
+        }
         if (!inst->active || !inst->visible)
             continue;
         if (d->layerOrder != 0) {
@@ -745,6 +797,7 @@ static void fireDrawSubtype(Runner* runner, Drawable* drawables, int32_t drawabl
         int32_t previousShader = Runner_pushLayerShader(runner, inst->layer);
         Runner_executeResolvedEvent(runner, inst, nullptr, EVENT_DRAW, subtype, codeId, ownerObjectIndex);
         Runner_popLayerShader(runner, previousShader);
+        listenerCount = findDrawListeners(runner, slot, listeners); // it may have changed an instance into another object
     }
 }
 
@@ -1772,6 +1825,45 @@ void Runner_drawInstance(Runner* runner, Instance* inst) {
     }
 }
 
+// Draws the instances from this place in the list on that are of one object without a Draw event and have a small sprite, some
+// dozens at most, together if the renderer can. Returns the place after the last one, or 0 with nothing drawn.
+static int32_t drawPlainInstances(Runner* runner, int32_t first, int32_t drawableCount) {
+    enum { MOST = 64, LARGEST = 16 };
+    Renderer* renderer = runner->renderer;
+    const Drawable* drawables = runner->cachedDrawables;
+    const Instance* model = drawables[first].instance;
+    const DataWin* dataWin = runner->dataWin;
+    if (renderer == nullptr || renderer->vtable->drawInstances == nullptr || !runner->drawEnabled || arrlen(runner->runtimeLayers) != 0 ||
+        0 > model->spriteIndex || (uint32_t) model->spriteIndex >= dataWin->sprt.count) return 0;
+    const Sprite* sprite = &dataWin->sprt.sprites[model->spriteIndex];
+    if (sprite->width > LARGEST || sprite->height > LARGEST) return 0;
+    int32_t objectIndex = model->objectIndex, ownerObjectIndex = -1;
+    if (drawables[first + 1].instance->objectIndex != objectIndex) return 0;
+    if (findEventCodeIdAndOwner(runner, objectIndex, EVENT_DRAW, DRAW_NORMAL, &ownerObjectIndex) >= 0) return 0;
+
+    Instance* instances[MOST];
+    int32_t count = 0, end = first;
+    for (; drawableCount > end && MOST > count; end++) {
+        const Drawable* d = &drawables[end];
+        if (d->type != DRAWABLE_INSTANCE || d->layerOrder != 0 || d->instance->objectIndex != objectIndex) break;
+        Instance* inst = d->instance;
+        if (inst->active && inst->visible && !inst->sequenceControlled) instances[count++] = inst;
+    }
+    // None of this runs any of the game's code, so nothing changes meanwhile.
+    int32_t drawn = 0;
+    bool together = true;
+    while (count > drawn) {
+        int32_t more = together ? renderer->vtable->drawInstances(renderer, &instances[drawn], count - drawn) : 0;
+        if (more == 0) {
+            together = false;
+            Renderer_drawSelf(renderer, instances[drawn]);
+            more = 1;
+        }
+        drawn += more;
+    }
+    return end;
+}
+
 void Runner_draw(Runner* runner) {
     Room* room = runner->currentRoom;
 
@@ -1819,6 +1911,15 @@ void Runner_draw(Runner* runner) {
             if (d->layerOrder != 0) continue;
             // Filter inactive/invisible instances at draw time so the cache doesn't need invalidation when those flags toggle.
             if (!inst->active || !inst->visible || inst->sequenceControlled) continue;
+
+            if (drawableCount > i && d[1].type == DRAWABLE_INSTANCE) {
+                int32_t end = drawPlainInstances(runner, i - 1, drawableCount);
+                if (end != 0) {
+                    // Like tiles: this runs no game code, so the list can't change right after them.
+                    i = end;
+                    continue;
+                }
+            }
 
             int32_t previousShader = Runner_pushLayerShader(runner, inst->layer);
             Runner_drawInstance(runner, inst);
@@ -4156,13 +4257,23 @@ static void Runner_sweepDeadStructs(Runner* runner) {
 void Runner_cleanupDestroyedInstances(Runner* runner) {
     int32_t count = (int32_t) arrlen(runner->instances);
     int32_t writeIdx = 0;
+    // An enemy's dust goes over a hundred particles at a time, out of lists of over a thousand
+    static Instance** gone = nullptr; // stb array
+    arrsetlen(gone, 0);
+    repeat(count, each) {
+        if (runner->instances[each]->destroyed) arrput(gone, runner->instances[each]);
+    }
+    int32_t goneCount = (int32_t) arrlen(gone);
+    for (int32_t first = 0, end; goneCount > first; first = end) {
+        for (end = first + 1; goneCount > end && gone[end]->objectIndex == gone[first]->objectIndex;) end++;
+        removeInstancesFromObjectLists(runner, &gone[first], end - first);
+    }
     bool listKept = !runner->drawableListSortDirty && legacyDrawablesCanBeKept(runner);
     repeat(count, i) {
         Instance* inst = runner->instances[i];
         if (!inst->destroyed) {
             runner->instances[writeIdx++] = inst;
         } else {
-            Runner_removeInstanceFromObjectLists(runner, inst);
             SpatialGrid_markInstanceAsDirty(runner->spatialGrid, inst);
             Runner_removeInstanceLayerElement(runner, inst->instanceId);
             instancesByIdDel(runner, inst->instanceId);
@@ -5126,6 +5237,8 @@ static void dispatchOutsideRoomEvents(Runner* runner) {
 
     int32_t roomWidth = (int32_t) runner->currentRoom->width;
     int32_t roomHeight = (int32_t) runner->currentRoom->height;
+    const Sprite* boxSprite = nullptr; // whose collision box, from its origin, these are
+    GMLReal boxLeft = 0, boxRight = 0, boxTop = 0, boxBottom = 0;
 
     repeat(entryCount, s) {
         int32_t objIdx = entries[s].concreteObjectId;
@@ -5148,6 +5261,23 @@ static void dispatchOutsideRoomEvents(Runner* runner) {
             if (!inst->active) continue;
 
             bool outside;
+            // Most are upright, of their own size and inside: then their box needn't be worked out, only its sides
+            // (which being rounded doesn't take past a whole number).
+            const Sprite* sprite = Collision_getSprite(runner->dataWin, inst);
+            if (sprite != nullptr && inst->imageXscale == 1.0f && inst->imageYscale == 1.0f && inst->imageAngle == 0) {
+                if (sprite != boxSprite) {
+                    boxSprite = sprite;
+                    bool whole = sprite->bboxMode == 1;
+                    boxLeft = (whole ? 0 : (GMLReal) sprite->marginLeft) - (GMLReal) sprite->originX;
+                    boxRight = (whole ? (GMLReal) sprite->width : (GMLReal) (sprite->marginRight + 1)) - (GMLReal) sprite->originX;
+                    boxTop = (whole ? 0 : (GMLReal) sprite->marginTop) - (GMLReal) sprite->originY;
+                    boxBottom = (whole ? (GMLReal) sprite->height : (GMLReal) (sprite->marginBottom + 1)) - (GMLReal) sprite->originY;
+                }
+                if (inst->x + boxRight >= 0 && inst->x + boxLeft <= roomWidth && inst->y + boxBottom >= 0 && inst->y + boxTop <= roomHeight) {
+                    inst->outsideRoom = false;
+                    continue;
+                }
+            }
             InstanceBBox bbox = Collision_computeBBox(runner, inst);
             if (bbox.valid) {
                 outside = (0 > bbox.right || bbox.left > roomWidth || 0 > bbox.bottom || bbox.top > roomHeight);
@@ -5795,6 +5925,11 @@ void Runner_step(Runner* runner) {
     // Apply motion: friction, gravity, then x += hspeed, y += vspeed
     int32_t motionCount = (int32_t) arrlen(runner->instances);
     int32_t endOfPathSlot = EventSlotMap_lookup(&runner->eventSlotMap, EVENT_OTHER, OTHER_END_OF_PATH);
+#if defined(OF_FAST_LOOP) && defined(USE_FLOAT_REALS)
+    bool haveGravityUnit = false;
+    float gravityUnitOf = 0; // the direction these are of
+    GMLReal gravCos = 0, gravSin = 0;
+#endif
     repeat(motionCount, mi) {
         Instance* inst = runner->instances[mi];
         if (!inst->active) continue;
@@ -5825,8 +5960,11 @@ void Runner_step(Runner* runner) {
         // Gravity: add velocity in gravity_direction (HTML5: AddTo_Speed)
         if (inst->gravity != 0.0f) {
 #if defined(OF_FAST_LOOP) && defined(USE_FLOAT_REALS)
-            GMLReal gravCos, gravSin;
-            Instance_motionUnit(runner, inst->gravityDirection, &gravCos, &gravSin);
+            if (!haveGravityUnit || memcmp(&inst->gravityDirection, &gravityUnitOf, sizeof(float)) != 0) {
+                haveGravityUnit = true;
+                gravityUnitOf = inst->gravityDirection;
+                Instance_motionUnit(runner, gravityUnitOf, &gravCos, &gravSin);
+            }
             inst->hspeed += (float) (inst->gravity * gravCos);
             inst->vspeed -= (float) (inst->gravity * gravSin);
 #else
@@ -5838,7 +5976,7 @@ void Runner_step(Runner* runner) {
         }
 
         // Path adaptation (HTML5: Adapt_Path, runs after friction/gravity, before x+=hspeed)
-        if (adaptPath(runner, inst) && endOfPathSlot >= 0) {
+        if (inst->pathIndex >= 0 && adaptPath(runner, inst) && endOfPathSlot >= 0) {
             int32_t ownerObjectIndex = -1;
             int32_t codeId = ResolvedEventTable_lookup(&runner->eventTable, inst->objectIndex, endOfPathSlot, &ownerObjectIndex);
             if (codeId >= 0) Runner_executeResolvedEvent(runner, inst, nullptr, EVENT_OTHER, OTHER_END_OF_PATH, codeId, ownerObjectIndex);

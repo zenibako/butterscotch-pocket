@@ -78,14 +78,18 @@ void ofPerfDetailAlways(bool always) {
 /* A draw call that was not timed. The audio queue is topped up by count
  * here, there being no time to go by; asking how full it is costs half a
  * microsecond. */
-void platformDrawCount(int kind) {
-    g_drawCalls[kind]++;
+void platformDrawCounts(int kind, int count) {
+    g_drawCalls[kind] += count;
     static unsigned sinceTick = 0;
-    if (++sinceTick >= 8) {
+    if ((sinceTick += (unsigned) count) >= 8) {
         sinceTick = 0;
         platformBusyTick();
         ofPrefetchTick();
     }
+}
+
+void platformDrawCount(int kind) {
+    platformDrawCounts(kind, 1);
 }
 
 void platformDrawProfile(int kind, uint64_t nanos) {
