@@ -1162,6 +1162,21 @@ static void swrOverlayFlushHeld(SWRenderer* swr)
 #ifdef SW_HAS_PREMUL_BLEND
 #define SW_OVERLAY_MAX_SOURCE_TEXELS 4096
 
+static inline float swrOverlayCover(int alpha)
+{
+    return alpha > 253 ? 1.0f : (float) alpha / 256.0f;
+}
+
+static inline void swrOverlayHoldFirst(SWRenderer* swr, int dx, int dy, int dw, int dh, uintpixel_t color, int alpha)
+{
+    swr->overlayCount = 1;
+    swr->overlayFb = swr->fb;
+    swr->overlayPitch = swr->fbPitch;
+    swr->overlayX = dx; swr->overlayY = dy; swr->overlayW = dw; swr->overlayH = dh;
+    swr->overlayFirstColor = color;
+    swr->overlayFirstAlpha = alpha;
+}
+
 // Holds the draw back if it is a solid overlay, folding it into the one
 // already held where it covers the same pixels. Returns false if the caller
 // has to draw it. Takes the clipped rectangles of an unflipped draw; lastCol
@@ -1197,14 +1212,22 @@ static bool swrOverlayHold(SWRenderer* swr, int dx, int dy, int dw, int dh, SWTe
     }
 
     uintpixel_t color = tint(tintColor, texel);
-    float cover = alpha > 253 ? 1.0f : (float) alpha / 256.0f;
-    float red = (float) ((color >> 10) & 0x1F) * 256.0f;
-    float green = (float) swrGreen(color) * 256.0f;
-    float blue = (float) (color & 0x1F) * 256.0f;
-    
     bool sameArea = swr->overlayCount > 0 && swr->overlayFb == swr->fb && swr->overlayPitch == swr->fbPitch &&
                     swr->overlayX == dx && swr->overlayY == dy && swr->overlayW == dw && swr->overlayH == dh;
     if (sameArea) {
+        // Most draws are followed by nothing, so the first one is only worked out here.
+        if (swr->overlayCount == 1) {
+            uintpixel_t first = swr->overlayFirstColor;
+            float firstCover = swrOverlayCover(swr->overlayFirstAlpha);
+            swr->overlayKeep = 1.0f - firstCover;
+            swr->overlayRed = (float) ((first >> 10) & 0x1F) * 256.0f * firstCover;
+            swr->overlayGreen = (float) swrGreen(first) * 256.0f * firstCover;
+            swr->overlayBlue = (float) (first & 0x1F) * 256.0f * firstCover;
+        }
+        float cover = swrOverlayCover(alpha);
+        float red = (float) ((color >> 10) & 0x1F) * 256.0f;
+        float green = (float) swrGreen(color) * 256.0f;
+        float blue = (float) (color & 0x1F) * 256.0f;
         swr->overlayCount++;
         swr->overlayKeep *= 1.0f - cover;
         swr->overlayRed = swr->overlayRed * (1.0f - cover) + red * cover;
@@ -1214,16 +1237,7 @@ static bool swrOverlayHold(SWRenderer* swr, int dx, int dy, int dw, int dh, SWTe
     }
     
     swrOverlayFlush(swr);
-    swr->overlayCount = 1;
-    swr->overlayFb = swr->fb;
-    swr->overlayPitch = swr->fbPitch;
-    swr->overlayX = dx; swr->overlayY = dy; swr->overlayW = dw; swr->overlayH = dh;
-    swr->overlayFirstColor = color;
-    swr->overlayFirstAlpha = alpha;
-    swr->overlayKeep = 1.0f - cover;
-    swr->overlayRed = red * cover;
-    swr->overlayGreen = green * cover;
-    swr->overlayBlue = blue * cover;
+    swrOverlayHoldFirst(swr, dx, dy, dw, dh, color, alpha);
     return true;
 }
 #endif
@@ -6219,6 +6233,63 @@ static bool swrHoldPipeLayer(SWRenderer* swr, const SWSpriteCall* call)
     return true;
 }
 #endif
+
+// Specks. The dust an enemy turns into is over a thousand sprites of 2x2 opaque
+// texels of one colour, each an instance of its own. To swrDrawSprite one is a
+// solid overlay: it is held back, and let out again by the next. That is done
+// here with nothing else in between, for a small opaque sprite of one colour that
+// is wholly in view, is not shrunk, and comes with nothing held but another one
+// (or any other overlay, which goes the usual way). What is held and what the
+// buffer ends up with are the same as there; two at the same place, folded into
+// one there, are written one after the other, which being opaque is the same. Returns false, with nothing done, if the draw
+// has to take the usual way.
+bool swrDrawSpeck(SWRenderer* swr, const SWTexture* texture, float x, float y, int dw, int dh,
+                  int sx, int sy, int sw, int sh, uint32_t tintColor)
+{
+#if PIXEL_SIZE == 16 && defined SW_HAS_PREMUL_BLEND && !defined SW_DITHERED_BLENDING
+    if (swr->fb != swr->mainFb || swr->drawingToSurface || swr->blendMode != bm_normal || swr->scaleX != 1.0f || swr->scaleY != 1.0f ||
+        swr->clearHeld || swr->mirrorLayers != 0 || swr->mirrorStage != 0 || swr->pipeCount != 0 || swr->pipePlan != NULL ||
+        swr->layerBatchPending || swr->baseMode != 0 || swrTrailMissed.known || swrTilePicturesHeld() || swrGridHeld()) return false;
+    // (A single texel is a case of its own to the half-size copies.)
+    if (sw < 2 || sh < 2 || dw < sw || dh < sh || dw > SWR_SPECK_MAX_SIDE || dh > SWR_SPECK_MAX_SIDE ||
+        sx < 0 || sy < 0 || sx + sw > texture->width || sy + sh > texture->height) return false;
+
+    swrTransformPosIfNeeded(swr, &x, &y);
+    if (!(x > -10000.0f && x < 10000.0f && y > -10000.0f && y < 10000.0f)) return false;
+    int dx = swrFloor(x), dy = swrFloor(y);
+    if (dx < swr->portX || dy < swr->portY || dx + dw > swr->portX + swr->portW || dy + dh > swr->portY + swr->portH ||
+        dx + dw > swr->maxX || dy + dh > swr->maxY) return false;
+
+    const uintpixel_t* source = &texture->buffer[sy * texture->width + sx];
+    uintpixel_t texel = source[0];
+    if (!swrIsOpaque(texel)) return false;
+    for (int row = 0; row < sh; row++, source += texture->width)
+        for (int col = 0; col < sw; col++)
+            if (source[col] != texel) return false;
+
+    if (swr->overlayCount != 0) {
+        int heldX = swr->overlayX, heldY = swr->overlayY, heldW = swr->overlayW, heldH = swr->overlayH;
+        uintpixel_t held = swr->overlayFirstColor;
+        // (One in the colour the buffer was cleared to can leave its tiles unmarked: see swrOverlayKnownTiles.)
+        if (swr->overlayCount == 1 && swr->overlayFirstAlpha > 253 && swr->overlayFb == swr->mainFb && swr->overlayPitch == swr->fbPitch &&
+            heldW <= SWR_SPECK_MAX_SIDE && heldH <= SWR_SPECK_MAX_SIDE && (swr->dirtyMark == NULL || swr->dirtyMark->color != held)) {
+            swrDirtyRectIn(swr, swr->overlayFb, heldX, heldY, heldX + heldW, heldY + heldH);
+            uintpixel_t* line = &swr->overlayFb[heldY * swr->overlayPitch + heldX];
+            for (int row = 0; row < heldH; row++, line += swr->overlayPitch)
+                for (int col = 0; col < heldW; col++) line[col] = held;
+        } else {
+            swrOverlayFlush(swr);
+        }
+    }
+    swrTrailLast.known = false;
+    swr->uniformValid = false;
+    swrOverlayHoldFirst(swr, dx, dy, dw, dh, tint(swrConvertPixel(tintColor), texel), 256);
+    return true;
+#else
+    (void) swr; (void) texture; (void) x; (void) y; (void) dw; (void) dh; (void) sx; (void) sy; (void) sw; (void) sh; (void) tintColor;
+    return false;
+#endif
+}
 
 void swrDrawSprite(
     Renderer* renderer, float dx, float dy, float dw, float dh,
