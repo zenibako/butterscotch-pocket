@@ -563,6 +563,59 @@ static void checkShakenVine(void)
     free(source);
 }
 
+// A stopped vine under a shaking camera, drawn as any turned sprite: from the raster made where it stopped, moved by
+// whole pixels, with what comes in at the edges drawn anew. Each frame has to be what a plain draw gives.
+static void checkMovedVine(void)
+{
+    enum { WIDTH = 320, HEIGHT = 240, SRC_W = 513, SRC_H = 35 };
+    static uintpixel_t source[SRC_W * SRC_H], actual[WIDTH * HEIGHT], expected[WIDTH * HEIGHT];
+    static const int places[][2] = { {34, 362}, {600, 470}, {10, 6}, {320, 482}, {636, 90}, {-4, 200} };
+    static const int shakes[][2] = { {0, 0}, {4, -6}, {-5, 3}, {0, 6}, {-6, 0}, {16, 16}, {-16, -15}, {2, 0}, {0, 0}, {40, 0} };
+    static const uint32_t tints[] = {0xffffff, 0xffa0a0, 0xffcfcf};
+    for (int i = 0; i < SRC_W * SRC_H; ++i)
+        source[i] = i % 9 < 2 ? 0 : (uintpixel_t) (0x8000 | ((i * 491) & 0x7fff));
+    for (int angle = 0; angle < 24; ++angle) {
+        float turn = angle * 15.0f + 0.271f * (float) (angle % 5);
+        const int* place = places[angle % 6];
+        SWTexture texture = { .buffer = source, .width = SRC_W, .height = SRC_H, .immutable = true };
+        SWRenderer swr = {0};
+        swr.fbPitch = WIDTH;
+        swr.scaleX = swr.scaleY = 0.5f;
+        swr.blendMode = bm_normal;
+        swr.portW = swr.maxX = WIDTH;
+        swr.portH = swr.maxY = HEIGHT;
+        for (unsigned frame = 0; frame < sizeof(shakes) / sizeof(shakes[0]); ++frame) {
+            swr.frameCounter = frame;
+            swr.viewX = shakes[frame][0];
+            swr.viewY = shakes[frame][1];
+            for (int i = 0; i < WIDTH * HEIGHT; ++i)
+                actual[i] = expected[i] = (uintpixel_t) (0x8000 | ((i * 7919) & 0x7fff));
+            uint32_t color = tints[frame % 3];
+            swr.fb = swr.mainFb = actual;
+            swrDrawSpriteRotated(&swr.base, (float) place[0], (float) place[1], 511, 33, &texture, 1, 1, 511, 33,
+                                 color, 1.0f, turn, 13.0f, 11.0f, false);
+            swr.fb = swr.mainFb = expected;
+            swrDrawSpriteRotatedInternal(&swr.base, swrFloor((place[0] - swr.viewX) * 0.5f),
+                                         swrFloor((place[1] - swr.viewY) * 0.5f), 256, 17, &texture, 1, 1, 511, 33,
+                                         swrConvertPixel(color), 256, turn, 6.5f, 5.5f, NULL, false);
+            // Too far away at the end: a raster of its own.
+            int kept = texture.stationaryRasters == NULL ? 0 : texture.stationaryRasters->count;
+            int most = shakes[frame][0] == 40 ? 2 : 1;
+            if (memcmp(actual, expected, sizeof(actual)) || kept > most ||
+                swr.portX != 0 || swr.portY != 0 || swr.portW != WIDTH || swr.portH != HEIGHT ||
+                swr.maxX != WIDTH || swr.maxY != HEIGHT) {
+                fprintf(stderr, "FAIL: moved vine at %g degrees, frame %u, %d kept\n", turn, frame, kept);
+                exit(1);
+            }
+            checks += WIDTH * HEIGHT;
+        }
+        // The ones that point into the picture have to have been kept, or nothing was moved here.
+        if (angle == 1 && texture.stationaryRasters == NULL) exit(1);
+        swrFreeRotatedRasters(&texture);
+    }
+    if (swrRotatedRasterBytes != 0) exit(1);
+}
+
 static void checkGrowingVine(void)
 {
     enum { WIDTH = 112, HEIGHT = 96, SRC_W = 511, SRC_H = 33 };
@@ -1049,6 +1102,7 @@ int main(int argc, char** argv)
     checkStationaryVine(false);
     checkStationaryVine(true);
     checkShakenVine();
+    checkMovedVine();
     checkGrowingVine();
     checkHalfTint();
     checkDoubledSprite();
