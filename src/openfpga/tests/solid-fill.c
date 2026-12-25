@@ -564,7 +564,8 @@ static void checkShakenVine(void)
 }
 
 // A stopped vine under a shaking camera, drawn as any turned sprite: from the raster made where it stopped, moved by
-// whole pixels, with what comes in at the edges drawn anew. Each frame has to be what a plain draw gives.
+// whole pixels, with what comes in at the edges drawn anew. Each frame has to be what a plain draw gives, also when the
+// vine fades; a faint draw makes no raster of its own.
 static void checkMovedVine(void)
 {
     enum { WIDTH = 320, HEIGHT = 240, SRC_W = 513, SRC_H = 35 };
@@ -572,6 +573,7 @@ static void checkMovedVine(void)
     static const int places[][2] = { {34, 362}, {600, 470}, {10, 6}, {320, 482}, {636, 90}, {-4, 200} };
     static const int shakes[][2] = { {0, 0}, {4, -6}, {-5, 3}, {0, 6}, {-6, 0}, {16, 16}, {-16, -15}, {2, 0}, {0, 0}, {40, 0} };
     static const uint32_t tints[] = {0xffffff, 0xffa0a0, 0xffcfcf};
+    static const float fades[] = {0.99f, 0.9f, 0.5f, 0.31f, 0.1f, 0.016f, 0.004f, 0.0f};
     for (int i = 0; i < SRC_W * SRC_H; ++i)
         source[i] = i % 9 < 2 ? 0 : (uintpixel_t) (0x8000 | ((i * 491) & 0x7fff));
     for (int angle = 0; angle < 24; ++angle) {
@@ -584,8 +586,12 @@ static void checkMovedVine(void)
         swr.blendMode = bm_normal;
         swr.portW = swr.maxX = WIDTH;
         swr.portH = swr.maxY = HEIGHT;
-        for (unsigned frame = 0; frame < sizeof(shakes) / sizeof(shakes[0]); ++frame) {
-            swr.frameCounter = frame;
+        enum { SHAKES = sizeof(shakes) / sizeof(shakes[0]), FADES = sizeof(fades) / sizeof(fades[0]) };
+        for (unsigned drawn = 0; drawn < SHAKES * (1 + FADES); ++drawn) {
+            unsigned frame = drawn % SHAKES;
+            float alpha = drawn < SHAKES ? 1.0f : fades[drawn / SHAKES - 1];
+            int before = texture.stationaryRasters == NULL ? 0 : texture.stationaryRasters->count;
+            swr.frameCounter = drawn;
             swr.viewX = shakes[frame][0];
             swr.viewY = shakes[frame][1];
             for (int i = 0; i < WIDTH * HEIGHT; ++i)
@@ -593,18 +599,18 @@ static void checkMovedVine(void)
             uint32_t color = tints[frame % 3];
             swr.fb = swr.mainFb = actual;
             swrDrawSpriteRotated(&swr.base, (float) place[0], (float) place[1], 511, 33, &texture, 1, 1, 511, 33,
-                                 color, 1.0f, turn, 13.0f, 11.0f, false);
+                                 color, alpha, turn, 13.0f, 11.0f, false);
             swr.fb = swr.mainFb = expected;
             swrDrawSpriteRotatedInternal(&swr.base, swrFloor((place[0] - swr.viewX) * 0.5f),
                                          swrFloor((place[1] - swr.viewY) * 0.5f), 256, 17, &texture, 1, 1, 511, 33,
-                                         swrConvertPixel(color), 256, turn, 6.5f, 5.5f, NULL, false);
+                                         swrConvertPixel(color), swrIntAlpha(alpha), turn, 6.5f, 5.5f, NULL, false);
             // Too far away at the end: a raster of its own.
             int kept = texture.stationaryRasters == NULL ? 0 : texture.stationaryRasters->count;
-            int most = shakes[frame][0] == 40 ? 2 : 1;
+            int most = drawn >= SHAKES ? before : shakes[frame][0] == 40 ? 2 : 1;
             if (memcmp(actual, expected, sizeof(actual)) || kept > most ||
                 swr.portX != 0 || swr.portY != 0 || swr.portW != WIDTH || swr.portH != HEIGHT ||
                 swr.maxX != WIDTH || swr.maxY != HEIGHT) {
-                fprintf(stderr, "FAIL: moved vine at %g degrees, frame %u, %d kept\n", turn, frame, kept);
+                fprintf(stderr, "FAIL: moved vine at %g degrees, frame %u, opacity %g, %d kept\n", turn, frame, alpha, kept);
                 exit(1);
             }
             checks += WIDTH * HEIGHT;

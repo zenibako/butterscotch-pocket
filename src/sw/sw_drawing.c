@@ -7463,7 +7463,7 @@ static SWRotatedRaster* swrBuildVineRaster(SWRenderer* swr, SWRotatedRasterCache
 // A raster kept of a long vine holds only what was in the viewport when it was made. Moved a few pixels (Flowey's
 // room shakes as his vines stop), it lacks what comes in at the edges: those rows and columns are drawn here.
 static void swrDrawMovedVineEdges(SWRenderer* swr, SWTexture* texture, int x, int y, const SWRasterKey* key,
-                                  int movedX, int movedY, uintpixel_t color)
+                                  int movedX, int movedY, uintpixel_t color, int opacity)
 {
     int portX = swr->portX, portY = swr->portY, portW = swr->portW, portH = swr->portH, maxX = swr->maxX, maxY = swr->maxY;
     int rows = swrMin(swrAbs(movedY), portH), cols = swrMin(swrAbs(movedX), portW);
@@ -7479,15 +7479,32 @@ static void swrDrawMovedVineEdges(SWRenderer* swr, SWTexture* texture, int x, in
         swr->maxX = swr->portX + swr->portW;
         swr->maxY = swr->portY + swr->portH;
         swrDrawSpriteRotatedInternal(&swr->base, x, y, key->dw, key->dh, texture, key->sx, key->sy, key->sw, key->sh,
-                                     color, 256, key->angle, key->px, key->py, NULL, false);
+                                     color, opacity, key->angle, key->px, key->py, NULL, false);
     }
     swr->portX = portX; swr->portY = portY; swr->portW = portW; swr->portH = portH;
     swr->maxX = maxX; swr->maxY = maxY;
 }
 
+// `count` opaque pixels, tinted and blended, as swrDrawTurnedRows does it for SWR_TURNED_BLENDED.
+static void swrBlendRasterSpan(uintpixel_t* dst, const uintpixel_t* src, int count, uintpixel_t tintColor, uint32_t alpha)
+{
+    uint32_t last = 0; // the texel and the pixel under it that gave `color`; no opaque texel is 0
+    uintpixel_t color = 0;
+    for (const uintpixel_t* end = src + count; src != end; src++, dst++) {
+        uint32_t both = (uint32_t) *src << 16 | *dst;
+        if (UNLIKELY(both != last)) {
+            uint32_t over = tint(tintColor, *src);
+            last = both;
+            color = swrBlendPremultiplied((uintpixel_t) both, swrSpreadRedBlue(over) * alpha, swrGreen(over) * alpha, 256 - alpha);
+        }
+        *dst = color;
+    }
+}
+
+// Below an `opacity` of 254 it only draws from a raster there is already: nothing is made for a sprite that fades.
 static SWRasterPath swrDrawRotatedRaster(SWRenderer* swr, SWTexture* texture, int x, int y,
                                          const SWRasterKey* key, bool stationary, bool speedVine, bool turned,
-                                         uintpixel_t replayTint)
+                                         uintpixel_t replayTint, int opacity)
 {
     if (x < -4096 || x > 4096 || y < -4096 || y > 4096 || !isfinite(key->angle)) return SWR_RASTER_OTHER;
     // With a half-grid pivot and bounded integer positions, translating the
@@ -7502,6 +7519,7 @@ static SWRasterPath swrDrawRotatedRaster(SWRenderer* swr, SWTexture* texture, in
                                 eye ? &texture->eyeRasters : &texture->rotatedRasters;
     SWRotatedRasterCache* cache = *slot;
     if (cache == NULL) {
+        if (opacity <= 253) return SWR_RASTER_OTHER;
         if (sizeof(*cache) > SWR_TOTAL_RASTER_BYTES - swrRotatedRasterBytes) return SWR_RASTER_OTHER;
         cache = calloc(1, sizeof(*cache));
         if (cache == NULL) return SWR_RASTER_OTHER;
@@ -7535,6 +7553,7 @@ static SWRasterPath swrDrawRotatedRaster(SWRenderer* swr, SWTexture* texture, in
     }
     SWRasterPath path = SWR_RASTER_WARM;
     if (entry == NULL) {
+        if (opacity <= 253) return SWR_RASTER_OTHER;
         if (cache->frame != swr->frameCounter) {
             cache->frame = swr->frameCounter;
             cache->builds = 0;
@@ -7573,13 +7592,15 @@ static SWRasterPath swrDrawRotatedRaster(SWRenderer* swr, SWTexture* texture, in
         uintpixel_t* dst = swr->fb + row * swr->fbPitch + first;
         const uintpixel_t* src = colors + span.offset + first - col;
         int count = last - first;
-        if (tinted) {
+        if (opacity <= 253) {
+            swrBlendRasterSpan(dst, src, count, replayTint, (uint32_t) opacity);
+        } else if (tinted) {
             for (int i = 0; i < count; ++i) dst[i] = tint(replayTint, src[i]);
         } else {
             swrCopyPixels(dst, src, count);
         }
     }
-    if (movedX != 0 || movedY != 0) swrDrawMovedVineEdges(swr, texture, x, y, key, movedX, movedY, replayTint);
+    if (movedX != 0 || movedY != 0) swrDrawMovedVineEdges(swr, texture, x, y, key, movedX, movedY, replayTint, opacity);
     return path;
 }
 
@@ -8371,9 +8392,11 @@ void swrDrawSpriteRotated(
     // spr_regstar, turn in steps of four degrees) shows the same few pictures over and over.
     bool turned = !pipe && !vine && !eye && sw <= 64 && sh <= 64 && w != 0 && h != 0 && w >= -64 && w <= 64 && h >= -64 && h <= 64 &&
                   isfinite(angleDeg) && angleDeg == floorf(angleDeg) && angleDeg > -4096.0f && angleDeg < 4096.0f && swrTurnedRastersOn();
+    // A vine fades where it stopped, so the raster kept of it is still the right one.
+    bool fadingVine = vine && !floweyVine && opacity >= 4 && opacity <= 253 && swrVineReuseOn();
     if ((pipe || (vine && !coarseVine) || eye || turned) && texture->immutable &&
         sx >= 0 && sy >= 0 && sx <= texture->width - sw && sy <= texture->height - sh &&
-        swr->blendMode == bm_normal && opacity > 253) {
+        swr->blendMode == bm_normal && (opacity > 253 || fadingVine)) {
         SWRasterKey key = { .sx = sx, .sy = sy, .sw = sw, .sh = sh, .dw = w, .dh = h, .angle = angleDeg,
                             .px = pivotX, .py = pivotY, .tint = packed };
         bool speedVine = vine && floweyVine;
@@ -8388,7 +8411,7 @@ void swrDrawSpriteRotated(
         if (speedVine || vineTint) key.tint = swrConvertPixel(0xffffff);
         uintpixel_t* before = turned ? swrTurnedCheckBegin(swr) : NULL;
         SWRasterPath path = swrDrawRotatedRaster(swr, texture, x, y, &key, vine, speedVine, turned,
-                                               speedVine || vineTint ? packed : swrConvertPixel(0xffffff));
+                                               speedVine || vineTint ? packed : swrConvertPixel(0xffffff), opacity);
 #ifdef SW_DRAW_PROFILE
         if (pipe && swrCallNotes && swrDrawTimed) swrLastPipeRasterPath = path;
 #endif
