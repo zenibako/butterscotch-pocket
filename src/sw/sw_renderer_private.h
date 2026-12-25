@@ -195,7 +195,6 @@ typedef struct
     uint8_t* contrastFonts;
     uint32_t contrastItemCount, contrastFontCount;
     bool floweySpeedRoom;
-    int32_t floweyVineItem;
     int32_t floweyStalkSprite, floweyStalkFirst, floweyStalkLast;
     int32_t floweyArmItem, floweyTvCaseItem, floweyTvScreenSprite;
     int32_t floweyOuterEyeShadow;
@@ -206,7 +205,6 @@ typedef struct
     SWTexture* floweyStalkPoses[SWR_FLOWEY_STALK_POSES];
     SWTexture* floweyStalkCopies[SWR_FLOWEY_STALK_POSES]; // made from the half-size copies when no pose was baked
     uint16_t floweyStalkLoadTried;
-    int32_t floweyTrimItems[5];
     int32_t floweyBackdropItems[4];
     unsigned floweyBackdropCount;
     // Made ahead of Flowey's room, in his fake opening's spare time (SWRenderer_floweyAheadNext), a piece at a time.

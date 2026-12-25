@@ -782,10 +782,6 @@ static bool swrFloweyScreenItem(const SWRenderer* swr, int32_t item)
     return false;
 }
 
-enum {
-    FLOWEY_MOUTH_EDGE, FLOWEY_MOUTH_FLAP, FLOWEY_EYE_HOLDER, FLOWEY_EYE_BG, FLOWEY_EYE_OVERLAY
-};
-
 static void SWRenderer_drawSprite(Renderer* renderer, int32_t tpagIndex, float x, float y,
                                   float originX, float originY, float xscale, float yscale,
                                   float angleDeg, uint32_t color, float alpha)
@@ -828,23 +824,12 @@ static void SWRenderer_drawSprite(Renderer* renderer, int32_t tpagIndex, float x
         }
         if (swr->blendMode == bm_normal) {
             if (tpagIndex == swr->floweyOuterEyeShadow && color == 0 && alpha == 1.0f) return;
-            if (angleDeg != 0.0f && fabsf(angleDeg) <= 2.0f) {
-                for (unsigned i = FLOWEY_MOUTH_EDGE; i <= FLOWEY_EYE_BG; ++i)
-                    if (swr->floweyTrimItems[i] == tpagIndex) angleDeg = 0.0f;
-            }
             if (swr->floweyStalkSprite >= 0 && tpagIndex >= swr->floweyStalkFirst &&
                 tpagIndex <= swr->floweyStalkLast && swr->scaleX == 0.5f && swr->scaleY == 0.5f &&
                 (xscale == 1.0f || xscale == -1.0f) && yscale >= 0.98f && yscale <= 1.02f &&
-                // Keep using the held pose through the grayscale intro fade.
-                angleDeg == 0.0f && color == (color & 0xff) * 0x010101 && alpha == 1.0f &&
+                // Any colour: the intro fades it, and a hit in the finale turns it red.
+                angleDeg == 0.0f && alpha == 1.0f &&
                 swrDrawFloweySideStalk(swr, tpagIndex, x, y, originX, originY, xscale, color)) return;
-        }
-        if (tpagIndex == swr->floweyVineItem && swr->blendMode == bm_normal &&
-            alpha >= 0.0f && alpha < 1.0f) {
-            // Keep the original art and reach. The vine can deal damage
-            // while its alpha exceeds 0.3, so draw it solid until that ends.
-            if (alpha <= 0.3f) return;
-            alpha = 1.0f;
         }
     }
     SWTexture* texture = swrTextureForItem(swr, tpagIndex);
@@ -870,15 +855,6 @@ static void SWRenderer_drawSprite(Renderer* renderer, int32_t tpagIndex, float x
 
     if (sw <= SWR_SPECK_MAX_SIDE && sh <= SWR_SPECK_MAX_SIDE && alpha == 1.0f && angleDeg == 0.0f && !floweySpeed &&
         swrDrawSpeck(swr, texture, dx, dy, dw, dh, sx, sy, sw, sh, color)) return;
-
-    // Reuse the original rims and mouth trim upright through small rotations.
-    if (floweySpeed && color == (color & 0xff) * 0x010101 && alpha == 1.0f &&
-        ((tpagIndex == swr->floweyTrimItems[FLOWEY_EYE_OVERLAY] && fabsf(angleDeg) <= 4.0f) ||
-         ((tpagIndex == swr->floweyTrimItems[FLOWEY_MOUTH_EDGE] ||
-           tpagIndex == swr->floweyTrimItems[FLOWEY_MOUTH_FLAP] ||
-           tpagIndex == swr->floweyTrimItems[FLOWEY_EYE_HOLDER]) && fabsf(angleDeg) <= 2.0f)) &&
-        sw == tpag->targetWidth && sh == tpag->targetHeight &&
-        swrDrawFloweyTrim(renderer, texture, dx, dy, dw, dh, sx, sy, sw, sh, color)) return;
 
     // The idle arm is a separate item from the attack's stem and strike.
     // The TV's warnings and flashes also use separate items or fills.
@@ -4868,17 +4844,8 @@ void SWRenderer_setFloweySpeedAssets(Renderer* renderer)
         "spr_vines_flowey_3", "spr_vines_flowey_2", "spr_vines_flowey",
         "spr_floweyx_behind" /* SWR_FLOWEY_BACKDROP_SHADOW */
     };
-    /* Keep the FLOWEY_* order above; old C++ compilers lack indexed initializers. */
-    static const char* const trim[] = {
-        "spr_floweyx_mouthedge",
-        "spr_floweyx_mouthl",
-        "spr_flipeye_holder",
-        "spr_flipeye_bg",
-        "spr_lefteye_overlay"
-    };
     SWRenderer* swr = (SWRenderer*) renderer;
     DataWin* dw = renderer->dataWin;
-    swr->floweyVineItem = -1;
     swr->floweyPipeItem = -1;
     swr->floweyPipeSegmentItem = -1;
     swr->floweyStalkSprite = -1;
@@ -4886,8 +4853,6 @@ void SWRenderer_setFloweySpeedAssets(Renderer* renderer)
     swr->floweyTvCaseItem = -1;
     swr->floweyTvScreenSprite = -1;
     swr->floweyOuterEyeShadow = -1;
-    for (unsigned trimSlot = 0; trimSlot < sizeof(trim) / sizeof(trim[0]); ++trimSlot)
-        swr->floweyTrimItems[trimSlot] = -1;
     swr->floweyBackdropCount = 0;
     for (unsigned backdropSlot = 0; backdropSlot < sizeof(backdrop) / sizeof(backdrop[0]); ++backdropSlot)
         swr->floweyBackdropItems[backdropSlot] = -1;
@@ -4905,13 +4870,7 @@ void SWRenderer_setFloweySpeedAssets(Renderer* renderer)
         if (sprite->textureCount != 1) continue;
         int32_t item = sprite->tpagIndices[0];
         if (item < 0 || (uint32_t) item >= dw->tpag.count) continue;
-        if (strcmp(sprite->name, "spr_gigavine") == 0) {
-            const TexturePageItem* page = &dw->tpag.items[item];
-            if (sprite->width == 514 && sprite->height == 37 && sprite->originX == 15 && sprite->originY == 14 &&
-                page->sourceWidth == 511 && page->sourceHeight == 33 && page->targetX == 2 && page->targetY == 3 &&
-                page->targetWidth == 511 && page->targetHeight == 33)
-                swr->floweyVineItem = item;
-        } else if (strcmp(sprite->name, "spr_bgpipe") == 0) {
+        if (strcmp(sprite->name, "spr_bgpipe") == 0) {
             swr->floweyPipeItem = item;
         } else if (strcmp(sprite->name, "spr_pipepart") == 0) {
             const TexturePageItem* page = &dw->tpag.items[item];
@@ -4926,8 +4885,6 @@ void SWRenderer_setFloweySpeedAssets(Renderer* renderer)
         } else if (strcmp(sprite->name, "spr_flipeye_holder_bg") == 0) {
             swr->floweyOuterEyeShadow = item;
         } else {
-            for (unsigned trimIndex = 0; trimIndex < sizeof(trim) / sizeof(trim[0]); ++trimIndex)
-                if (strcmp(sprite->name, trim[trimIndex]) == 0) swr->floweyTrimItems[trimIndex] = item;
             for (unsigned backdropIndex = 0; backdropIndex < sizeof(backdrop) / sizeof(backdrop[0]); ++backdropIndex) {
                 if (strcmp(sprite->name, backdrop[backdropIndex]) != 0) continue;
                 swr->floweyBackdropItems[backdropIndex] = item;

@@ -1281,7 +1281,7 @@ static void createObject(const char *name) {
  * load as before. --no-prefetch, or BS_PREFETCH=0 on desktop, turns this off
  * to compare. Without a frame limit (desktop runs, the benchmark) everything
  * is loaded in the encounter's first update, reading as it goes. */
-#define OF_PREFETCH_MAX 200 /* Photoshop Flowey's opening asks for 167 */
+#define OF_PREFETCH_MAX 400 /* Photoshop Flowey's fight asks for 359 */
 #define OF_PREFETCH_AHEAD_BYTES (192u * 1024u)
 #define OF_PREFETCH_AHEAD_ENTRIES 16
 #define OF_PREFETCH_LATE_NANOS 4000000ull
@@ -1311,6 +1311,7 @@ static uint8_t *g_readBuf; /* an item's read being made */
 static bool g_reading;
 static void *g_prefetchItemWork; /* private partial texture; published only when complete */
 static uint64_t g_lateUsed; /* this update's loading past its time */
+static unsigned g_fightLateAt; /* the burst's update that last loaded a piece past its time (OF_PREFETCH_FIGHT) */
 
 static struct {
     unsigned loaded, present, full, updates, lateUpdates, sounds, soundsThere, itemsLeft, soundsLeft, loadReads;
@@ -1400,7 +1401,22 @@ static void pocketTakes(uint64_t start, uint64_t nanos) {
 /* Loaded strictly in an update's spare time, and not at all without a frame limit:
  * what is loaded ahead of nothing in particular (see OF_PREFETCH_WARMUP). */
 static bool prefetchSpareOnly(int battle) {
-    return battle == OF_PREFETCH_WARMUP || battle == OF_PREFETCH_ROOM;
+    return battle == OF_PREFETCH_WARMUP || battle == OF_PREFETCH_ROOM || battle == OF_PREFETCH_FIGHT;
+}
+
+/* Whether a piece expected to take `guess` may be loaded past the update's time. Flowey's fight
+ * (OF_PREFETCH_FIGHT) can go on for hundreds of updates without spare time, so one piece, of a
+ * millisecond or two, is let in every other update: far less than the 25 to 70 ms that an
+ * item read at its first draw holds up. */
+static bool prefetchMayBeLate(uint64_t guess) {
+    if (g_prefetchBattle == OF_PREFETCH_FIGHT) return g_burst.updates - g_fightLateAt >= 2;
+    return !prefetchSpareOnly(g_prefetchBattle) && g_lateUsed + guess <= OF_PREFETCH_LATE_NANOS;
+}
+
+/* Whether entry g_prefetchNext was there when its reads were worked out: passing it by takes no time. */
+static bool prefetchNextIsThere(void) {
+    int plan = g_slots[g_prefetchNext].plan;
+    return g_prefetchEntries[g_prefetchNext] >= 0 ? plan == -1 : plan == 1;
 }
 
 static bool prefetchOn(void) {
@@ -1603,8 +1619,10 @@ static void prefetchLoadReady(uint64_t until) {
         uint64_t now = nowNanos();
         uint64_t guess = prefetchGuess(g_prefetchEntries[g_prefetchNext], true);
         bool spare = now + guess <= spareEnd;
-        if (!spare && (prefetchSpareOnly(g_prefetchBattle) ||
-                       g_lateUsed + guess > OF_PREFETCH_LATE_NANOS)) break;
+        if (!spare && !prefetchNextIsThere()) {
+            if (!prefetchMayBeLate(guess)) break;
+            g_fightLateAt = g_burst.updates;
+        }
         prefetchLoad();
         uint64_t end = nowNanos();
         uint64_t from = now > spareEnd ? now : spareEnd;
@@ -1724,6 +1742,7 @@ static void prefetchEnd(void) {
     if (g_prefetchBattle == OF_PREFETCH_WARMUP) snprintf(label, sizeof(label), "common");
     else if (g_prefetchBattle == OF_PREFETCH_ROOM) snprintf(label, sizeof(label), "next room");
     else if (g_prefetchBattle == OF_PREFETCH_ATTACK) snprintf(label, sizeof(label), "attack");
+    else if (g_prefetchBattle == OF_PREFETCH_FIGHT) snprintf(label, sizeof(label), "his fight");
     else snprintf(label, sizeof(label), "battle %d", g_prefetchBattle);
     logInfo("Prefetch: %s: %u of %u items loaded (%u there, %u no room, %u not reached), %u reads in the background "
             "(%u ms; others waited %u ms for them) and %u at loading, %u ms of loading, %u ms past update times over %u of %u updates\n",
@@ -1866,6 +1885,7 @@ static void prefetchCheck(void) {
     g_prefetchCount = count;
     memcpy(g_prefetchEntries, entries, (size_t) count * sizeof(entries[0]));
     g_prefetchNext = g_readEntry = 0;
+    g_fightLateAt = 0;
     g_reading = false;
     g_aheadBytes = 0;
     g_prefetchBattle = battleId;

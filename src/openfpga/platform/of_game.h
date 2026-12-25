@@ -18,6 +18,7 @@
 #define OF_PREFETCH_WARMUP (-1) /* common assets in overworld spare time */
 #define OF_PREFETCH_ROOM (-2) /* the next room's first textures, read from the room before it, in spare time, then the warm-up's */
 #define OF_PREFETCH_ATTACK (-3) /* in a battle, what an attack's outcome draws, from the attack's start */
+#define OF_PREFETCH_FIGHT (-4) /* Photoshop Flowey's fight, going on: its later attacks', a piece every other update at most past spare time */
 
 /* A sound in battlePrefetch's entries, and back. */
 #define OF_PREFETCH_SOUND(index) (-1 - (int32_t) (index))

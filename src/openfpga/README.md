@@ -598,11 +598,13 @@ The `Prefetch: common` and `Prefetch: battle` log lines report assets loaded,
 already present, or not reached, along with background-read and loading work.
 `--no-prefetch` (desktop: `BS_PREFETCH=0`) disables it for comparisons. The
 textures of Photoshop Flowey's opening are read the same way during the fake
-opening before his room (`room_f_intro` to `room_f_room`): 38 items in Speed,
+opening before his room (`room_f_intro` to `room_f_room`, or `room_f_phrase` on a retry): 38 items in Speed,
 90 in Accuracy, and the TV frame his fight proper starts with. After them come
 the fight's short sounds and, in Speed, 113 items more: the TV's faces, his
 eyes and vines, the laugh and the flamethrower, up to the first weapon
-interlude. Its log line is `Prefetch: next room`. In Speed,
+interlude. Its log line is `Prefetch: next room`. The later attacks, weapon
+parts and the finale (209 items) are read while the fight goes on, with a piece
+every other update let past the update's time: `Prefetch: his fight`. In Speed,
 what his room's first frames would make from them (the rear pipes'
 backdrop, the stalks' eye pipes, the arm's and TV case's rows, 25
 half-size copies and the stalk poses' own) is made ahead too, each as soon as its items are in, in
@@ -635,11 +637,9 @@ edge pixel of a dot can differ from Accuracy.
 
 In the Photoshop Flowey fight, Speed mode uses a static backdrop for the
 decorative pipes and layered background vines. The long attacking vines use
-the original artwork, with a sharp disappearance when they stop dealing damage.
-A vine that has stopped is drawn from a kept copy, also while the room shakes.
+the original artwork and fade out as in Accuracy. A vine that has stopped is drawn from a kept copy, also while the room shakes.
 The side stalks animate
-in fewer poses, and the mouth and eye surrounds have simpler motion and
-shading. The idle arms and TV casing have coarser shading, and the animated TV
+in fewer poses, and the eye surrounds have simpler shading. The idle arms and TV casing have coarser shading, and the animated TV
 face uses a steadier width. The arm windups, strikes, TV warnings, and vine
 warning lines keep their original animation.
 
