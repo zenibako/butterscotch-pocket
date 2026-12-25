@@ -60,7 +60,7 @@ static struct {
  * parts of the frames that made one, and the longest of those frames. */
 static struct {
     unsigned count;
-    uint64_t nanos[4], mostNanos;
+    uint64_t nanos[3], mostNanos;
 } g_modeChanges[OF_BENCH_MAX_SECTIONS];
 #define LIVE_LONG_UPDATE_NANOS 66666667ull
 #define LIVE_LONG_GAP_NANOS 100000000ull
@@ -451,15 +451,14 @@ void ofBenchNoteBattleLoads(unsigned items, uint64_t nanos) {
     g_prefetchSections[g_section].loadNanos += nanos;
 }
 
-void ofBenchNoteModeChange(uint64_t blankNanos, uint64_t setNanos, uint64_t drawNanos, uint64_t flipNanos) {
+void ofBenchNoteModeChange(uint64_t setNanos, uint64_t drawNanos, uint64_t flipNanos) {
     if (!g_running || g_section >= OF_BENCH_MAX_SECTIONS) return;
-    uint64_t parts[4];
-    parts[0] = blankNanos;
-    parts[1] = setNanos;
-    parts[2] = drawNanos;
-    parts[3] = flipNanos;
+    uint64_t parts[3];
+    parts[0] = setNanos;
+    parts[1] = drawNanos;
+    parts[2] = flipNanos;
     uint64_t total = 0;
-    for (int i = 0; i < 4; ++i) {
+    for (int i = 0; i < 3; ++i) {
         g_modeChanges[g_section].nanos[i] += parts[i];
         total += parts[i];
     }
@@ -468,14 +467,14 @@ void ofBenchNoteModeChange(uint64_t blankNanos, uint64_t setNanos, uint64_t draw
 }
 
 static void reportModeChanges(void) {
-    ofLogPrint("screen size changes: mean ms to blank, set (OS), draw the first frame, flip; most in all\n");
-    ofLogPrint("phase count  blank    set   draw   flip   most\n");
+    ofLogPrint("screen size changes: mean ms to set (OS), draw the first frame, flip; most in all\n");
+    ofLogPrint("phase count    set   draw   flip   most\n");
     for (int i = 0; i < g_def.sectionCount; ++i) {
         unsigned count = g_modeChanges[i].count;
         if (count == 0) continue;
-        unsigned mean[4];
-        for (int k = 0; k < 4; ++k) mean[k] = (unsigned) (g_modeChanges[i].nanos[k] / count / 1000000u);
-        ofLogPrint("%-5s %5u %6u %6u %6u %6u %6u\n", g_def.sections[i].tag, count, mean[0], mean[1], mean[2], mean[3],
+        unsigned mean[3];
+        for (int k = 0; k < 3; ++k) mean[k] = (unsigned) (g_modeChanges[i].nanos[k] / count / 1000000u);
+        ofLogPrint("%-5s %5u %6u %6u %6u %6u\n", g_def.sections[i].tag, count, mean[0], mean[1], mean[2],
                    (unsigned) (g_modeChanges[i].mostNanos / 1000000u));
     }
 }

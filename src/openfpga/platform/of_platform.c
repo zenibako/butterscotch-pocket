@@ -105,7 +105,7 @@ bool ofPlatformTallFrame(void) {
 static bool g_showingFramebuffer = false;
 static bool g_loadingVideo = false; /* the loading screen set the video mode up */
 static bool g_loadingShown = false; /* and has put a frame on screen */
-static void blankDisplayBuffers(uint32_t bytes, const void *except);
+static void blankDisplayBuffers(void);
 static void declareScalerSlots(void);
 static const char *g_inputScript = NULL;
 static bool g_uncapped = false;
@@ -427,7 +427,7 @@ bool platformInit(int32_t reqW, int32_t reqH, const char *title, bool headless, 
     if (g_loadingVideo) return true;
     /* Stay on the text terminal until the first frame is ready, so load-time
      * log lines (and any early failure) are visible on the device. */
-    blankDisplayBuffers(0, NULL);
+    blankDisplayBuffers();
     of_video_init();
     declareScalerSlots();
     of_video_set_color_mode(OF_VIDEO_MODE_RGB555);
@@ -554,54 +554,41 @@ static void declareScalerSlots(void) {
 #endif
 }
 
-/* Blacks out the three display buffers.
+/* Blacks out the three display buffers, as far as the largest mode reads.
  *
- * openfpgaOS (902a8ad) changes the scanout's size and colour mode first and
- * clears its buffers after, and of_video_init switches from the terminal to
- * the app's buffers without clearing them at all. Whatever the shown buffer
- * held is meanwhile read at the new size: an old frame from the last run, or
- * at 640x480 a 320x240 frame read four times too wide, which looks like
- * static. Clearing them beforehand leaves only black to show. Also the
- * renderer's: it draws in place into these buffers.
- *
- * bytes: how much of each, 0 for the largest mode's; except: a buffer to
- * leave alone, or NULL. */
-static void blankDisplayBuffers(uint32_t bytes, const void *except) {
+ * of_video_init switches from the terminal to the app's buffers without
+ * clearing them, so an old frame from the last run would show. A later
+ * change of size needs no help: of_video_set_mode clears the buffers before
+ * it changes the size (openfpgaOS e26e2ea). Also the renderer's: it draws in
+ * place into these buffers. */
+static void blankDisplayBuffers(void) {
 #ifndef OF_PC
     /* Do not assume a tall allocation before registration, or clear past
      * the runtime's reported per-buffer capacity when a mode is refused. */
     of_video_caps_t caps;
     of_video_get_caps(&caps);
-    if (bytes == 0) bytes = (uint32_t) OF_HIRES_W * (g_tallSlotDeclared && g_hiresTallAvailable ? OF_HIRES_TALL_H : OF_HIRES_H) * sizeof(uint16_t);
+    uint32_t bytes = (uint32_t) OF_HIRES_W * (g_tallSlotDeclared && g_hiresTallAvailable ? OF_HIRES_TALL_H : OF_HIRES_H) * sizeof(uint16_t);
     if (bytes > caps.max_frame_bytes) bytes = caps.max_frame_bytes;
     if (bytes == 0) return;
     for (int i = 0; i < 3; i++) {
         uint8_t *buffer = of_video_buffer_addr(i);
-        if (buffer == NULL || buffer == except) continue;
+        if (buffer == NULL) continue;
         memset(buffer, 0, bytes);
         of_cache_clean_range(buffer, bytes);
     }
     swrFramebufferTouched();
-#else
-    (void) bytes;
-    (void) except;
 #endif
 }
 
 /* The change of screen size since the last frame shown, for the benchmark's
- * report: when it was over (0: none), and how long its two halves took. */
-static uint64_t g_modeChangedAt, g_modeBlankNanos, g_modeSetNanos;
+ * report: when it was over (0: none), and how long it took the OS. */
+static uint64_t g_modeChangedAt, g_modeSetNanos;
 
 /* Switches the display to match the frame about to be presented. */
 static void matchVideoMode(int width, int height) {
     if (width == g_modeW && height == g_modeH) return;
 
-    /* Only what can show before the OS has cleared all three buffers itself:
-     * the shown buffer, or the one waiting to be, as far as the new size reads.
-     * Neither is the one being drawn. */
     uint64_t start = nowNanos();
-    blankDisplayBuffers((uint32_t) width * (uint32_t) height * sizeof(uint16_t), of_video_surface());
-    uint64_t blanked = nowNanos();
     of_video_mode_t want = { (uint16_t) width, (uint16_t) height, 0, OF_VIDEO_MODE_RGB555, 0 };
     if (of_video_set_mode(&want) < 0) {
         if (height == OF_HIRES_TALL_H) {
@@ -629,8 +616,7 @@ static void matchVideoMode(int width, int height) {
         g_modeStride = got.stride;
         swrFramebufferTouched(); /* the OS cleared them all */
         g_modeChangedAt = nowNanos();
-        g_modeBlankNanos = blanked - start;
-        g_modeSetNanos = g_modeChangedAt - blanked;
+        g_modeSetNanos = g_modeChangedAt - start;
         logInfo("Video: %ux%u, stride %u\n", (unsigned) got.width, (unsigned) got.height, (unsigned) got.stride);
     }
     g_modeW = width;
@@ -1084,7 +1070,7 @@ void platformSwapBuffers(void) {
     uint64_t flipNanos=nowNanos() - flipStart;
     ofBenchAddFlipTime(flipNanos, submitted);
     if (g_modeChangedAt != 0) {
-        ofBenchNoteModeChange(g_modeBlankNanos, g_modeSetNanos, flipStart - g_modeChangedAt, flipNanos);
+        ofBenchNoteModeChange(g_modeSetNanos, flipStart - g_modeChangedAt, flipNanos);
         g_modeChangedAt = 0;
     }
 #ifndef OF_PC
@@ -1172,7 +1158,7 @@ bool ofPlatformShowLogAndHalt(void) {
 uint16_t *ofPlatformLoadingSurface(bool *fresh, int *height) {
     if (g_showingFramebuffer) return NULL; /* the game has the screen */
     if (!g_loadingVideo) {
-        blankDisplayBuffers(0, NULL);
+        blankDisplayBuffers();
         of_video_init();
         declareScalerSlots();
         of_video_set_color_mode(OF_VIDEO_MODE_RGB555);
@@ -2330,6 +2316,7 @@ static void showLogQrScreen(void) {
     g_nextH = gameH;
     matchVideoMode(gameW, gameH);
     if (g_modeW == gameW && g_modeH == gameH) menuPresent(game);
+    g_modeChangedAt = 0; /* shown already; the time until the game goes on is not its first frame's */
     swrFramebufferTouched();
     free(game);
 }
