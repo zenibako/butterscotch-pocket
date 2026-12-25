@@ -524,8 +524,8 @@ static SwrPrefetch prefetchCheck(SWRenderer* swr, int32_t tpagIndex, const Textu
                                  uint32_t* outPage, int* pageW, int* pageH)
 {
     const TexturePageItem* tpag;
-    // Flowey's fight decodes some items its own way (loadItem's openingItem).
-    if (swr->floweySpeedRoom || !packedItem(swr, tpagIndex, &tpag, pageW, pageH)) return SWR_PREFETCH_SKIPPED;
+    // Flowey's fight decodes the items of a baked group its own way (loadItem's openingItem).
+    if ((swr->floweySpeedRoom && swrTexturePackHasFloweyOpeningItem(tpagIndex)) || !packedItem(swr, tpagIndex, &tpag, pageW, pageH)) return SWR_PREFETCH_SKIPPED;
     uint32_t pageId = (uint32_t) tpag->texturePageId;
     if (swr->textures[pageId] != NULL || (swr->itemTextures != NULL && swr->itemTextures[tpagIndex] != NULL))
         return SWR_PREFETCH_PRESENT;
