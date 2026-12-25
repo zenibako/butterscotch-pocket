@@ -732,17 +732,23 @@ static const int16_t g_floweyFlameItems[] = {
 };
 /* What Speed draws after all that. The weapon parts come in a fixed order, but the attacks between
  * them are drawn by lot from nine, of which only four have pictures of their own, so all are read
- * while the first attacks go on (see floweyFightPrefetch): a hit's slash and digits; the warning,
- * the souls' icons, the weapon parts and their text (6531, the font's page); the nuke, the teeth,
- * the pistols and fingers, the flytrap and its flies; and the TV's bright case, of the finale.
+ * while the first attacks go on (see floweyFightPrefetch): a hit's slash and digits, and the TV's
+ * bright case after one in the finale; the warning, the souls' icons, the weapon parts and their
+ * text (6531, the font's page); the flytrap and its flies, the slowest to read, the nuke, the teeth,
+ * the pistols and fingers.
  * Recorded on desktop with BS_ITEM_LOG over whole fights and retries from every checkpoint
  * (2026-12-25): the attacks are 3.9 MB of it as Speed keeps them, and a fight's textures
  * never took more than 15.9 MB. */
 static const int16_t g_floweyLaterItems[] = {
     6088, 6089, 6092, 6095, 6098, 6102, 83, 89, 112, 121, 126, 130, 108, 95, 97, 102,
+    6076,
     5532, 6040, 6043, 6045, 6048, 6051, 6053, 5267, 5283, 5273, 6531, 5870, 5258, 5853, 5803, 5685,
     5335, 5340, 5807, 5372, 5377, 5381, 5386, 5691, 5701, 5705, 5697, 5847, 5360, 5327, 5252, 5798,
     5247, 5842,
+    5406, 5426, 5735, 5445, 5746, 5461, 5757, 5477, 5767, 5491, 5781, 5499, 5791, 5800, 6071, 5796,
+    6074, 6077, 5502, 5507, 6080, 5875, 5882, 5888, 5894, 5376, 5387, 5390, 5899, 5905, 5380, 5911,
+    5916, 5484, 5397, 5471, 5451, 5437, 5416, 5805, 5808, 5813, 5817, 5821, 5826, 5830, 5834, 5839,
+    5844, 5849, 5852, 5857, 5861, 5867,
     5361, 5831, 5837, 5845, 5855, 5865, 5874, 5885, 5895, 5906, 5918, 5927, 5937, 5946, 5956, 5963,
     5970, 5976,
     5132, 5263, 5605, 5926, 5931, 5936, 5940, 5945, 5951, 5954, 5958, 5961, 5964, 5968, 5971, 5974,
@@ -752,11 +758,6 @@ static const int16_t g_floweyLaterItems[] = {
     5953, 5955, 5959, 5962, 5965, 5969, 5972, 5975, 5355, 5977, 5980, 5983, 5986, 5990, 5993, 5996,
     5999, 6002, 6005, 6007, 6010, 6013, 6016, 6019, 6022, 6025, 6028, 6030, 6033, 6036, 6038, 6041,
     6044, 6047, 6050, 6052, 6054,
-    5406, 5426, 5735, 5445, 5746, 5461, 5757, 5477, 5767, 5491, 5781, 5499, 5791, 5800, 6071, 5796,
-    6074, 6077, 5502, 5507, 6080, 5875, 5882, 5888, 5894, 5376, 5387, 5390, 5899, 5905, 5380, 5911,
-    5916, 5484, 5397, 5471, 5451, 5437, 5416, 5805, 5808, 5813, 5817, 5821, 5826, 5830, 5834, 5839,
-    5844, 5849, 5852, 5857, 5861, 5867,
-    6076,
 };
 static const int16_t g_floweyOpeningCheck[][4] = {
     { 6055, 14, 354, 269 }, { 5324, 14, 360, 181 }, { 5835, 17, 80, 72 }, { FLOWEY_FIGHT_ITEM, 17, 90, 105 },
@@ -784,18 +785,19 @@ static int floweyFightEntries(int32_t *entries, int count, int max) {
     return count;
 }
 
-#define FLOWEY_LATER_ATTACKS 50 /* where g_floweyLaterItems' attacks start */
+#define FLOWEY_LATER_ATTACKS 51 /* where g_floweyLaterItems' attacks start */
 #define FLOWEY_LATER_ITEMS ((int) (sizeof(g_floweyLaterItems) / sizeof(g_floweyLaterItems[0])))
 
 /* Whether the fight goes on from a checkpoint whose first attacks are of those with pictures of
- * their own (global.fplot 2, 4, 6 and 7; 3 and 5 start with the vines): those come first then. */
+ * their own (global.fplot 2, 4 and 6; 3 and 5 start with the vines, 7 with the finale): those come
+ * first then. */
 static bool floweyAttacksFirst(Runner *runner) {
     if (runner->vmContext == NULL || runner->vmContext->globalScopeInstance == NULL) return false;
     resolveSpeedVars(runner);
     RValue plot = Instance_getSelfVar(runner->vmContext->globalScopeInstance, g_floweyPlotVar);
     if (!numeric(plot)) return false;
     int at = (int) RValue_toReal(plot);
-    return at == 2 || at == 4 || at == 6 || at == 7;
+    return at == 2 || at == 4 || at == 6;
 }
 
 /* Items from up to end of g_floweyLaterItems, in Speed. */

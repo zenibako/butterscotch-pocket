@@ -1354,6 +1354,7 @@ bool ofPlatformFloweyPreload(void) {
 #define OF_AHEAD_LEAST_TEXELS 1024u /* what a small piece counts as: it has costs whatever its size */
 #define OF_AHEAD_MOST_NANOS 8000000ull
 #define OF_AHEAD_PATIENCE 8
+#define OF_AHEAD_FIGHT_PATIENCE 4 /* while his fight goes on (OF_PREFETCH_FIGHT) */
 static const int32_t *g_aheadHalves;
 static int g_aheadHalfCount;
 static bool g_aheadAsked, g_ahead, g_aheadDone;
@@ -1636,8 +1637,11 @@ static void prefetchAhead(uint64_t until) {
     if (!g_ahead || g_aheadDone) return;
     uint64_t spareEnd = until > OF_PREFETCH_MARGIN_NANOS ? until - OF_PREFETCH_MARGIN_NANOS : 0;
     if (g_prefetchNext >= g_prefetchCount && g_aheadRun.itemsIn == 0) g_aheadRun.itemsIn = g_burst.updates;
-    /* An item that can be loaded goes first: what is not in at the room's start is read at a draw. */
-    while (g_prefetchNext >= g_prefetchCount || g_slots[g_prefetchNext].state != PF_READY) {
+    /* An item that can be loaded goes first: what is not in at the room's start is read at a draw. In the
+     * fight a copy is made as soon as its picture is in, as the attack it is for may be the next. */
+    bool fight = g_prefetchBattle == OF_PREFETCH_FIGHT;
+    unsigned patience = fight ? OF_AHEAD_FIGHT_PATIENCE : OF_AHEAD_PATIENCE;
+    while (fight || g_prefetchNext >= g_prefetchCount || g_slots[g_prefetchNext].state != PF_READY) {
         unsigned sort = 0;
         unsigned texels = SWRenderer_floweyAheadNext(g_runner->renderer, g_aheadHalves, g_aheadHalfCount, &sort);
         if (texels == 0 || sort >= SWR_FLOWEY_AHEAD_SORTS) {
@@ -1652,7 +1656,7 @@ static void prefetchAhead(uint64_t until) {
         if (expected > OF_AHEAD_MOST_NANOS) expected = OF_AHEAD_MOST_NANOS;
         uint64_t now = nowNanos();
         bool fits = now + expected <= spareEnd;
-        if (!fits && g_burst.updates - g_aheadRun.waited < OF_AHEAD_PATIENCE) return;
+        if (!fits && g_burst.updates - g_aheadRun.waited < patience) return;
         g_aheadRun.forced += !fits;
         g_aheadRun.waited = g_burst.updates;
         SWRenderer_floweyAheadRun(g_runner->renderer, g_aheadHalves, g_aheadHalfCount);
@@ -1806,6 +1810,14 @@ static void noteItemLoads(void) {
     if (ofGame.battleUiActive != NULL && ofGame.battleUiActive(g_runner)) ofBenchNoteBattleLoads(loads, loadNanos);
 }
 
+/* Loads and makes ahead what there is time for; in Flowey's fight the copies go first (see prefetchAhead). */
+static void prefetchWork(uint64_t until) {
+    bool copiesFirst = g_prefetchBattle == OF_PREFETCH_FIGHT;
+    if (copiesFirst) prefetchAhead(until);
+    prefetchLoadReady(until);
+    if (!copiesFirst) prefetchAhead(until);
+}
+
 /* While an update waits for its time: loads what has been read, keeps the card
  * busy, and counts how far loading ran past the update's time. */
 static uint64_t prefetchWait(uint64_t until) {
@@ -1821,15 +1833,13 @@ static uint64_t prefetchWait(uint64_t until) {
         if (spare < g_aheadRun.spareLeast) g_aheadRun.spareLeast = spare;
     }
     prefetchPumpReads();
-    prefetchLoadReady(until);
-    prefetchAhead(until);
+    prefetchWork(until);
     active += nowNanos() - workStart;
     uint64_t waitEnd = until > OF_PREFETCH_MARGIN_NANOS ? until - OF_PREFETCH_MARGIN_NANOS : 0;
     while ((g_prefetchNext < g_prefetchCount || (g_ahead && !g_aheadDone)) && nowNanos() + 1000000u < waitEnd) {
         workStart = nowNanos();
         prefetchPumpReads();
-        prefetchLoadReady(until);
-        prefetchAhead(until);
+        prefetchWork(until);
         active += nowNanos() - workStart;
         usleep(250);
     }
