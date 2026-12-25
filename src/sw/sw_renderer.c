@@ -839,6 +839,13 @@ static void SWRenderer_drawSprite(Renderer* renderer, int32_t tpagIndex, float x
                 angleDeg == 0.0f && alpha == 1.0f &&
                 swrDrawFloweySideStalk(swr, tpagIndex, x, y, originX, originY, xscale, color)) return;
         }
+        if (tpagIndex == swr->floweyVineItem && swr->blendMode == bm_normal &&
+            alpha >= 0.0f && alpha < 1.0f) {
+            // Keep the original art and reach. The vine can deal damage
+            // while its alpha exceeds 0.3, so draw it solid until that ends.
+            if (alpha <= 0.3f) return;
+            alpha = 1.0f;
+        }
     }
     SWTexture* texture = swrTextureForItem(swr, tpagIndex);
     if (!texture) {
@@ -4871,6 +4878,7 @@ void SWRenderer_setFloweySpeedAssets(Renderer* renderer)
     };
     SWRenderer* swr = (SWRenderer*) renderer;
     DataWin* dw = renderer->dataWin;
+    swr->floweyVineItem = -1;
     swr->floweyPipeItem = -1;
     swr->floweyPipeSegmentItem = -1;
     swr->floweyStalkSprite = -1;
@@ -4897,7 +4905,13 @@ void SWRenderer_setFloweySpeedAssets(Renderer* renderer)
         if (sprite->textureCount != 1) continue;
         int32_t item = sprite->tpagIndices[0];
         if (item < 0 || (uint32_t) item >= dw->tpag.count) continue;
-        if (strcmp(sprite->name, "spr_bgpipe") == 0) {
+        if (strcmp(sprite->name, "spr_gigavine") == 0) {
+            const TexturePageItem* page = &dw->tpag.items[item];
+            if (sprite->width == 514 && sprite->height == 37 && sprite->originX == 15 && sprite->originY == 14 &&
+                page->sourceWidth == 511 && page->sourceHeight == 33 && page->targetX == 2 && page->targetY == 3 &&
+                page->targetWidth == 511 && page->targetHeight == 33)
+                swr->floweyVineItem = item;
+        } else if (strcmp(sprite->name, "spr_bgpipe") == 0) {
             swr->floweyPipeItem = item;
         } else if (strcmp(sprite->name, "spr_pipepart") == 0) {
             const TexturePageItem* page = &dw->tpag.items[item];

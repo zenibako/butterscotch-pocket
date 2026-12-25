@@ -638,7 +638,8 @@ edge pixel of a dot can differ from Accuracy.
 
 In the Photoshop Flowey fight, Speed mode uses a static backdrop for the
 decorative pipes and layered background vines. The long attacking vines use
-the original artwork and fade out as in Accuracy. A vine that has stopped is drawn from a kept copy, also while the room shakes.
+the original artwork, with a sharp disappearance when they stop dealing damage.
+A vine that has stopped is drawn from a kept copy, also while the room shakes.
 The side stalks animate
 in fewer poses, and the mouth and eye surrounds have simpler motion and
 shading. The idle arms and TV casing have coarser shading, and the animated TV

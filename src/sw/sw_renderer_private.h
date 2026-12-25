@@ -195,6 +195,7 @@ typedef struct
     uint8_t* contrastFonts;
     uint32_t contrastItemCount, contrastFontCount;
     bool floweySpeedRoom;
+    int32_t floweyVineItem;
     int32_t floweyStalkSprite, floweyStalkFirst, floweyStalkLast;
     int32_t floweyArmItem, floweyTvCaseItem, floweyTvScreenSprite;
     int32_t floweyOuterEyeShadow;
