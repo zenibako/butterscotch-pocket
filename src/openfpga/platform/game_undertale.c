@@ -873,6 +873,11 @@ static int attackPrefetch(Runner *runner, int32_t *entries, int max, int *battle
 static int battlePrefetch(Runner *runner, int32_t *entries, int max, int *battle, int *left) {
     if (runner->dataWin != NULL && runner->vmContext != NULL && battleUiActive(runner)) {
         g_encounterOn = false;
+        /* Flowey's room counts as a battle, but none of an encounter's kind. */
+        if (prefetchTableFits(runner->dataWin)) {
+            int fight = floweyFightPrefetch(runner, entries, max, battle, left);
+            if (fight > 0) return fight;
+        }
         return attackPrefetch(runner, entries, max, battle, left);
     }
     g_attackUpdates = 0;
@@ -884,7 +889,6 @@ static int battlePrefetch(Runner *runner, int32_t *entries, int max, int *battle
         // while the player is in the overworld, strictly in spare frame time.
         // Short story encounters then have their whole window for their own assets.
         int flowey = floweyOpeningPrefetch(runner, entries, max, battle, left);
-        if (flowey == 0) flowey = floweyFightPrefetch(runner, entries, max, battle, left);
         if (flowey > 0) return flowey;
         resolveSpeedVars(runner);
         if (!instanceOf(runner, g_prefetchCharaObject)) return 0;
