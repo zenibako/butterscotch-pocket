@@ -604,7 +604,8 @@ the fight's short sounds and, in Speed, 113 items more: the TV's faces, his
 eyes and vines, the laugh and the flamethrower, up to the first weapon
 interlude. Its log line is `Prefetch: next room`. The later attacks, weapon
 parts and the finale (209 items) are read while the fight goes on, with a piece
-every other update let past the update's time: `Prefetch: his fight`. In Speed,
+every other update let past the update's time: `Prefetch: his fight`. The
+largest half-size copies they are drawn by are made ahead too. In Speed,
 what his room's first frames would make from them (the rear pipes'
 backdrop, the stalks' eye pipes, the arm's and TV case's rows, 25
 half-size copies and the stalk poses' own) is made ahead too, each as soon as its items are in, in

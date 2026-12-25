@@ -421,7 +421,7 @@ static bool battleUiActive(Runner *runner) {
 static const int16_t g_speedHalfBattles[] = { 85, 101, 256 };
 
 /* The ids those decisions read, found again for each VM (forgetNativeVm) and data file. */
-static int32_t g_speedGroupVar, g_encounterObject, g_battlerObject, g_prefetchCharaObject, g_attackObject, g_floweyFightObject;
+static int32_t g_speedGroupVar, g_floweyPlotVar, g_encounterObject, g_battlerObject, g_prefetchCharaObject, g_attackObject;
 static int32_t g_attackSprites[2]; /* the damage digits and the dust's particle (attackPrefetch) */
 static const void *g_speedObjectsOf;
 
@@ -429,17 +429,17 @@ static void resolveSpeedVars(Runner *runner) {
     if (!speedVarsResolved) {
         VMContext *ctx = runner->vmContext;
         g_speedGroupVar = VM_getOrAllocateVarID(ctx, "battlegroup");
+        g_floweyPlotVar = VM_getOrAllocateVarID(ctx, "fplot");
         speedVarsResolved = true;
     }
     if (g_speedObjectsOf != runner->dataWin) {
-        g_encounterObject = g_battlerObject = g_prefetchCharaObject = g_attackObject = g_floweyFightObject = -1;
+        g_encounterObject = g_battlerObject = g_prefetchCharaObject = g_attackObject = -1;
         for (uint32_t i = 0; i < runner->dataWin->objt.count; i++) {
             const char *name = runner->dataWin->objt.objects[i].name;
             if (name != NULL && strcmp(name, "obj_battleblcon") == 0) g_encounterObject = (int32_t) i;
             if (name != NULL && strcmp(name, "obj_battler") == 0) g_battlerObject = (int32_t) i;
             if (name != NULL && strcmp(name, "obj_mainchara") == 0) g_prefetchCharaObject = (int32_t) i;
             if (name != NULL && strcmp(name, "obj_target") == 0) g_attackObject = (int32_t) i;
-            if (name != NULL && strcmp(name, "obj_flowey_bulletmaster") == 0) g_floweyFightObject = (int32_t) i;
         }
         g_attackSprites[0] = g_attackSprites[1] = -1;
         for (uint32_t i = 0; i < runner->dataWin->sprt.count; i++) {
@@ -524,7 +524,7 @@ static int32_t g_prefetchSoundIndex[sizeof(g_prefetchSoundNames) / sizeof(g_pref
 static const char *const g_floweyFightSoundNames[] = {
     "mus_repeat_1", "mus_sfx_segapower", "mus_sfx_a_target", "snd_elecdoor_open", "snd_spearrise", "mus_sfx_yowl",
     "snd_flameloop", "snd_hurt1_c", "snd_instanoise", "snd_shakerbreaker", "snd_elecdoor_close", "mus_sfx_rainbowbeam_1",
-    "mus_f_alarm", "mus_f_endnote", "snd_buzzing",
+    "mus_f_alarm", "mus_f_endnote", "snd_buzzing", "mus_repeat_2",
 };
 #define FLOWEY_FIGHT_SOUNDS (sizeof(g_floweyFightSoundNames) / sizeof(g_floweyFightSoundNames[0]))
 static int32_t g_floweyFightSounds[FLOWEY_FIGHT_SOUNDS]; /* SOND indices, or -1 */
@@ -784,6 +784,26 @@ static int floweyFightEntries(int32_t *entries, int count, int max) {
     return count;
 }
 
+#define FLOWEY_LATER_ATTACKS 50 /* where g_floweyLaterItems' attacks start */
+#define FLOWEY_LATER_ITEMS ((int) (sizeof(g_floweyLaterItems) / sizeof(g_floweyLaterItems[0])))
+
+/* Whether the fight goes on from a checkpoint whose first attacks are of those with pictures of
+ * their own (global.fplot 2, 4, 6 and 7; 3 and 5 start with the vines): those come first then. */
+static bool floweyAttacksFirst(Runner *runner) {
+    if (runner->vmContext == NULL || runner->vmContext->globalScopeInstance == NULL) return false;
+    resolveSpeedVars(runner);
+    RValue plot = Instance_getSelfVar(runner->vmContext->globalScopeInstance, g_floweyPlotVar);
+    if (!numeric(plot)) return false;
+    int at = (int) RValue_toReal(plot);
+    return at == 2 || at == 4 || at == 6 || at == 7;
+}
+
+/* Items from up to end of g_floweyLaterItems, in Speed. */
+static int floweyLaterEntries(int32_t *entries, int count, int max, int from, int end) {
+    for (int i = from; swrSmoothMinify && i < end && count < max; ++i) entries[count++] = g_floweyLaterItems[i];
+    return count;
+}
+
 /* room_f_phrase, a taunt of 110 to 210 updates, takes the fake opening's place when the fight is
  * taken up again from a checkpoint; what it has no time for is left to floweyFightPrefetch. */
 static int floweyOpeningPrefetch(Runner *runner, int32_t *entries, int max, int *battle, int *left) {
@@ -797,6 +817,8 @@ static int floweyOpeningPrefetch(Runner *runner, int32_t *entries, int max, int 
                                     : sizeof(g_floweyOpeningAccuracy) / sizeof(g_floweyOpeningAccuracy[0]);
     int count = 0;
     for (size_t i = 0; i < length && count < max; ++i) entries[count++] = list[i];
+    if (strcmp(room, "room_f_phrase") == 0 && floweyAttacksFirst(runner))
+        count = floweyLaterEntries(entries, count, max, FLOWEY_LATER_ATTACKS, FLOWEY_LATER_ITEMS);
     count = floweyFightEntries(entries, count, max);
     if (swrSmoothMinify)
         ofPlatformPrefetchFloweyAhead(g_floweyOpeningHalves, (int) (sizeof(g_floweyOpeningHalves) / sizeof(g_floweyOpeningHalves[0])));
@@ -805,28 +827,41 @@ static int floweyOpeningPrefetch(Runner *runner, int32_t *entries, int max, int 
     return count;
 }
 
-#define FLOWEY_LATER_ATTACKS 50 /* where g_floweyLaterItems' attacks start */
-static int floweyLaterSounds(int32_t *entries, int count, int max) {
-    for (size_t i = 0; i < FLOWEY_LATER_SOUNDS && count < max; ++i)
-        if (g_floweyLaterSounds[i] >= 0) entries[count++] = OF_PREFETCH_SOUND(g_floweyLaterSounds[i]);
-    return count;
-}
+/* Of the later items, the ones whose half-size copies (see g_floweyOpeningHalves) take 7 ms or more of
+ * an update on the Pocket, by desktop's count of their texels: the weapon parts' text (92 ms), what a
+ * hit turns red in the finale (37), and the flytrap's arms and heads (up to 24). */
+static const int32_t g_floweyFightHalves[] = {
+    6531, 5406, 5426, 5445, 5461, 5477, 5491, 5499, 5781, 5791, 5875, 5882, 5888, 5894, 5899,
+    5484, 5471, 5451, 5437, 5416, 5253, 5488, 5284,
+};
 
-/* In his room, once the fight proper is on (its controller is there): what the time before it did not
- * suffice for, then all that comes after the first weapon part. The fight leaves little spare time,
- * so a piece every other update may run past it (OF_PREFETCH_FIGHT). Accuracy only gets the sounds. */
+/* In his room, once its opening frames are over: what the time before it did not suffice for, then
+ * all that comes after the first weapon part. A first fight then has 800 updates before its first
+ * attack, a retry 170. The fight leaves little spare time, so a piece every other update may run
+ * past it (OF_PREFETCH_FIGHT). Accuracy only gets the sounds. */
+#define FLOWEY_FIGHT_FROM 60 /* updates into his room; the fade ends at 14 */
+static int g_floweyRoomUpdates;
 static int floweyFightPrefetch(Runner *runner, int32_t *entries, int max, int *battle, int *left) {
     const char *room = runner->currentRoom != NULL ? runner->currentRoom->name : NULL;
-    if (room == NULL || strcmp(room, "room_floweyx") != 0 || !ofPlatformFloweyPreload()) return 0;
-    resolveSpeedVars(runner);
-    if (!instanceOf(runner, g_floweyFightObject) || !floweyTablesFit(runner->dataWin)) return 0;
-    int count = floweyFightEntries(entries, 0, max);
-    for (size_t i = 0; swrSmoothMinify && i < sizeof(g_floweyLaterItems) / sizeof(g_floweyLaterItems[0]) && count < max; ++i) {
-        /* The sounds after the weapon parts' pictures, before the attacks' own. */
-        if (i == FLOWEY_LATER_ATTACKS) count = floweyLaterSounds(entries, count, max);
-        entries[count++] = g_floweyLaterItems[i];
+    if (room == NULL || strcmp(room, "room_floweyx") != 0) {
+        g_floweyRoomUpdates = 0;
+        return 0;
     }
-    if (!swrSmoothMinify) count = floweyLaterSounds(entries, count, max);
+    if (g_floweyRoomUpdates < FLOWEY_FIGHT_FROM) {
+        ++g_floweyRoomUpdates;
+        return 0;
+    }
+    if (!ofPlatformFloweyPreload() || !floweyTablesFit(runner->dataWin)) return 0;
+    bool attacksFirst = floweyAttacksFirst(runner);
+    int count = 0;
+    if (attacksFirst) count = floweyLaterEntries(entries, count, max, FLOWEY_LATER_ATTACKS, FLOWEY_LATER_ITEMS);
+    count = floweyFightEntries(entries, count, max);
+    count = floweyLaterEntries(entries, count, max, 0, FLOWEY_LATER_ATTACKS);
+    for (size_t i = 0; i < FLOWEY_LATER_SOUNDS && count < max; ++i)
+        if (g_floweyLaterSounds[i] >= 0) entries[count++] = OF_PREFETCH_SOUND(g_floweyLaterSounds[i]);
+    if (!attacksFirst) count = floweyLaterEntries(entries, count, max, FLOWEY_LATER_ATTACKS, FLOWEY_LATER_ITEMS);
+    if (swrSmoothMinify)
+        ofPlatformPrefetchFloweyAhead(g_floweyFightHalves, (int) (sizeof(g_floweyFightHalves) / sizeof(g_floweyFightHalves[0])));
     *battle = OF_PREFETCH_FIGHT;
     *left = -1;
     return count;
@@ -881,6 +916,7 @@ static int battlePrefetch(Runner *runner, int32_t *entries, int max, int *battle
         return attackPrefetch(runner, entries, max, battle, left);
     }
     g_attackUpdates = 0;
+    g_floweyRoomUpdates = 0;
     bool encounter = encounterGoingOn(runner, left);
     if (!runner->dataWin || !runner->vmContext || !runner->vmContext->globalScopeInstance ||
         !prefetchTableFits(runner->dataWin)) return 0;

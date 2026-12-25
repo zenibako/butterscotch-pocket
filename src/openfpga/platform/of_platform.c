@@ -1281,7 +1281,7 @@ static void createObject(const char *name) {
  * load as before. --no-prefetch, or BS_PREFETCH=0 on desktop, turns this off
  * to compare. Without a frame limit (desktop runs, the benchmark) everything
  * is loaded in the encounter's first update, reading as it goes. */
-#define OF_PREFETCH_MAX 400 /* Photoshop Flowey's fight asks for 359 */
+#define OF_PREFETCH_MAX 400 /* Photoshop Flowey's fight asks for 361 */
 #define OF_PREFETCH_AHEAD_BYTES (192u * 1024u)
 #define OF_PREFETCH_AHEAD_ENTRIES 16
 #define OF_PREFETCH_LATE_NANOS 4000000ull
@@ -1889,7 +1889,7 @@ static void prefetchCheck(void) {
     g_reading = false;
     g_aheadBytes = 0;
     g_prefetchBattle = battleId;
-    g_ahead = g_aheadAsked && battleId == OF_PREFETCH_ROOM;
+    g_ahead = g_aheadAsked && (battleId == OF_PREFETCH_ROOM || battleId == OF_PREFETCH_FIGHT);
     g_aheadDone = false;
     memset(&g_aheadRun, 0, sizeof(g_aheadRun));
     g_aheadRun.spareLeast = UINT64_MAX;
