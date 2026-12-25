@@ -604,7 +604,7 @@ the fight's short sounds and, in Speed, 113 items more: the TV's faces, his
 eyes and vines, the laugh and the flamethrower, up to the first weapon
 interlude. Its log line is `Prefetch: next room`. The later attacks, weapon
 parts and the finale (209 items) are read while the fight goes on, with a piece
-every other update let past the update's time: `Prefetch: his fight`. The
+every other update (every fourth while the long vines are out) let past the update's time: `Prefetch: his fight`. The
 largest half-size copies they are drawn by are made ahead too. In Speed,
 what his room's first frames would make from them (the rear pipes'
 backdrop, the stalks' eye pipes, the arm's and TV case's rows, 25
@@ -640,7 +640,8 @@ In the Photoshop Flowey fight, Speed mode uses a static backdrop for the
 decorative pipes and layered background vines. The long attacking vines use
 the original artwork and fade out as in Accuracy. A vine that has stopped is drawn from a kept copy, also while the room shakes.
 The side stalks animate
-in fewer poses, and the eye surrounds have simpler shading. The idle arms and TV casing have coarser shading, and the animated TV
+in fewer poses, and the mouth and eye surrounds have simpler motion and
+shading. The idle arms and TV casing have coarser shading, and the animated TV
 face uses a steadier width. The arm windups, strikes, TV warnings, and vine
 warning lines keep their original animation.
 

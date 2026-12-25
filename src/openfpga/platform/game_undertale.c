@@ -421,7 +421,7 @@ static bool battleUiActive(Runner *runner) {
 static const int16_t g_speedHalfBattles[] = { 85, 101, 256 };
 
 /* The ids those decisions read, found again for each VM (forgetNativeVm) and data file. */
-static int32_t g_speedGroupVar, g_floweyPlotVar, g_encounterObject, g_battlerObject, g_prefetchCharaObject, g_attackObject;
+static int32_t g_speedGroupVar, g_floweyPlotVar, g_encounterObject, g_battlerObject, g_prefetchCharaObject, g_attackObject, g_floweyVineObject;
 static int32_t g_attackSprites[2]; /* the damage digits and the dust's particle (attackPrefetch) */
 static const void *g_speedObjectsOf;
 
@@ -433,13 +433,14 @@ static void resolveSpeedVars(Runner *runner) {
         speedVarsResolved = true;
     }
     if (g_speedObjectsOf != runner->dataWin) {
-        g_encounterObject = g_battlerObject = g_prefetchCharaObject = g_attackObject = -1;
+        g_encounterObject = g_battlerObject = g_prefetchCharaObject = g_attackObject = g_floweyVineObject = -1;
         for (uint32_t i = 0; i < runner->dataWin->objt.count; i++) {
             const char *name = runner->dataWin->objt.objects[i].name;
             if (name != NULL && strcmp(name, "obj_battleblcon") == 0) g_encounterObject = (int32_t) i;
             if (name != NULL && strcmp(name, "obj_battler") == 0) g_battlerObject = (int32_t) i;
             if (name != NULL && strcmp(name, "obj_mainchara") == 0) g_prefetchCharaObject = (int32_t) i;
             if (name != NULL && strcmp(name, "obj_target") == 0) g_attackObject = (int32_t) i;
+            if (name != NULL && strcmp(name, "obj_gigavine") == 0) g_floweyVineObject = (int32_t) i;
         }
         g_attackSprites[0] = g_attackSprites[1] = -1;
         for (uint32_t i = 0; i < runner->dataWin->sprt.count; i++) {
@@ -854,7 +855,7 @@ static int floweyFightPrefetch(Runner *runner, int32_t *entries, int max, int *b
         return 0;
     }
     if (!ofPlatformFloweyPreload() || !floweyTablesFit(runner->dataWin)) return 0;
-    bool attacksFirst = floweyAttacksFirst(runner);
+    bool attacksFirst = floweyAttacksFirst(runner); /* finds the ids too */
     int count = 0;
     if (attacksFirst) count = floweyLaterEntries(entries, count, max, FLOWEY_LATER_ATTACKS, FLOWEY_LATER_ITEMS);
     count = floweyFightEntries(entries, count, max);
@@ -865,7 +866,7 @@ static int floweyFightPrefetch(Runner *runner, int32_t *entries, int max, int *b
     if (swrSmoothMinify)
         ofPlatformPrefetchFloweyAhead(g_floweyFightHalves, (int) (sizeof(g_floweyFightHalves) / sizeof(g_floweyFightHalves[0])));
     *battle = OF_PREFETCH_FIGHT;
-    *left = -1;
+    *left = instanceOf(runner, g_floweyVineObject) ? 0 : -1;
     return count;
 }
 

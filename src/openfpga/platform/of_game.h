@@ -117,7 +117,8 @@ typedef struct {
      * into battle; and into left, -1 while what is on screen should keep its pace
      * (load in spare time only), otherwise how many updates are left before the
      * battle starts (at least 1); the platform now reads in the background and
-     * keeps the pace either way, so it does not use left. 0 when no battle is
+     * keeps the pace either way, so it does not use left, except that 0 with
+     * OF_PREFETCH_FIGHT asks for less past an update's time. 0 when no battle is
      * starting. OF_PREFETCH_WARMUP in battle requests common assets in spare
      * time before an encounter, OF_PREFETCH_ROOM the textures the room the
      * player is heading for draws on its first frame, in spare time too.

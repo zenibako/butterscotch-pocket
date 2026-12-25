@@ -1311,6 +1311,7 @@ static uint8_t *g_readBuf; /* an item's read being made */
 static bool g_reading;
 static void *g_prefetchItemWork; /* private partial texture; published only when complete */
 static uint64_t g_lateUsed; /* this update's loading past its time */
+static bool g_fightHeavy; /* battlePrefetch said so (OF_PREFETCH_FIGHT's left is 0) */
 static unsigned g_fightLateAt; /* the burst's update that last loaded a piece past its time (OF_PREFETCH_FIGHT) */
 
 static struct {
@@ -1408,9 +1409,11 @@ static bool prefetchSpareOnly(int battle) {
 /* Whether a piece expected to take `guess` may be loaded past the update's time. Flowey's fight
  * (OF_PREFETCH_FIGHT) can go on for hundreds of updates without spare time, so one piece, of a
  * millisecond or two, is let in every other update: far less than the 25 to 70 ms that an
- * item read at its first draw holds up. */
+ * item read at its first draw holds up. While its long vines are out, its slowest part, one in
+ * four updates, and no copies: with more the Pocket showed 21 pictures a second there against
+ * 25 (BsFlowey4, 2026-12-25). */
 static bool prefetchMayBeLate(uint64_t guess) {
-    if (g_prefetchBattle == OF_PREFETCH_FIGHT) return g_burst.updates - g_fightLateAt >= 2;
+    if (g_prefetchBattle == OF_PREFETCH_FIGHT) return g_burst.updates - g_fightLateAt >= (g_fightHeavy ? 4u : 2u);
     return !prefetchSpareOnly(g_prefetchBattle) && g_lateUsed + guess <= OF_PREFETCH_LATE_NANOS;
 }
 
@@ -1656,7 +1659,7 @@ static void prefetchAhead(uint64_t until) {
         if (expected > OF_AHEAD_MOST_NANOS) expected = OF_AHEAD_MOST_NANOS;
         uint64_t now = nowNanos();
         bool fits = now + expected <= spareEnd;
-        if (!fits && g_burst.updates - g_aheadRun.waited < patience) return;
+        if (!fits && ((fight && g_fightHeavy) || g_burst.updates - g_aheadRun.waited < patience)) return;
         g_aheadRun.forced += !fits;
         g_aheadRun.waited = g_burst.updates;
         SWRenderer_floweyAheadRun(g_runner->renderer, g_aheadHalves, g_aheadHalfCount);
@@ -1864,6 +1867,7 @@ static void prefetchCheck(void) {
     g_aheadAsked = false;
     // Until the old burst is settled its read state still refers to its list.
     int count = ofGame.battlePrefetch(g_runner, entries, OF_PREFETCH_MAX, &battleId, &left);
+    g_fightHeavy = battleId == OF_PREFETCH_FIGHT && left == 0;
     /* Not asked for any more (his opening left, the burst going on as a warm-up): ended here. */
     if (g_ahead && !g_aheadAsked) prefetchAheadEnd();
     if (g_uncapped && prefetchSpareOnly(battleId)) count = 0;
