@@ -1,4 +1,6 @@
+import os
 import unittest
+from unittest import mock
 
 import merge_decision as md
 
@@ -63,6 +65,14 @@ class Decide(unittest.TestCase):
         self.assertEqual(md.decide(pr(), FILES, review(), reviews)[0], "owner")
         reviews.append({"user": {"login": md.CODERABBIT}, "state": "APPROVED"})
         self.assertEqual(md.decide(pr(), FILES, review(), reviews)[0], "merge")
+
+    def test_calling_repository_adds_review_paths(self):
+        self.assertFalse(md.review_path("gradle.properties"))
+        with mock.patch.dict(os.environ, {"EXTRA_REVIEW_PATHS": "gradle.properties\n  release/*\n\n"}):
+            self.assertTrue(md.review_path("gradle.properties"))
+            self.assertTrue(md.review_path("release/notes.txt"))
+            self.assertTrue(md.review_path(".github/workflows/build.yml"))
+            self.assertFalse(md.review_path("src/main.c"))
 
     def test_review_paths_need_owner(self):
         for name in (".github/workflows/build.yml", "scripts/ci/selection.py", "vcpkg.json"):
