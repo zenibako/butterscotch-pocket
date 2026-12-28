@@ -443,6 +443,14 @@ static bool decodeTile(const PackTile* tile, int tw, int th, uint16_t* out)
     return decodeRle(&window[(tile->offset - windowStart) / sizeof(uint16_t)], count, (size_t) tw * th, out);
 }
 
+bool swrTexturePackHasFloweyOpeningItem(int32_t item)
+{
+    if (!packFile || !packOpeningLimit || item < 0) return false;
+    for (unsigned i = 0; i < FLOWEY_OPENING_ITEMS; ++i)
+        if (packOpeningItems[i].item == item) return true;
+    return false;
+}
+
 bool swrTexturePackDecodeFloweyOpeningItem(int32_t item, uint32_t page, int x, int y, int w, int h, uintpixel_t* buffer)
 {
     if (!packFile || !packOpeningLimit || item < 0) return false;
@@ -690,6 +698,7 @@ bool swrTexturePackGetSize(UNUSED uint32_t pageId, UNUSED int* outW, UNUSED int*
 bool swrTexturePackHasFloweyBackdrop(UNUSED uint32_t nativePages) { return false; }
 bool swrTexturePackHasFloweyStalk(UNUSED unsigned pose, UNUSED int width, UNUSED int height) { return false; }
 bool swrTexturePackDecodeFloweyStalk(UNUSED unsigned pose, UNUSED int width, UNUSED int height, UNUSED uintpixel_t* buffer) { return false; }
+bool swrTexturePackHasFloweyOpeningItem(UNUSED int32_t item) { return false; }
 bool swrTexturePackDecodeFloweyOpeningItem(UNUSED int32_t item, UNUSED uint32_t page, UNUSED int x, UNUSED int y,
                                          UNUSED int w, UNUSED int h, UNUSED uintpixel_t* buffer) { return false; }
 bool swrTexturePackDecode(UNUSED uint32_t pageId, UNUSED uintpixel_t* buffer) { return false; }

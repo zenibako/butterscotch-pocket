@@ -18,6 +18,7 @@
 #define OF_PREFETCH_WARMUP (-1) /* common assets in overworld spare time */
 #define OF_PREFETCH_ROOM (-2) /* the next room's first textures, read from the room before it, in spare time, then the warm-up's */
 #define OF_PREFETCH_ATTACK (-3) /* in a battle, what an attack's outcome draws, from the attack's start */
+#define OF_PREFETCH_FIGHT (-4) /* Photoshop Flowey's fight, going on: its later attacks', a piece every other update at most past spare time */
 
 /* A sound in battlePrefetch's entries, and back. */
 #define OF_PREFETCH_SOUND(index) (-1 - (int32_t) (index))
@@ -116,7 +117,8 @@ typedef struct {
      * into battle; and into left, -1 while what is on screen should keep its pace
      * (load in spare time only), otherwise how many updates are left before the
      * battle starts (at least 1); the platform now reads in the background and
-     * keeps the pace either way, so it does not use left. 0 when no battle is
+     * keeps the pace either way, so it does not use left, except that 0 with
+     * OF_PREFETCH_FIGHT asks for less past an update's time. 0 when no battle is
      * starting. OF_PREFETCH_WARMUP in battle requests common assets in spare
      * time before an encounter, OF_PREFETCH_ROOM the textures the room the
      * player is heading for draws on its first frame, in spare time too.

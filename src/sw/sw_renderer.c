@@ -835,8 +835,8 @@ static void SWRenderer_drawSprite(Renderer* renderer, int32_t tpagIndex, float x
             if (swr->floweyStalkSprite >= 0 && tpagIndex >= swr->floweyStalkFirst &&
                 tpagIndex <= swr->floweyStalkLast && swr->scaleX == 0.5f && swr->scaleY == 0.5f &&
                 (xscale == 1.0f || xscale == -1.0f) && yscale >= 0.98f && yscale <= 1.02f &&
-                // Keep using the held pose through the grayscale intro fade.
-                angleDeg == 0.0f && color == (color & 0xff) * 0x010101 && alpha == 1.0f &&
+                // Any colour: the intro fades it, and a hit in the finale turns it red.
+                angleDeg == 0.0f && alpha == 1.0f &&
                 swrDrawFloweySideStalk(swr, tpagIndex, x, y, originX, originY, xscale, color)) return;
         }
         if (tpagIndex == swr->floweyVineItem && swr->blendMode == bm_normal &&
