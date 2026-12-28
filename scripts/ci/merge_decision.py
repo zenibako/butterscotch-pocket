@@ -24,7 +24,7 @@ CODERABBIT = "coderabbitai[bot]"
 MAX_EFFORT = 2
 # Changes here always need the owner, whatever their size.
 REVIEW_PATHS = (
-    ".github/*", "scripts/ci/*", "CODEOWNERS", "src/openfpga/release/*",
+    ".github/*", "scripts/ci/*", "CODEOWNERS", ".gitmodules", "src/openfpga/release/*",
     "*.lock", "vcpkg.json", "vcpkg-configuration.json",
 )
 EFFORT_LABEL = re.compile(r"^Review effort (\d)/5$")
@@ -37,8 +37,14 @@ REVIEWED_HEAD = (
 SECURITY_OK = "No security concerns identified"
 
 
+def review_patterns():
+    """REVIEW_PATHS plus the calling repository's own, one per line."""
+    extra = os.environ.get("EXTRA_REVIEW_PATHS", "").splitlines()
+    return REVIEW_PATHS + tuple(p.strip() for p in extra if p.strip())
+
+
 def review_path(path):
-    return any(fnmatch.fnmatch(path, pattern) for pattern in REVIEW_PATHS)
+    return any(fnmatch.fnmatch(path, pattern) for pattern in review_patterns())
 
 
 def pr_agent_review(comments):

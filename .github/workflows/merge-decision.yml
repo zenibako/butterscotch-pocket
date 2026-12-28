@@ -7,7 +7,17 @@ name: Merge decision
 # reports; merge also turns on native auto-merge, so the ruleset's green
 # "CI result" and resolved threads still gate the actual merge. In every
 # mode, a push turns auto-merge off, whoever turned it on.
+#
+# zenibako's other repositories call this file from main (workflow_call) and
+# run the same decider. A called run sees the caller's event, repository,
+# token and MERGE_DECISION_MODE.
 on:
+  workflow_call:
+    inputs:
+      review-paths:
+        description: More path patterns that always need the owner, one per line
+        type: string
+        default: ''
   pull_request:
     types: [opened, synchronize, reopened, labeled, unlabeled, ready_for_review, converted_to_draft]
   pull_request_review:
@@ -34,7 +44,8 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
-          ref: ${{ github.event.repository.default_branch }}
+          repository: zenibako/butterscotch-pocket
+          ref: main
           fetch-depth: 1
           persist-credentials: false
       - name: Turn auto-merge off
@@ -44,14 +55,8 @@ jobs:
           # The push this job is for: auto-merge turned on later is kept.
           PUSHED_SHA: ${{ github.event.pull_request.head.sha }}
           PUSHED_AT: ${{ github.event.pull_request.updated_at }}
-        # Like the decider, this comes from the default branch. Until the
-        # default branch has the reset, skip rather than run the decider.
-        run: |
-          if ! grep -q -- '--reset-auto-merge' scripts/ci/merge_decision.py 2>/dev/null; then
-            echo "No auto-merge reset on the default branch yet; skipping."
-            exit 0
-          fi
-          python3 scripts/ci/merge_decision.py --reset-auto-merge
+        # Like the decider, this comes from main.
+        run: python3 scripts/ci/merge_decision.py --reset-auto-merge
 
   decide:
     # issue_comment: only PR-Agent's review on a PR, which it edits per push.
@@ -73,7 +78,8 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
-          ref: ${{ github.event.repository.default_branch }}
+          repository: zenibako/butterscotch-pocket
+          ref: main
           fetch-depth: 1
           persist-credentials: false
       - name: Decide
@@ -81,11 +87,7 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
           PR_NUMBER: ${{ github.event.pull_request.number || github.event.issue.number }}
           MERGE_DECISION_MODE: ${{ vars.MERGE_DECISION_MODE }}
-        # The decider always comes from the default branch, so a PR can't
-        # change the rules it is judged by.
-        run: |
-          if [ ! -f scripts/ci/merge_decision.py ]; then
-            echo "No merge decider on the default branch yet; skipping."
-            exit 0
-          fi
-          python3 scripts/ci/merge_decision.py
+          EXTRA_REVIEW_PATHS: ${{ inputs.review-paths }}
+        # The decider always comes from main, so a PR can't change the rules
+        # it is judged by.
+        run: python3 scripts/ci/merge_decision.py

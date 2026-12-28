@@ -3,7 +3,15 @@ name: Claude
 # @claude on a PR, review, review comment or issue runs Claude Code on
 # zenibako's Max plan (CLAUDE_CODE_OAUTH_TOKEN). This repository is public,
 # so only zenibako's own comments trigger it; everyone else's are ignored.
+#
+# zenibako's other repositories call this file from main (workflow_call), so
+# the triggers, the owner check and the hardening have one copy. A called run
+# sees the caller's event, repository and token.
 on:
+  workflow_call:
+    secrets:
+      CLAUDE_CODE_OAUTH_TOKEN:
+        required: true
   issue_comment:
     types: [created]
   pull_request_review_comment:
